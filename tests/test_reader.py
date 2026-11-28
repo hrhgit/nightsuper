@@ -192,3 +192,14 @@ async def test_retry_preserves_recognized_hazards_from_malformed_output():
     assert reading.hazard_flags == ["gas_smell"]
     assert normalized == [("hazard_flags", "retained_retry_hazards")]
     assert urgency(reading) == "immediate_emergency"
+
+
+async def test_reader_uses_units_from_property_configuration():
+    from nightsuper.reader import read
+
+    model = FakeModel({**READING, "unit": "West Loft"})
+    result = await read(model, "Repair needed.", datetime.now(UTC), sender_role="tenant",
+                        units=["West Loft", "Carriage House"])
+    assert result.unit == "West Loft"
+    schema = model.requests[0][1]["schema"]
+    assert schema["properties"]["unit"]["enum"] == ["West Loft", "Carriage House", None]

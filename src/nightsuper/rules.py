@@ -64,10 +64,6 @@ def duplicate_order(db: sqlite3.Connection, unit: str, category: str,
     """, (unit, category, (now - timedelta(hours=2)).isoformat())).fetchone()
 
 
-def has_invoice_total(text: str) -> bool:
-    return bool(re.search(r"^\s*Total due:", text, re.M | re.I))
-
-
 def invoice_facts(text: str, reading: Reading, *, resolve_account=lambda _: None) -> tuple[int | None, str | None, str | None]:
     """Cross-check independently visible invoice labels before allowing payment."""
     account_lines = BANK_LINE.findall(text)

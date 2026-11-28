@@ -107,8 +107,8 @@ class Outbox:
         self._status(item, "in_doubt")
         self._audit(item, "outbox_in_doubt", reason=reason)
 
-    async def release(self, now: datetime, execute):
-        while item := self._take(now):
+    async def release(self, now, execute):
+        while item := self._take(now()):
             try:
                 result = await execute(item)
             except asyncio.CancelledError:

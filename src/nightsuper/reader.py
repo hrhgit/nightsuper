@@ -60,7 +60,7 @@ class Window(Spec):
 
 class Reading(Spec):
     message_kind: Literal["repair_request", "availability", "vendor_reply", "quote", "invoice", "other"]
-    unit: Literal["1A", "1B", "2A"] | None
+    unit: str | None
     issue_category: Category
     affected_areas: list[AffectedArea]
     hazard_flags: list[Hazard]
@@ -160,8 +160,11 @@ def account_fingerprint(value: str | None) -> tuple[str | None, str | None]:
 
 
 async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=None, sender_role=None,
-               record_normalization=None) -> Reading:
+               record_normalization=None, units=None) -> Reading:
     schema = reading_schema(sender_role)
+    output_schema = strict_schema(schema)
+    if units:
+        output_schema["properties"]["unit"]["enum"] = [*units, None]
     tenant_kinds = (
         "If someone reports a maintenance problem and also gives hours, use repair_request. "
         "Use availability for a scheduling-only message or a change to an existing visit. "
@@ -235,7 +238,7 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
         try:
             response = await client.request(
                 "reader", max_tokens=8000, system=prompt,
-                effort="low", schema=strict_schema(schema), content=json.dumps({
+                effort="low", schema=output_schema, content=json.dumps({
                     **({"sender_role": sender_role} if schema is not Reading else {}),
                     "property_time": now.isoformat(), "input": text, "intake_facts": intake_facts or {},
                 }),
@@ -266,6 +269,10 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
             reading.hazard_flags.extend(sorted(retained))
             if record_normalization is not None:
                 record_normalization("hazard_flags", "retained_retry_hazards")
+        if reading.unit is not None and units is not None and reading.unit not in units:
+            reading.unit = None
+            if record_normalization is not None:
+                record_normalization("unit", "not_a_configured_unit")
         if reason := clarification_reason(reading):
             reading.needs_clarification = True
             if record_normalization is not None:

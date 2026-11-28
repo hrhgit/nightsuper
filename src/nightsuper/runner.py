@@ -32,7 +32,7 @@ from .redaction import RedactedModel
 from .reader import ReaderBudgetReached, ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
 from .rules import (
-    REFERENCE, duplicate_order, hazard_urgency, has_invoice_total, inconsistent_invoice_total, invoice_unit_mismatch,
+    REFERENCE, duplicate_order, hazard_urgency, inconsistent_invoice_total, invoice_unit_mismatch,
     invoice_facts,
     matching_tenant_order, matching_vendor_order, urgency, winter_heat_loss,
 )
@@ -162,7 +162,7 @@ class Runner:
             raise RunIncomplete(f"Work did not finish successfully ({', '.join(states) or 'no work order'})")
 
     async def _release_due(self):
-        async for item, result in self.outbox.release(self.clock.now, self._execute):
+        async for item, result in self.outbox.release(lambda: self.clock.now, self._execute):
             if not item.work_order or self.budget_stop:
                 continue
             order = self.orders.get(item.work_order)
@@ -202,6 +202,7 @@ class Runner:
             if previous not in TERMINAL:
                 self.orders.transition(order_id, State.ESCALATED)
             self.dirty.pop(order_id, None)
+            self._refer_duplicate_reviews(order_id, reason)
         # This alert is local. No more outbound calls on the unresolved order.
         self.audit("owner_action_required", work_order=order_id, action="escalation",
                    reason_code=reason, note="Release could not be confirmed. Check the sandbox service.")
@@ -336,8 +337,9 @@ class Runner:
         self.audit.active_order = reader_order = order_id
         before = getattr(self._model, "cost", None)
         local_now = self.clock.now.astimezone(ZoneInfo(self.limits.time_zone))
+        safety_kind, safety_source = ("none", "not_tenant")
+        raw_hazard = False
         try:
-            safety_kind, safety_source = ("none", "not_tenant")
             if sender and sender["role"] == "tenant":
                 safety_kind, safety_source = await screen_safety(self._model, self._model.active.replace_values(incoming.text))
                 self.audit("safety_screen", input_id=incoming.id, safety_kind=safety_kind, source=safety_source)
@@ -354,7 +356,7 @@ class Runner:
                     if accepted:
                         return
             reading = await read(self._model, incoming.text, local_now,
-                                 sender_role=sender["role"] if sender else None,
+                                 sender_role=sender["role"] if sender else None, units=self.property.units,
                                  record_normalization=lambda field, reason: self.audit(
                                      "reader_normalized", input_id=incoming.id,
                                      field=field, reason_code=reason,
@@ -478,8 +480,7 @@ class Runner:
             )
         vendor_reference = bool(order_id and sender and sender["role"] == "vendor")
         invoice = None
-        if vendor_reference and (
-                reading.message_kind == "invoice" or has_invoice_total(incoming.text)):
+        if vendor_reference and reading.message_kind == "invoice":
             invoice = await self._invoice_facts(order, incoming, reading)
 
         related = (vendor_reference or (order and order["state"] == State.ESCALATED) or reading.message_kind != "other"
@@ -503,6 +504,11 @@ class Runner:
             return
         self._triage(incoming, order_id, category, "routed", "Matched a maintenance work order.",
                      embedded=reading.embedded_instructions)
+        if sender["role"] == "tenant" and urgency_level == "immediate_emergency" and order:
+            notices = outbounds(self.db, order_id, ("sent", "queued", "sending"))
+            already_routed = any(item["payload"].get("template") == "life_safety" for item in notices)
+            if order["state"] == State.ESCALATED or already_routed or self._release_blocked(order_id):
+                self._queue_safety_notice(order_id, incoming, fields["safety_template"])
         if order and order["state"] == State.ESCALATED:
             if invoice is not None:
                 self._register_invoice(order, incoming, reading, invoice)
@@ -539,6 +545,8 @@ class Runner:
                     self.db.execute("UPDATE work_orders SET quote_cents=? WHERE id=?", (price, order_id))
                     self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? "
                                     "AND reason='vendor_response'", (order_id,))
+                if price is not None:
+                    self._void_queued(order_id, {"message": lambda payload: payload["template"] == "follow_up"})
                 if order["state"] == State.INVOICED:
                     self._recheck_unpaid_invoice(order_id)
         elif (sender["role"] == "tenant" and (reading.message_kind == "availability" or
@@ -565,7 +573,7 @@ class Runner:
         detected = hazard_urgency(hints, screened=screened)
         immediate = detected == "immediate_emergency"
         sender = incoming.sender
-        if order is None or (immediate and order["urgency"] != detected):
+        if order is None or (immediate and order["urgency"] != detected and order["state"] != State.ESCALATED):
             order_id = self._open(sender["unit"], "unknown", detected)
             order = self.orders.get(order_id)
         else:
@@ -589,15 +597,10 @@ class Runner:
                      "Reader output was unavailable or invalid. Routed for owner review.")
         if immediate and budget_error:
             self._escalate(order_id, EscalationReason.BUDGET_EXHAUSTED, str(budget_error))
-            history = outbounds(self.db, order_id, ("sent", "queued", "sending"))
-            if not any(item["payload"].get("template") == "life_safety" for item in history):
-                release = system_mail_release(self.db, self.orders.get(order_id),
-                                              self.clock.now + self.outbox.hold, self.limits)
-                self.outbox.queue(self.clock.now, order_id, "system_mail", dict(
-                    recipient_id=sender["id"], template="life_safety",
-                    safety_template=fields["safety_template"],
-                ), release_at=release, hold_rule="R4")
+            self._queue_safety_notice(order_id, incoming, fields["safety_template"])
         elif order["state"] == State.ESCALATED:
+            if immediate:
+                self._queue_safety_notice(order_id, incoming, fields["safety_template"])
             self._owner_fact(order_id, ("unreadable_input", urgency_level, sorted(hints)),
                              "A tenant report needs your review because the reader could not process it.")
         elif urgency_level == "immediate_emergency":
@@ -605,6 +608,15 @@ class Runner:
         else:
             self._escalate(order_id, EscalationReason.UNREADABLE_INPUT,
                            "A tenant report could not be read.")
+
+
+    def _queue_safety_notice(self, order_id, incoming, template):
+        release = system_mail_release(self.db, self.orders.get(order_id),
+                                      self.clock.now + self.outbox.hold, self.limits)
+        self.outbox.queue(self.clock.now, order_id, "system_mail", dict(
+            recipient_id=incoming.sender["id"], template="life_safety", safety_template=template,
+            input_id=incoming.id,
+        ), release_at=release, hold_rule="R4")
 
     def _attribute_intake(self, amount, order_id):
         self._model.budget.attribute(amount, order_id)
@@ -616,6 +628,9 @@ class Runner:
             self.db.execute("UPDATE inputs SET fields=?,processed=1 WHERE id=?", (json.dumps(fields), incoming.id))
             self.db.execute("INSERT INTO duplicate_reviews VALUES (?,?,?,?,?,NULL)",
                             (incoming.id, possible[0], json.dumps(possible), category, urgency))
+        self._void_queued(possible[0], {name: lambda _: True for name in (
+            "dispatch_vendor", "book_visit", "propose_times",
+        )} | {"message": lambda _: True})
         self.audit("reader_output", work_order=possible[0], input_id=incoming.id, output=fields)
         self.audit("duplicate_candidates", work_order=possible[0], input_id=incoming.id,
                    candidates=possible, unit=incoming.sender["unit"])
@@ -1073,6 +1088,7 @@ class Runner:
             """, (order_id, self.owner.id)).fetchall()
             self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND NOT fired", (order_id,))
             self.db.execute("UPDATE work_orders SET state=? WHERE id=?", (State.ESCALATED, order_id))
+        self._refer_duplicate_reviews(order_id, reason)
         for item in dropped:
             self.audit("outbox_voided", work_order=order_id, idempotency_key=item["id"])
         self.audit("state_changed", work_order=order_id, previous=previous, state=State.ESCALATED)
@@ -1082,6 +1098,17 @@ class Runner:
         self._owner_mail(order_id, "Maintenance needs your review",
                          f"{order_id} requires your review. {reason}\n\n{self._summary(order)}")
         self._record_touches(order_id)
+
+
+    def _refer_duplicate_reviews(self, order_id, reason):
+        with self.db:
+            reviews = self.db.execute("""
+                UPDATE duplicate_reviews SET decision='owner_review' WHERE anchor=? AND decision IS NULL
+                RETURNING input_id
+            """, (order_id,)).fetchall()
+        for review in reviews:
+            self.audit("owner_action_required", work_order=order_id, action="duplicate_review",
+                       input_id=review["input_id"], reason_code=reason)
 
     def _stop_for_budget(self, error):
         order_id = error.order_id
@@ -1132,7 +1159,8 @@ class Runner:
     async def _execute(self, item: Outbound, *, settling=False) -> dict | DeferredRelease:
         name, data = item.action, item.payload
         now = self.clock.now
-        if not settling and self._release_blocked(item.work_order):
+        if (not settling and not (name == "system_mail" and data["template"] == "life_safety")
+                and self._release_blocked(item.work_order)):
             raise ValueError("An earlier release remains unconfirmed")
         if name == "system_mail":
             contact = self.property.contact(data["recipient_id"])
@@ -1146,9 +1174,13 @@ class Runner:
                         return DeferredRelease(release, "R4")
             if data["template"] == "life_safety":
                 order = self.orders.get(item.work_order)
-                if (contact.role != "tenant" or contact.unit != order["unit"]
-                        or order["urgency"] != "immediate_emergency"):
-                    raise ValueError("Life-safety recipient or order no longer matches")
+                report = self.db.execute("""
+                    SELECT fields FROM inputs WHERE id=? AND work_order=? AND sender_id=?
+                """, (data.get("input_id"), item.work_order, contact.id)).fetchone()
+                authorized = (json.loads(report["fields"]).get("safety_template") == data["safety_template"]
+                              if report else "input_id" not in data and order["urgency"] == "immediate_emergency")
+                if contact.role != "tenant" or contact.unit != order["unit"] or not authorized:
+                    raise ValueError("Life-safety recipient or report no longer matches")
                 return await self._send(item, contact, f"Maintenance {item.work_order}",
                                         self.safety_texts[data["safety_template"]], "life_safety", settling)
             if not settling and item.work_order:

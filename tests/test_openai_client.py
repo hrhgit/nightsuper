@@ -28,7 +28,7 @@ def test_every_model_schema_is_strict():
 
     schema = strict_schema(Reading)
     assert schema["properties"]["unit"]["type"] == ["string", "null"]
-    assert None in schema["properties"]["unit"]["enum"]
+    assert "enum" not in schema["properties"]["unit"]  # read() adds the configured choices.
     walk(schema)
 
 
