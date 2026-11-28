@@ -141,3 +141,27 @@ async def test_stop_voids_held_mail_and_resume_keeps_sent_mail_once(tmp_path):
         assert [row["step"] for row in rows if row["step"] in {"STOP", "RESUME"}] == ["STOP", "RESUME"]
     finally:
         close(resumed)
+
+
+def test_r7_budget_stops_only_the_exhausted_order_before_run_cap(tmp_path):
+    from nightsuper.budget import BudgetReached
+
+    runner = setup_run(tmp_path, object())
+    try:
+        first, second = [runner._open(runner.property.contact(contact).unit, "plumbing", "non_emergency")
+                         for contact in ("tenant-1a", "tenant-2a")]
+        runner.outbox.queue(runner.clock.now, first, "message", {})
+        runner.outbox.queue(runner.clock.now, second, "message", {})
+        runner._stop_for_budget(BudgetReached("Order R7", first))
+        assert runner.orders.get(first)["state"] == "ESCALATED"
+        assert runner.orders.get(second)["state"] == "TRIAGED"
+        assert not runner.budget_stop
+        status = runner.db.execute(
+            "SELECT status FROM outbox WHERE action='message' ORDER BY rowid"
+        ).fetchall()
+        assert [row["status"] for row in status] == ["voided", "queued"]
+        runner._stop_for_budget(BudgetReached("Run R7"))
+        assert runner.orders.get(second)["state"] == "ESCALATED"
+        assert runner.budget_stop
+    finally:
+        close(runner)

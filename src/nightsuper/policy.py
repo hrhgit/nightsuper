@@ -12,7 +12,10 @@ from .planner import (
     Action, BookVisit, Dispatch, Message, Payment, Proposal, ProposeTimes, SetTimer,
     WorkAction, parse_action,
 )
-from .workflow import contains, message_key, outbounds, visit_windows
+from .workflow import (
+    confirmation_templates, contains, message_key, needs_reschedule, outbounds, owned_event_uid,
+    visit_windows,
+)
 from .world import Spec, read_yaml
 
 
@@ -53,8 +56,8 @@ ACTIVE = {State.TRIAGED, State.DISPATCHED, State.SCHEDULED, State.DONE_REPORTED,
 STATES = {
     "message": ACTIVE,
     "dispatch_vendor": {State.TRIAGED, State.DISPATCHED},
-    "propose_times": {State.DISPATCHED},
-    "book_visit": {State.DISPATCHED},
+    "propose_times": {State.DISPATCHED, State.SCHEDULED},
+    "book_visit": {State.DISPATCHED, State.SCHEDULED},
     "set_timer": ACTIVE,
     "escalate_to_owner": {State.NEW, *ACTIVE},
     "create_pending_payment": {State.INVOICED},
@@ -63,6 +66,7 @@ STATES = {
 TEMPLATE_ROLES = {
     "acknowledgement": "tenant", "follow_up": "vendor", "vendor_confirmation": "vendor",
     "tenant_confirmation": "tenant", "life_safety": "tenant",
+    "vendor_reschedule_confirmation": "vendor", "tenant_reschedule_confirmation": "tenant",
 }
 
 
@@ -128,6 +132,10 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
     sent_keys = {message_key(item, order) for item in sent}
     active_vendor = order["vendor_id"]
     release = now + hold
+    tenant, vendor = (visit_windows(db, order) if name in {"book_visit", "propose_times"}
+                      or isinstance(action, Message) and action.template.endswith("_confirmation")
+                      else ([], []))
+    reschedule = state == State.SCHEDULED and needs_reschedule(order, tenant)
 
     rules.append("R0")
     if action is None:
@@ -160,14 +168,17 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
         if action.template == "follow_up" and (state != State.DISPATCHED or order["quote_cents"]):
             return denied("R0", "The order is not waiting for a vendor response.")
         if action.template.endswith("_confirmation") and (
-                state != State.SCHEDULED or not order["slot_start"]):
-            return denied("R0", "There is no booked visit to confirm.")
+                state not in {State.SCHEDULED, State.DONE_REPORTED, State.INVOICED,
+                              State.PENDING_PAYMENT, State.HELD}
+                or not order["slot_start"] or needs_reschedule(order, tenant)
+                or action.template not in confirmation_templates(order)):
+            return denied("R0", "There is no current booking for this confirmation template.")
     if name == "close_work_order":
         has_payment = db.execute("""
             SELECT 1 FROM payments JOIN invoices ON invoices.id=payments.invoice_id
             WHERE invoices.work_order=? AND payments.status='pending'
         """, (order_id,)).fetchone()
-        confirmed = {"vendor_confirmation", "tenant_confirmation"}
+        confirmed = confirmation_templates(order)
         present = {key[0] for key in sent_keys if key}
         if not has_payment or not confirmed <= present:
             return denied("R0", "A pending payment or a visit confirmation is still outstanding.")
@@ -178,8 +189,10 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             return denied("R0", "The post-payment invoice review window is still open.")
     if name in {"propose_times", "book_visit"} and not active_vendor:
         return denied("R0", "There is no active vendor for this visit.")
-    if name == "book_visit" and not visit_windows(db, order)[1]:
+    if name == "book_visit" and not vendor:
         return denied("R0", "The active vendor has not offered a visit window.")
+    if name in {"book_visit", "propose_times"} and state == State.SCHEDULED and not reschedule:
+        return denied("R0", "The current booking is still inside the tenant's availability.")
 
     if isinstance(action, (Message, Dispatch)) or name in {"propose_times", "close_work_order"}:
         rules.append("R1")
@@ -263,7 +276,10 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
 
     if isinstance(action, (ProposeTimes, BookVisit)):
         rules.append("R6")
-        tenant, vendor = visit_windows(db, order)
+        uid = owned_event_uid(db, order_id) if reschedule else None
+        if isinstance(action, BookVisit) and reschedule and (
+                not uid or calendar is None or not calendar.owns(uid)):
+            return denied("R6", "The current event was not created by this agent.")
         slots = action.slots if isinstance(action, ProposeTimes) else [action.slot]
         if not 1 <= len(slots) <= 3:
             return denied("R6", "A time proposal must contain one to three slots.")
@@ -275,7 +291,8 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             if calendar is None:
                 return denied("R6", "Calendar availability could not be verified.")
             calendar.prepare()
-            if not calendar.is_free(slot.start, slot.end):
+            if not (calendar.is_free(slot.start, slot.end, exclude_uid=uid)
+                    if uid else calendar.is_free(slot.start, slot.end)):
                 return denied("R6", "The slot overlaps an existing calendar event.")
 
     if isinstance(action, Message):

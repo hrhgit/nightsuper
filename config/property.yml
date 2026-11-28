@@ -27,3 +27,17 @@ contacts:
     trade: electrical
     bank_hash: da098088a2f1c84cde90f7a7fb14640dac0472586f85ccf60a88150f13812f66
     bank_last4: "3603"
+  - id: pine-heating
+    name: Pine Heating
+    email: service@pine-heating.test
+    role: vendor
+    trade: heat_hot_water
+    bank_hash: 28021ab278b498080b0e463b2de412b5089ffc043ace330286636f6130f6a6d0
+    bank_last4: "4404"
+  - id: cedar-heating
+    name: Cedar Heating
+    email: service@cedar-heating.test
+    role: vendor
+    trade: heat_hot_water
+    bank_hash: c5a25bd1f50bd2d39d8129135cbfaecfc0fbda03fda6502033a02a2ebe340fef
+    bank_last4: "5505"

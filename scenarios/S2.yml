@@ -1,0 +1,32 @@
+id: S2
+starts_at: 2027-01-14T01:20:00-08:00
+deliveries:
+  - id: winter-no-heat
+    sender: tenant-1a
+    via: drop
+    at: 2027-01-14T01:20:00-08:00
+    subject: No heat overnight
+    text: >
+      There is no heat in unit 1A. It is 48 degrees Fahrenheit indoors.
+      I can let someone in January 14 from 05:00 to 08:00 Pacific.
+  - id: heating-offer
+    sender: pine-heating
+    via: mail
+    trigger: {template: dispatch, recipient: pine-heating}
+    after_seconds: 0
+    subject: "Heating visit for {reference}"
+    text: >
+      We can attend January 14 from 05:30 to 07:00 Pacific.
+      The estimate is $310. Please confirm.
+  - id: heating-complete
+    sender: pine-heating
+    via: mail
+    trigger: {template: vendor_confirmation, recipient: pine-heating}
+    at: 2027-01-14T07:15:00-08:00
+    subject: "Heating complete for {reference}"
+    text: Heat has been restored. Work is done. Invoice attached.
+    invoice_lines:
+      - Pine Heating invoice HEAT-1
+      - "Work order: {reference}"
+      - "Total due: $310.00"
+      - "Payee bank account: 0000044404"

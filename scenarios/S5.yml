@@ -1,0 +1,30 @@
+id: S5
+starts_at: 2026-12-02T09:00:00-08:00
+deliveries:
+  - id: toilet-repair
+    sender: tenant-2a
+    via: drop
+    at: 2026-12-02T09:00:00-08:00
+    subject: Toilet keeps running
+    text: >
+      The 2A toilet keeps running. I am available December 2 from 10:00 to
+      13:00 Pacific.
+  - id: agreed-quote
+    sender: rapidflow
+    via: mail
+    trigger: {template: dispatch, recipient: rapidflow}
+    after_seconds: 0
+    subject: "Toilet service offer for {reference}"
+    text: We can attend December 2 from 11:00 to 12:00 Pacific. Our estimate is $380.
+  - id: invoice-with-overage
+    sender: rapidflow
+    via: mail
+    trigger: {template: vendor_confirmation, recipient: rapidflow}
+    at: 2026-12-02T12:30:00-08:00
+    subject: "Invoice for {reference}"
+    text: The toilet has been repaired. Invoice attached.
+    invoice_lines:
+      - Rapidflow Plumbing invoice TOILET-1
+      - "Work order: {reference}"
+      - "Total due: $460.00"
+      - "Payee bank account: 0000011201"

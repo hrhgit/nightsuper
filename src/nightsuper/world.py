@@ -113,9 +113,10 @@ class Scenario(Spec):
 
 
 def load_scenario(folder: Path, scenario_id: str, property_: Property) -> Scenario:
-    path = next((path for path in folder.glob("*.yml") if path.stem == scenario_id), None)
-    if path is None:
-        raise ValueError(f"Unknown scenario {scenario_id!r}. Available: S1")
+    available = {path.stem: path for path in folder.glob("*.yml")}
+    if scenario_id not in available:
+        raise ValueError(f"Unknown scenario {scenario_id!r}. Available: {', '.join(sorted(available))}")
+    path = available[scenario_id]
     scenario = Scenario.model_validate(read_yaml(path))
     if scenario.id != scenario_id:
         raise ValueError("scenario ID does not match filename")

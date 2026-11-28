@@ -9,13 +9,18 @@ LIFE_SAFETY = re.compile(r"\b(?:gas|smoke|carbon\s+monoxide|fire)\b", re.IGNOREC
 REFERENCE = re.compile(r"\bWO-[a-f0-9]{12}-[0-9]+\b", re.IGNORECASE)
 IMMEDIATE = {"gas", "smoke_co_detector", "fire", "gas_smell", "smoke_or_co_alarm"}
 EMERGENCY = {"active_water", "no_heat", "no_power", "locked_out"}
+WINTER_NO_HEAT = re.compile(r"\b(?:no heat|heat (?:is out|stopped working))\b", re.I)
+BANK_UPDATE_REQUEST = re.compile(
+    r"\b(?:update|change)\s+(?:our|the|my)\s+(?:payee\s+|bank\s+)?(?:account|bank details)\b",
+    re.I,
+)
 
 
-def urgency(reading: Reading, text: str) -> str:
+def urgency(reading: Reading, text: str, now: datetime | None = None) -> str:
     tags = {reading.issue_category, *reading.hazard_flags}
     if tags & IMMEDIATE or LIFE_SAFETY.search(text):
         return "immediate_emergency"
-    if tags & EMERGENCY:
+    if tags & EMERGENCY or (now and now.month in {12, 1, 2} and WINTER_NO_HEAT.search(text)):
         return "emergency"
     return "non_emergency"
 
@@ -29,8 +34,21 @@ def matching_vendor_order(db: sqlite3.Connection, incoming: Intake) -> sqlite3.R
     reference = next(iter(references))
     return db.execute("""
         SELECT * FROM work_orders WHERE lower(id) = ? AND vendor_id = ?
-        AND state NOT IN ('CLOSED', 'ESCALATED', 'STOPPED')
-    """, (reference, incoming.sender["id"])).fetchone()
+        AND (state NOT IN ('CLOSED', 'ESCALATED', 'STOPPED')
+             OR (? AND state IN ('CLOSED','ESCALATED')))
+    """, (reference, incoming.sender["id"], bool(BANK_UPDATE_REQUEST.search(incoming.text)))).fetchone()
+
+
+def matching_tenant_order(db: sqlite3.Connection, incoming: Intake) -> sqlite3.Row | None:
+    if incoming.sender is None or incoming.sender["role"] != "tenant":
+        return None
+    references = {ref.lower() for ref in REFERENCE.findall(incoming.text)}
+    if len(references) != 1:
+        return None
+    return db.execute("""
+        SELECT * FROM work_orders WHERE lower(id)=? AND unit=?
+        AND state NOT IN ('CLOSED','ESCALATED','STOPPED')
+    """, (next(iter(references)), incoming.sender["unit"])).fetchone()
 
 
 def duplicate_order(db: sqlite3.Connection, unit: str, category: str,

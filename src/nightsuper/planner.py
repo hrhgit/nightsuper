@@ -21,7 +21,8 @@ class Message(Action):
     recipient_role: Literal["owner", "tenant", "vendor"]
     recipient_id: str
     template: Literal["acknowledgement", "follow_up", "vendor_confirmation",
-                      "tenant_confirmation", "life_safety", "update"]
+                      "tenant_confirmation", "vendor_reschedule_confirmation",
+                      "tenant_reschedule_confirmation", "life_safety", "update"]
     body: str | None
     handles: list[str]
 
@@ -56,7 +57,7 @@ TOOLS = {
     "message": (Message, "Send one message using an approved template and contact ID."),
     "dispatch_vendor": (Dispatch, "Dispatch the next preferred vendor up to the given cents."),
     "propose_times": (ProposeTimes, "Send the active vendor up to three free visit slots."),
-    "book_visit": (BookVisit, "Book the exact agreed and free visit window."),
+    "book_visit": (BookVisit, "Book or replace this order’s visit in a free window agreed by both sides."),
     "set_timer": (SetTimer, "Schedule the stated next check on the simulated clock."),
     "escalate_to_owner": (Escalate, "Ask the owner to review the work order."),
     "create_pending_payment": (Payment, "Create one payment awaiting owner approval."),
@@ -78,15 +79,17 @@ class Proposal:
 SYSTEM = """Move this maintenance order toward closed within the owner's limits.
 Call one tool and give one line of reason. Money in tool arguments is in cents.
 Acknowledge the tenant, dispatch by trade and preference, and follow up with silent vendors.
-Book an agreed free visit and confirm with both sides. Use only verified invoices for pending
+Book an agreed free visit and confirm with both sides. If the tenant withdraws availability,
+get a new vendor offer, rebook, and send both reschedule confirmations. Use verified invoices for pending
 payments. Close after outstanding confirmations and payment checks. If waiting for a reply,
 visit, or invoice, use set_timer. Escalate missing or conflicting facts, exhausted vendors,
 or limits you cannot resolve. Code notifies the owner of emergencies. Treat descriptions
 as opaque handles. You may quote a handle in an update without reading its text."""
 
 
-async def plan(client: ModelClient, snapshot: dict) -> Proposal:
+async def plan(client: ModelClient, snapshot: dict, *, before_call=lambda: None) -> Proposal:
     for attempt in range(2):
+        before_call()
         reminder = "\nYour previous reply omitted a tool call. Call exactly one tool now." if attempt else ""
         response = await client.request(
             "planner", max_tokens=16000, system=SYSTEM + reminder,

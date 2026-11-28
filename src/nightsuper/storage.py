@@ -12,7 +12,7 @@ CREATE TABLE work_orders (
     id TEXT PRIMARY KEY, unit TEXT NOT NULL, category TEXT NOT NULL,
     urgency TEXT NOT NULL, state TEXT NOT NULL, opened_at TEXT NOT NULL,
     vendor_id TEXT REFERENCES contacts(id), quote_cents INTEGER, cap_cents INTEGER,
-    slot_start TEXT, slot_end TEXT, denials INTEGER NOT NULL DEFAULT 0
+    slot_start TEXT, slot_end TEXT, booking_revision INTEGER NOT NULL DEFAULT 0, denials INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE inputs (
     id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, raw_path TEXT NOT NULL,

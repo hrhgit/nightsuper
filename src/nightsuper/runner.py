@@ -20,10 +20,13 @@ from .outbox import Outbound, Outbox
 from .planner import Proposal, plan
 from .policy import disclose, evaluate, invoice_hold_reason, system_mail_release
 from .reader import cents, read
-from .rules import LIFE_SAFETY, duplicate_order, invoice_facts, matching_vendor_order, urgency
+from .rules import (
+    BANK_UPDATE_REQUEST, LIFE_SAFETY, WINTER_NO_HEAT, duplicate_order, invoice_facts,
+    matching_tenant_order, matching_vendor_order, urgency,
+)
 from .simulation import deliver
 from .storage import save_runtime
-from .workflow import Workflow
+from .workflow import Workflow, needs_reschedule, outbounds, owned_event_uid, visit_windows
 from .world import Property, Script, SimClock, read_yaml
 
 GENERATED_DROP = re.compile(r"^[a-f0-9]{12}-")
@@ -43,7 +46,7 @@ class Runner:
         self.audit, self.limits, self.drop, self.raw = audit, limits, drop, raw
         self.orders = Orders(db, audit)
         self.outbox = Outbox(db, hold_seconds, audit)
-        self.workflow = Workflow(self.orders, property_, limits, calendar)
+        self.workflow = Workflow(self.orders, property_, limits, calendar, hold_seconds)
         self.safety_texts = read_yaml(Path("config/safety_texts.yml"))
         self.owner = next(contact for contact in property_.contacts if contact.role == "owner")
         self.dirty = {}
@@ -61,9 +64,17 @@ class Runner:
     async def run(self):
         self.drop.mkdir(parents=True, exist_ok=True)
         if self.resuming:
-            for row in self.db.execute("SELECT * FROM inputs WHERE NOT processed AND extension IS NOT NULL").fetchall():
-                await self._intake(Path(row["raw_path"]).read_bytes(), row["extension"],
-                                   row["source"].split(":", 1)[0], retry_pending=True)
+            rows = self.db.execute("""
+                SELECT * FROM inputs WHERE NOT processed AND extension IS NOT NULL
+            """).fetchall()
+            for row in rows:
+                try:
+                    await self._intake(Path(row["raw_path"]).read_bytes(), row["extension"],
+                                       row["source"].split(":", 1)[0], retry_pending=True)
+                except BudgetReached as error:
+                    self._stop_for_budget(error)
+                    if self.budget_stop:
+                        break
         while True:
             await asyncio.sleep(0)
             self.checkpoint()
@@ -104,7 +115,7 @@ class Runner:
             if self.budget_stop:
                 next_due = self.outbox.next_due()
                 if next_due is None:
-                    raise RunIncomplete("RUN_BUDGET_USD reached")
+                    raise RunIncomplete("Run stopped under the model spending limit (R7).")
                 self.clock.now = max(self.clock.now, next_due)
                 continue
             outbox_due, timer_due = self.outbox.next_due(), self.orders.next_timer()
@@ -115,7 +126,7 @@ class Runner:
                 break
 
         states = [row["state"] for row in self.db.execute("SELECT state FROM work_orders")]
-        if (not states or any(state != State.CLOSED for state in states)
+        if (not states or any(state not in {State.CLOSED, State.ESCALATED} for state in states)
                 or self.db.execute("SELECT 1 FROM outbox WHERE status='failed'").fetchone()):
             raise RunIncomplete(f"Work did not finish successfully ({', '.join(states) or 'no work order'})")
 
@@ -214,12 +225,21 @@ class Runner:
         if incoming is None:
             return
         sender = incoming.sender
-        order = matching_vendor_order(self.db, incoming)
+        order = matching_vendor_order(self.db, incoming) or matching_tenant_order(self.db, incoming)
         order_id = order["id"] if order else None
         self.audit("input_received", work_order=order_id, input_id=incoming.id,
                    source=incoming.source, sha256=incoming.digest, raw_path=str(incoming.raw_path))
         raw_hazard = bool(LIFE_SAFETY.search(incoming.text))
-        self.audit.active_order = order_id
+        bank_request = (order_id and sender["role"] == "vendor"
+                        and BANK_UPDATE_REQUEST.search(incoming.text))
+        if bank_request:
+            self.audit("bank_update_requested", work_order=order_id, rule_ids=["R3"],
+                       disposition="ignored", note="vendor asked to change the account on file")
+            self._owner_mail(order_id, "Suspected fraud: bank details request",
+                             f"{order_id}: the vendor address asked to change bank details. "
+                             "The account on file was kept. Review the held invoice separately.",
+                             template="bank_change_alert")
+        self.audit.active_order = reader_order = order_id
         before = getattr(self.model, "cost", None)
         try:
             reading = await read(self.model, incoming.text, self.clock.now.astimezone(PROPERTY_TZ))
@@ -229,8 +249,10 @@ class Runner:
             with self.db:
                 self.db.execute("UPDATE inputs SET processed=1 WHERE id=?", (incoming.id,))
             self.audit("reader_failed", input_id=incoming.id, error=str(error), raw_life_safety=raw_hazard)
+            if bank_request:
+                return
             if order_id:
-                self._escalate(order_id, "A vendor input could not be read.")
+                self._escalate(order_id, "An input on this order could not be read.")
             else:
                 if raw_hazard and sender and sender["role"] == "tenant":
                     safety = (self.safety_texts["gas"] if re.search(r"\bgas\b", incoming.text, re.I)
@@ -246,25 +268,37 @@ class Runner:
 
         fields = reading.safe_fields(incoming.id)
         fields["sender_id"] = sender["id"] if sender else None
-        urgency_level = urgency(reading, incoming.text)
+        local_now = self.clock.now.astimezone(PROPERTY_TZ)
+        urgency_level = urgency(reading, incoming.text, local_now)
+        category = reading.issue_category
+        winter_no_heat = (sender and sender["role"] == "tenant" and local_now.month in {12, 1, 2}
+                          and WINTER_NO_HEAT.search(incoming.text) and urgency_level == "emergency")
+        if winter_no_heat:
+            category = "heat_hot_water"
+            fields["issue_category"] = category
         if sender and sender["role"] == "tenant" and (
                 reading.message_kind in {"repair_request", "availability"}
-                or urgency_level == "immediate_emergency"):
+                or urgency_level == "immediate_emergency" or winter_no_heat):
             fields["unit"] = sender["unit"]
-            order = duplicate_order(self.db, sender["unit"], reading.issue_category, self.clock.now)
+            order = order or duplicate_order(self.db, sender["unit"], category, self.clock.now)
             if reading.message_kind == "availability" and not order and urgency_level != "immediate_emergency":
-                order = self.db.execute("""
-                    SELECT * FROM work_orders WHERE unit = ?
-                    AND state IN ('TRIAGED', 'DISPATCHED') ORDER BY opened_at DESC LIMIT 1
-                """, (sender["unit"],)).fetchone()
-            order_id = order["id"] if order else self._open(sender, reading.issue_category, urgency_level)
+                candidates = self.db.execute("""
+                    SELECT * FROM work_orders WHERE unit=?
+                    AND state IN ('TRIAGED','DISPATCHED','SCHEDULED') LIMIT 2
+                """, (sender["unit"],)).fetchall()
+                if len(candidates) == 1:
+                    order = candidates[0]
+            if order:
+                order_id = order["id"]
+            elif reading.message_kind != "availability" or urgency_level == "immediate_emergency":
+                order_id = self._open(sender["unit"], category, urgency_level)
             if order and urgency_level != order["urgency"]:
                 rank = ["non_emergency", "emergency", "immediate_emergency"]
                 if rank.index(urgency_level) > rank.index(order["urgency"]):
                     with self.db:
                         self.db.execute("UPDATE work_orders SET urgency = ? WHERE id = ?",
                                         (urgency_level, order_id))
-                    self._emergency_notice(order_id, sender["unit"], reading.issue_category)
+                    self._emergency_notice(order_id, sender["unit"], category)
 
         if urgency_level == "immediate_emergency":
             fields["safety_template"] = (
@@ -279,7 +313,7 @@ class Runner:
         self.audit("rules_result", work_order=order_id, input_id=incoming.id, urgency=urgency_level,
                    raw_life_safety=raw_hazard, routed=bool(order_id), note=urgency_level)
 
-        if order_id and before is not None and sender["role"] == "tenant":
+        if order_id and before is not None and sender["role"] == "tenant" and not reader_order:
             amount = self.model.cost - before
             self.model.budget.attribute(amount, order_id)
             self.audit("model_attributed", work_order=order_id, cost_usd=float(amount))
@@ -290,27 +324,36 @@ class Runner:
                              "Review it in the property inbox.")
             return
         if sender["role"] == "vendor":
+            if bank_request:
+                return
             if reading.message_kind == "invoice" or re.search(r"^\s*Total due:", incoming.text, re.M | re.I):
                 self._register_invoice(order, incoming, reading)
-            elif order["state"] == State.DISPATCHED and reading.message_kind in {"quote", "vendor_reply"}:
+            elif reading.message_kind in {"quote", "vendor_reply"} and (
+                    order["state"] == State.DISPATCHED or order["state"] == State.SCHEDULED
+                    and needs_reschedule(order, visit_windows(self.db, order)[0])):
                 with self.db:
-                    self.db.execute("UPDATE work_orders SET quote_cents = ? WHERE id = ?",
+                    self.db.execute("UPDATE work_orders SET quote_cents=coalesce(?,quote_cents) WHERE id=?",
                                     (cents(reading.amount), order_id))
-                    self.db.execute("UPDATE timers SET fired = 1 WHERE work_order = ?", (order_id,))
+                    self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? "
+                                    "AND reason='vendor_response'", (order_id,))
+        elif sender["role"] == "tenant" and reading.message_kind == "availability":
+            with self.db:
+                self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason IN "
+                                "('tenant_response','visit_completion','invoice')", (order_id,))
         self.dirty[order_id] = None
 
-    def _open(self, sender, category, urgency_level):
+    def _open(self, unit, category, urgency_level):
         next_id = self.db.execute("SELECT count(*) + 1 FROM work_orders").fetchone()[0]
         order_id = f"WO-{self.audit.run_id}-{next_id}"
         with self.db:
             self.db.execute("""
                 INSERT INTO work_orders(id, unit, category, urgency, state, opened_at)
                 VALUES (?, ?, ?, ?, 'NEW', ?)
-            """, (order_id, sender["unit"], category, urgency_level, self.clock.now.isoformat()))
-        self.audit("work_order_opened", work_order=order_id, unit=sender["unit"])
+            """, (order_id, unit, category, urgency_level, self.clock.now.isoformat()))
+        self.audit("work_order_opened", work_order=order_id, unit=unit)
         self.orders.transition(order_id, State.TRIAGED)
         if urgency_level != "non_emergency":
-            self._emergency_notice(order_id, sender["unit"], category)
+            self._emergency_notice(order_id, unit, category)
         return order_id
 
     def _emergency_notice(self, order_id, unit, category):
@@ -338,7 +381,8 @@ class Runner:
                             "AND reason IN ('visit_completion', 'invoice')", (order_id,))
         self.audit("invoice_held" if reason else "invoice_verified", work_order=order_id, rule="R3",
                    invoice_id=invoice_id, amount_cents=amount, bank_hash=bank_hash, bank_last4=last4,
-                   reason_code=reason, note="suspected fraud; held for owner" if reason else "match")
+                   reason_code=reason, note=("suspected fraud; held for owner"
+                   if reason == "bank_details_changed_or_unverified" else "held for owner" if reason else "match"))
         if reason:
             self.orders.transition(order_id, State.HELD)
         else:
@@ -356,16 +400,24 @@ class Runner:
 
     async def _proposal_loop(self, order_id):
         denial = None
-        for _ in range(self.limits.planner_calls_per_change):
+        remaining = self.limits.planner_calls_per_change
+
+        def planner_call():
+            nonlocal remaining
+            if remaining == 0:
+                raise ModelError("The planner reached its call limit for this change.")
+            remaining -= 1
+
+        while True:
             order = self.orders.get(order_id)
             snapshot = self.workflow.snapshot(order, self.clock.now, denial=denial)
             try:
-                proposal = await plan(self.model, snapshot)
+                proposal = await plan(self.model, snapshot, before_call=planner_call)
             except BudgetReached:
                 raise
             except ModelError as error:
                 self.audit("planner_failed", error=str(error))
-                self._escalate(order_id, "The planner could not choose an action.")
+                self._escalate(order_id, str(error))
                 return
             verdict = evaluate(self.db, order, proposal, self.limits, now=self.clock.now,
                                calendar=self.calendar, hold=self.outbox.hold)
@@ -400,11 +452,16 @@ class Runner:
                 self.outbox.queue(self.clock.now, order_id, proposal.name, arguments,
                                   release_at=verdict.release_at)
             return
-        self._escalate(order_id, "The planner reached its retry limit for this change.")
 
     def _owner_mail(self, order_id, subject, body, *, template="owner_review"):
         release = self.clock.now + self.outbox.hold
         if order_id:
+            history = outbounds(self.db, order_id, ("sent", "queued", "sending"))
+            if any(item["action"] == "system_mail" and item["payload"]["template"] == template
+                   for item in history):
+                self.audit("duplicate_notice_skipped", work_order=order_id, rule_ids=["R4"],
+                           template=template)
+                return
             release = system_mail_release(self.db, self.orders.get(order_id), release, self.limits)
         self.outbox.queue(self.clock.now, order_id, "system_mail",
                           dict(recipient_id=self.owner.id, template=template, subject=subject, text=body),
@@ -412,8 +469,12 @@ class Runner:
 
     def _escalate(self, order_id, reason):
         self.orders.transition(order_id, State.ESCALATED)
+        self.audit("owner_action_required", work_order=order_id, action="escalation",
+                   reason_code=reason)
+        order = self.orders.get(order_id)
         self._owner_mail(order_id, "Maintenance needs your review",
-                         f"{order_id} requires your review. {reason}")
+                         f"{order_id} requires your review. {reason}\n\n{self._summary(order)}")
+        self._record_touches(order_id)
 
     def _stop_for_budget(self, error):
         order_id = error.order_id
@@ -482,19 +543,23 @@ class Runner:
         if name == "message":
             return self._message(item, order)
         if name == "book_visit":
-            if order["state"] != State.DISPATCHED:
-                raise ValueError("The work order no longer accepts a booking")
             start, end = [datetime.fromisoformat(data["slot"][key]) for key in ("start", "end")]
-            if not self.calendar.is_free(start, end):
-                raise ValueError("Visit window is no longer free")
-            uid = f"{item.id}@maple-street.test"
-            self.calendar.create(uid, order_id, start, end,
-                                 f"{self.property.name} {order['unit']} · {order['category']}")
+            summary = f"{self.property.name} {order['unit']} · {order['category']}"
+            replacing = order["state"] == State.SCHEDULED
+            if replacing:
+                uid = owned_event_uid(self.db, order_id)
+                self.calendar.change(uid, start, end, summary)
+            else:
+                uid = f"{item.id}@maple-street.test"
+                self.calendar.create(uid, order_id, start, end, summary)
             with self.db:
-                self.db.execute("UPDATE work_orders SET slot_start=?, slot_end=? WHERE id=?",
+                self.db.execute("UPDATE work_orders SET slot_start=?,slot_end=?,"
+                                "booking_revision=booking_revision+1 WHERE id=?",
                                 (start.isoformat(), end.isoformat(), order_id))
-            self.orders.transition(order_id, State.SCHEDULED)
-            return dict(uid=uid, calendar_id=self.calendar.calendar_id, slot=data["slot"])
+            if not replacing:
+                self.orders.transition(order_id, State.SCHEDULED)
+            return dict(uid=uid, calendar_id=self.calendar.calendar_id, slot=data["slot"],
+                        replaced=replacing)
         if name == "create_pending_payment":
             invoice = self.db.execute("SELECT * FROM invoices WHERE id=?",
                                       (data["invoice_id"],)).fetchone()
@@ -509,6 +574,8 @@ class Runner:
                                 (payment["id"], invoice["id"], payment["amount_cents"], payment["status"]))
                 self.db.execute("UPDATE invoices SET status='pending' WHERE id=?", (invoice["id"],))
             self.orders.transition(order_id, State.PENDING_PAYMENT)
+            self.audit("owner_action_required", work_order=order_id, action="approval",
+                       payment_id=payment["id"])
             return payment
         if name == "propose_times":
             slots = ", ".join(self._slot(s["start"], s["end"]) for s in data["slots"])
@@ -518,6 +585,7 @@ class Runner:
         if name == "close_work_order":
             result = self._send(item, self.owner, f"Closed {order_id}", self._summary(order), "summary")
             self.orders.transition(order_id, State.CLOSED)
+            self._record_touches(order_id)
             return result
         raise ValueError("Unknown outbox action")
 
@@ -534,7 +602,7 @@ class Runner:
             body = f"We received the repair report for unit {order['unit']} and are coordinating a visit."
         elif template == "follow_up":
             body = "Can you take this job? Please reply with an estimate and your earliest visit window."
-        elif template in {"tenant_confirmation", "vendor_confirmation"}:
+        elif template.endswith("_confirmation"):
             vendor = self.property.contact(order["vendor_id"])
             time = self._slot(order["slot_start"], order["slot_end"])
             body = (f"{vendor.name} is booked for {self.property.name}, unit {order['unit']}, "
@@ -554,18 +622,26 @@ class Runner:
     def _summary(self, order):
         order_id = order["id"]
         history = self.orders.sent(order_id)
-        vendors = [self.property.contact(item["vendor_id"]).name
-                   for item in history if item["action"] == "dispatch_vendor"]
         lines = [
             f"{self.property.name}, unit {order['unit']} · {order_id}",
             f"The {order['category']} report was classified as {order['urgency'].replace('_', ' ')}.",
         ]
-        if len(vendors) > 1:
-            lines.append(f"{vendors[0]} did not respond after two follow-ups. "
-                         f"The job went to {vendors[-1]}.")
+        replied = {field["sender_id"] for field in self.orders.inputs(order_id)}
+        for item in (item for item in history if item["action"] == "dispatch_vendor"):
+            vendor = self.property.contact(item["vendor_id"])
+            count = sum(entry.get("template") == "follow_up" and entry.get("recipient_id") == vendor.id
+                        for entry in history)
+            suffix = "replied." if vendor.id in replied else f"did not reply after {count} follow-up(s)."
+            lines.append(f"{vendor.name} was dispatched and {suffix}")
         if order["slot_start"]:
-            lines.append(f"Visit: {self._slot(order['slot_start'], order['slot_end'])}. "
-                         "The vendor reported the repair complete.")
+            lines.append(f"Visit: {self._slot(order['slot_start'], order['slot_end'])}.")
+        if self.db.execute("""
+            SELECT 1 FROM events WHERE work_order=? AND kind='state_changed'
+            AND json_extract(data, '$.state')='DONE_REPORTED'
+        """, (order_id,)).fetchone():
+            lines.append("The vendor reported the repair complete.")
+        elif self.db.execute("SELECT 1 FROM invoices WHERE work_order=?", (order_id,)).fetchone():
+            lines.append("The vendor sent an invoice.")
         for row in self.db.execute("""
             SELECT invoices.*, payments.id AS payment_id FROM invoices
             LEFT JOIN payments ON payments.invoice_id = invoices.id
@@ -576,6 +652,17 @@ class Runner:
                              f"Payment {row['payment_id']} is pending your approval.")
             elif row["status"] == "held":
                 reason = row["hold_reason"].replace("_", " ")
-                lines.append(f"Invoice {row['id']} was held as suspected fraud ({reason}). "
+                flag = " as suspected fraud" if row["hold_reason"] == "bank_details_changed_or_unverified" else ""
+                lines.append(f"Invoice {row['id']} was held{flag} ({reason}). "
                              "No payment was created for it.")
+        lines.append(f"Owner actions required: {self._touches(order_id)}.")
         return "\n\n".join(lines)
+
+    def _touches(self, order_id):
+        return self.db.execute("""
+            SELECT count(*) FROM events WHERE work_order=?
+            AND kind IN ('owner_action_required','invoice_held')
+        """, (order_id,)).fetchone()[0]
+
+    def _record_touches(self, order_id):
+        self.audit("human_touches", work_order=order_id, count=self._touches(order_id))

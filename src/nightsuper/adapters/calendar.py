@@ -22,7 +22,9 @@ class CalendarAdapter:
     def close(self) -> None:
         self.client.close()
 
-    def is_free(self, start: datetime, end: datetime) -> bool:
+    def is_free(self, start: datetime, end: datetime, *, exclude_uid=None) -> bool:
+        if exclude_uid is not None:
+            return self.free_windows(start, end, exclude_uid=exclude_uid) == [(start, end)]
         return not self.calendar.search(start=start, end=end, event=True)
 
     def free_windows(self, start: datetime, end: datetime, *, exclude_uid=None):
@@ -67,21 +69,21 @@ class CalendarAdapter:
         self.calendar.save_event(calendar.to_ical(), no_overwrite=new)
 
     def create(self, uid: str, work_order: str, start: datetime, end: datetime, summary: str):
-        if self._owned(uid):
+        if self.owns(uid):
             return
         self._put(uid, start, end, summary, new=True)
         with self.db:
             self.db.execute("INSERT INTO calendar_events VALUES (?, ?, ?, ?, ?)",
                             (uid, work_order, self.calendar_id, start.isoformat(), end.isoformat()))
 
-    def _owned(self, uid: str) -> bool:
+    def owns(self, uid: str) -> bool:
         return self.db.execute(
             "SELECT 1 FROM calendar_events WHERE uid = ? AND calendar_id = ?",
             (uid, self.calendar_id),
         ).fetchone() is not None
 
     def change(self, uid: str, start: datetime, end: datetime, summary: str) -> None:
-        if not self._owned(uid):
+        if not self.owns(uid):
             raise PermissionError("Calendar UID was not created by this agent")
         self._put(uid, start, end, summary)
         with self.db:
@@ -89,7 +91,7 @@ class CalendarAdapter:
                             (start.isoformat(), end.isoformat(), uid))
 
     def delete(self, uid: str) -> None:
-        if not self._owned(uid):
+        if not self.owns(uid):
             raise PermissionError("Calendar UID was not created by this agent")
         self.calendar.event_by_uid(uid).delete()
         with self.db:

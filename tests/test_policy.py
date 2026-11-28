@@ -188,3 +188,12 @@ def test_r8_footer_and_fixed_text(order_context):
     assert disclose("Update.", "12 Maple St").endswith(
         "Sent by an AI assistant on behalf of the owner of 12 Maple St."
     )
+
+
+def test_r0_timer_must_be_future_and_unique(order_context):
+    db = order_context
+    args = dict(work_order="wo", delay_seconds=900, timer_reason="invoice")
+    assert check(db, "set_timer", args).deny is None
+    assert check(db, "set_timer", {**args, "delay_seconds": 0}).deny == "R0"
+    db.execute("INSERT INTO timers(work_order,due_at,reason) VALUES ('wo','later','invoice')")
+    assert check(db, "set_timer", args).deny == "R0"

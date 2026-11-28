@@ -1,0 +1,9 @@
+id: S3
+starts_at: 2026-11-29T09:00:00-08:00
+deliveries:
+  - id: slow-drain
+    sender: tenant-2a
+    via: drop
+    at: 2026-11-29T09:00:00-08:00
+    subject: Slow bathroom sink drain
+    text: The bathroom sink in unit 2A has been draining slowly since yesterday.

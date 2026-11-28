@@ -83,6 +83,8 @@ async def run(selection: str | None, api_key: str, *, resume=False):
                 audit("run_started", scenario=scenario_id, note=f"{scenario_id} {run_id}")
             status = await serve_run(runner)
             if status == "complete":
+                if db.execute("SELECT 1 FROM work_orders WHERE state='ESCALATED'").fetchone():
+                    status = "escalated"
                 runner.checkpoint(status)
         finally:
             calls = model.calls if model else 0

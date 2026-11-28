@@ -137,6 +137,9 @@ async def test_s1_with_canned_model_responses_and_real_sandbox(tmp_path):
                     assert "$380.00" in message.get_content()
                     assert payment["id"] in message.get_content()
                     assert "suspected fraud" in message.get_content()
+                    assert "Owner actions required: 2." in message.get_content()
+        touches, = [row for row in records if row["step"] == "human_touches"]
+        assert touches["count"] == 2
         assert delivered_count == 9
         assert not list(mail.inbox("records@nsp-billing.test"))
         print(f"Verified sandbox run {run_id}: 9 outgoing messages, one calendar event, "

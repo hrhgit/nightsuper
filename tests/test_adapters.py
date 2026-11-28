@@ -45,6 +45,8 @@ def test_calendar_create_change_and_delete_owned_only(tmp_path):
             end = begin + timedelta(hours=1)
             assert adapter.is_free(begin, end)
             with pytest.raises(PermissionError):
+                adapter.change("somebody-elses-event", begin, end, "Cannot change")
+            with pytest.raises(PermissionError):
                 adapter.delete("somebody-elses-event")
             adapter.create(tag, "wo", begin, end, "Visit")
             assert not adapter.is_free(begin, end)

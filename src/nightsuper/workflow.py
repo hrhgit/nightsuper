@@ -26,6 +26,24 @@ def contains(windows: list[Window], slot: Window) -> bool:
     return any(window.start <= slot.start and slot.end <= window.end for window in windows)
 
 
+def needs_reschedule(order, tenant_windows) -> bool:
+    if not order["slot_start"] or not order["slot_end"]:
+        return False
+    booked = Window(start=order["slot_start"], end=order["slot_end"])
+    return not contains(tenant_windows, booked)
+
+
+def owned_event_uid(db, order_id):
+    row = db.execute("SELECT uid FROM calendar_events WHERE work_order=?", (order_id,)).fetchone()
+    return row["uid"] if row else None
+
+
+def confirmation_templates(order):
+    if order["booking_revision"] > 1:
+        return {"vendor_reschedule_confirmation", "tenant_reschedule_confirmation"}
+    return {"vendor_confirmation", "tenant_confirmation"}
+
+
 def outbounds(db: Connection, order_id: str, statuses=("sent",)) -> list[dict]:
     placeholders = ",".join("?" for _ in statuses)
     return [
@@ -71,9 +89,10 @@ def outbound_history(db, order_id: str) -> list[dict]:
 
 
 class Workflow:
-    def __init__(self, orders: Orders, property_, limits, calendar):
+    def __init__(self, orders: Orders, property_, limits, calendar, hold_seconds):
         self.orders, self.db = orders, orders.db
         self.property, self.limits, self.calendar = property_, limits, calendar
+        self.hold_seconds = hold_seconds
 
     def snapshot(self, order, now: datetime, *, denial=None):
         order_id = order["id"]
@@ -94,13 +113,16 @@ class Workflow:
                                 replied=any(field["sender_id"] == contact.id for field in fields)))
         tenant, vendor = visit_windows(self.db, order)
         free = []
+        reschedule = needs_reschedule(order, tenant)
+        skip = owned_event_uid(self.db, order_id) if reschedule else None
         if tenant:
             self.calendar.prepare()
             for window in tenant:
                 if window.end <= now:
                     continue
                 free.extend(Window(start=start, end=end).model_dump(mode="json")
-                            for start, end in self.calendar.free_windows(max(now, window.start), window.end))
+                            for start, end in self.calendar.free_windows(
+                                max(now, window.start), window.end, exclude_uid=skip))
         invoices = [dict(row) for row in self.db.execute("""
             SELECT id, amount_cents, status, hold_reason FROM invoices WHERE work_order=? ORDER BY input_id
         """, (order_id,))]
@@ -120,7 +142,8 @@ class Workflow:
             invoices=invoices, vendors=vendors, pending_timers=timers,
             contacts=[contact.model_dump(include={"id", "role", "trade", "unit"})
                       for contact in self.property.contacts],
-            free_tenant_windows=free,
+            free_tenant_windows=free, visit_needs_reschedule=reschedule,
             vendor_offered_windows=[item.model_dump(mode="json") for item in vendor],
-            pending_payment_at=payment, limits=self.limits.model_dump(mode="json"), last_denial=denial,
+            pending_payment_at=payment, outbox_hold_seconds=self.hold_seconds,
+            limits=self.limits.model_dump(mode="json"), last_denial=denial,
         )
