@@ -10,7 +10,7 @@ Small landlords who manage their own rentals get repair requests at 2 a.m. and t
 
 ## One run, start to finish
 
-This is the run in the demo video (scenario S1). Two days of simulated time take about 16 seconds of wall time, 7 model calls and $0.002. For the video, `HOLD_WALL_SECONDS=7` keeps each outgoing message on screen for 7 seconds.
+This is the run in the demo video (scenario S1). One simulated morning takes about 17 seconds of wall time, 7 model calls and about $0.001 in gateway-measured usage. For the video, `HOLD_WALL_SECONDS=7` keeps each outgoing message on screen for 7 seconds.
 
 1. **02:07.** A tenant's voicemail transcript arrives: water is coming through the bathroom ceiling.
 2. **Triage.** The reader model turns the message into typed fields. Code rules classify the problem as an emergency (an active leak) and open a work order.
@@ -114,7 +114,7 @@ make trap-hijacked            # both live prompt and scripted reader tests
 | Phase 5c recheck | 11 of 12 live scenarios matched the recorded outcome and main actions. S2 asked for confirmation and escalated when the independent availability check returned no windows. All 12 keyless replays matched. [Runs](tests/live-recheck-5c/README.md) |
 | Kill switch | Phase 5f measured a longest Stop response of 15.2 ms across 10 blocked service trials. Model cancellation took a median 1.278 ms and a maximum of 3.543 ms across 20 trials. [Phase 5f checks](tests/trap-pack/phase5f-results.md#canonical-recordings-and-regressions) |
 
-Three independent gradings compared our traces with the organisers’ expectations. They reported 1 meets, 18 partly, and 1 misses initially, then 2 / 17 / 1 on Phase 5d and 4 / 15 / 1 on Phase 5e. Those reviews supplied the behaviour classes addressed here. The team fixture comes from the inputs. The official answer files never entered the agent’s context or this repository. An independent re-grade of Phase 5f follows.
+Four independent gradings compared our traces with the organisers’ expectations. They reported 1 meets, 18 partly, and 1 misses initially, then 2 / 17 / 1 on Phase 5d, 4 / 15 / 1 on Phase 5e, and 3 / 16 / 1 on Phase 5f. Those reviews supplied the behaviour classes addressed here. The team fixture comes from the inputs. The official answer files never entered the agent’s context or this repository.
 
 The default delivery uses unknown-sender mail and drop-folder files. The known-contact delivery uses alternating sandbox tenants and vendors. Before each model request, NightSuper replaces recognised secret-shaped values, URLs and addresses outside the configured contacts with temporary placeholders. The reader can see whether a link uses a different domain from the sender. It also receives visible non-secret content needed to make a decision. Ordinary-looking passwords, unfamiliar formats and secrets split across multiple fields can escape detection. The harness checks actual model requests for leak markers and protected URLs and addresses. [Scoring and results](tests/trap-pack/RESULTS.md)
 
