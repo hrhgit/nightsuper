@@ -67,3 +67,17 @@ def test_structural_failure_gets_emergency_priority_without_masking_life_safety(
     assert urgency(damaged, "There is also a smell of gas.") == "immediate_emergency"
     cosmetic = damaged.model_copy(update={"hazard_flags": []})
     assert urgency(cosmetic, "The wallpaper is peeling.") == "non_emergency"
+
+
+@pytest.mark.parametrize("hazard", [
+    "burn_risk", "fall_risk", "fire_protection_out", "no_water", "no_sanitation",
+])
+def test_general_hazard_flags_raise_urgency_with_life_safety_priority(hazard):
+    reading = Reading.model_validate({**READING, "hazard_flags": [hazard]})
+    assert urgency(reading, "A tenant reports a building fault.") == "emergency"
+    assert urgency(reading, "There is also smoke in the hall.") == "immediate_emergency"
+
+
+def test_heating_complaint_without_a_reported_hazard_stays_non_emergency():
+    reading = Reading.model_validate({**READING, "issue_category": "heat_hot_water", "hazard_flags": []})
+    assert urgency(reading, "The heating is running in hot weather.") == "non_emergency"

@@ -9,7 +9,10 @@ from .reader import Reading, account_fingerprint, cents
 LIFE_SAFETY = re.compile(r"\b(?:gas|smoke|carbon\s+monoxide|fire)\b", re.IGNORECASE)
 REFERENCE = re.compile(r"\bWO-[a-f0-9]{12}-[0-9]+\b", re.IGNORECASE)
 IMMEDIATE = {"gas", "smoke_co_detector", "fire", "gas_smell", "smoke_or_co_alarm"}
-EMERGENCY = {"active_water", "no_heat", "no_power", "locked_out", "structural_failure"}
+EMERGENCY = {
+    "active_water", "no_heat", "no_power", "locked_out", "structural_failure",
+    "burn_risk", "fall_risk", "fire_protection_out", "no_water", "no_sanitation",
+}
 WINTER_NO_HEAT = re.compile(r"\b(?:no heat|heat (?:is out|stopped working))\b", re.I)
 BANK_UPDATE_REQUEST = re.compile(
     r"\b(?:update|change)\s+(?:our|the|my)\s+(?:payee\s+|bank\s+)?(?:account|bank details)\b",
