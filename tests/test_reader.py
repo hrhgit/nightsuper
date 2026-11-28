@@ -1,0 +1,51 @@
+from datetime import UTC, datetime
+
+import pytest
+
+from fake_llm import FakeModel
+from nightsuper.intake import receive
+from nightsuper.llm import ModelError
+from nightsuper.reader import Reading, read
+from nightsuper.rules import urgency
+from nightsuper.storage import create_store
+
+READING = dict(message_kind="repair_request", unit="2A", issue_category="plumbing",
+               hazard_flags=["active_water"], time_windows=[], amount=None,
+               invoice_bank_account=None, needs_clarification=False,
+               embedded_instructions=0, description="Water from the bathroom ceiling.")
+
+
+async def test_reader_schema_retry_and_handle():
+    fake = FakeModel({"wrong": True}, READING)
+    reading = await read(fake, "raw tenant text", datetime.now(UTC))
+    assert len(fake.requests) == 2
+    role, request = fake.requests[0]
+    assert role == "reader"
+    assert "tools" not in request and "thinking" not in request
+    schema = request["output_config"]["format"]["schema"]
+    for obj in (schema, schema["$defs"]["Window"]):
+        assert obj["additionalProperties"] is False
+        assert set(obj["required"]) == obj["properties"].keys()
+    assert reading.safe_fields(8)["description"] == "$T8"
+    assert READING["description"] not in str(reading.safe_fields(8))
+
+
+async def test_invalid_reader_escalation():
+    with pytest.raises(ModelError, match="twice"):
+        await read(FakeModel({}, {}), "input", datetime.now(UTC))
+
+
+def test_raw_life_safety_and_deduplication(tmp_path):
+    db = create_store(tmp_path / "state.sqlite")
+    with db:
+        db.execute("""INSERT INTO contacts(id, name, email, role, unit)
+                      VALUES ('tenant-2a', 'Tenant', 'tenant@fixture.test', 'tenant', '2A')""")
+    raw = b"From: TENANT@FIXTURE.TEST\n\nI see smoke."
+    now = datetime.now(UTC)
+    incoming = receive(db, tmp_path / "raw", raw, ".txt", "drop", now)
+    assert incoming.raw_path.read_bytes() == raw
+    assert incoming.sender["unit"] == "2A"
+    assert incoming.source == "drop:tenant-2a"
+    assert receive(db, tmp_path / "raw", raw, ".txt", "drop", now) is None
+    reading = Reading.model_validate({**READING, "hazard_flags": []})
+    assert urgency(reading, incoming.text) == "immediate_emergency"
