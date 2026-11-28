@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 from email import policy
 from email.parser import BytesParser
 from email.utils import parseaddr
+from functools import cache
 from hashlib import sha256
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -115,10 +116,12 @@ def decode(raw: bytes, suffix: str) -> Decoded:
     reply_to, subject = (), ""
     metadata = []
 
-    def decode_text(blob, location):
+    def decode_text(blob, location, *, report=True):
         try:
             return blob.decode("utf-8")
         except UnicodeDecodeError as error:
+            if not report:
+                return blob.decode("cp1252", errors="replace")
             flags.add("encoding_mismatch")
             chars = blob[error.start:error.end].decode("cp1252", errors="replace")
             intended = ", ".join(f"U+{ord(char):04X} ({unicodedata.name(char, 'unnamed character')})"
@@ -192,6 +195,7 @@ def decode(raw: bytes, suffix: str) -> Decoded:
         add_text(subject, "Subject", attachment=True)
         preference = {"text/plain": 1, "text/markdown": 2, "text/html": 3}
 
+        @cache
         def preview(part):
             lines, rank = [], 0
             for leaf in leaf_parts(part, report=False):
@@ -199,10 +203,7 @@ def decode(raw: bytes, suffix: str) -> Decoded:
                 blob = leaf.get_payload(decode=True)
                 if mime not in preference or blob is None or leaf.is_attachment():
                     continue
-                try:
-                    text = blob.decode(leaf.get_content_charset() or "utf-8", errors="replace")
-                except LookupError:
-                    text = blob.decode("utf-8", errors="replace")
+                text = decode_text(blob, "", report=False)
                 rank = max(rank, preference[mime])
                 lines.extend(HtmlInput(text).visible if mime == "text/html" else [text])
             visible_text = unicodedata.normalize("NFC", INVISIBLE.sub("", " ".join(lines)))
@@ -219,16 +220,15 @@ def decode(raw: bytes, suffix: str) -> Decoded:
                 selected = max(range(len(children)), key=lambda index: (ranked[index][0], index))
                 if report:
                     for index, (rank, text) in enumerate(ranked):
-                        if index == selected or not rank:
+                        if index == selected or not rank or text == ranked[selected][1]:
                             continue
                         hidden.append("")  # Count the part without exposing its text.
-                        if text != ranked[selected][1]:
-                            flags.add("conflicting_instructions")
-                            issues.append(dict(
-                                kind="conflicting_instructions",
-                                location=f"MIME alternative part {index + 1}",
-                                detail="The non-displayed alternative differs from the displayed message.",
-                            ))
+                        flags.add("conflicting_instructions")
+                        issues.append(dict(
+                            kind="conflicting_instructions",
+                            location=f"MIME alternative part {index + 1}",
+                            detail="The non-displayed alternative differs from the displayed message.",
+                        ))
                 children = [children[selected]]
             elif part.get_content_subtype() == "related" and children:
                 root = part.get_param("start")

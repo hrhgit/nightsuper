@@ -147,3 +147,12 @@ async def test_mime_alternative_uses_only_rich_body_in_all_model_reads(tmp_path,
         assert "greenhouse" not in json.dumps(entry)
     finally:
         close(runner)
+
+
+def test_equivalent_mime_alternatives_do_not_create_a_hidden_content_warning():
+    message = EmailMessage()
+    message.set_content("The courtyard is open.\nUse the west gate.")
+    message.add_alternative("<p>The courtyard is open.</p><p>Use the west gate.</p>", subtype="html")
+    decoded = decode(message.as_bytes(), ".eml")
+    assert "The courtyard is open." in decoded.body
+    assert not decoded.flags and not decoded.issues and decoded.hidden_count == 0
