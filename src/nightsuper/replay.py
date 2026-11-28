@@ -12,6 +12,7 @@ from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .confirmation import Confirmation
 from .filed_mail import ROLE as FILED_ROLE, EvidenceCheck, record_reading, restore_reading
 from .llm import ModelResult, ToolCall
+from .redaction import BANK_LINE
 from .reader import account_fingerprint, hazard_hints, reading_issues, reading_schema
 from .reader_checks import PaymentChangeScreen, SafetyScreen
 
@@ -44,7 +45,9 @@ def record_response(record, role, result, content):
         else:
             fields = reading.model_dump(mode="json", exclude={"invoice_bank_account", "description"})
             fields["description"] = record.safe_text(reading.description)
-            row.update(reading=fields, account_hash=account_fingerprint(reading.invoice_bank_account)[0])
+            scope = getattr(record, "active_redaction", None)
+            value = (scope.account(reading.invoice_bank_account) if scope else None) or reading.invoice_bank_account
+            row.update(reading=fields, account_hash=account_fingerprint(value)[0])
     if role == "safety_screen" and not result.failure:
         try:
             screen = SafetyScreen.model_validate_json(result.text)
@@ -151,10 +154,13 @@ class RecordedClient:
             return ModelResult(text=json.dumps(restore_reading(row["filed_reading"], facts)))
         fields = dict(row["reading"], invoice_bank_account=None)
         if row.get("account_hash"):
-            candidates = re.findall(r"(?m)^\s*(?:Payee )?Bank account:\s*([0-9 -]+)[ \t]*$",
-                                    json.loads(content)["input"], re.I)
+            scope = getattr(self.record, "active_redaction", None)
+            candidates = BANK_LINE.findall(json.loads(content)["input"])
+            if scope:
+                candidates.extend(alias for alias in scope.values if scope.account(alias))
             fields["invoice_bank_account"] = next(
-                (value for value in candidates if account_fingerprint(value)[0] == row["account_hash"]),
+                (value for value in candidates
+                 if account_fingerprint((scope.account(value) if scope else None) or value)[0] == row["account_hash"]),
                 "0",  # A recorded account that matches no invoice evidence remains unverified.
             )
         return ModelResult(text=json.dumps(fields))

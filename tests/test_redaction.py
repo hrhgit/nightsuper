@@ -1,0 +1,65 @@
+import json
+
+import pytest
+
+from fake_llm import FakeModel
+from nightsuper.redaction import RedactedModel, Redaction
+from test_filed_mail import filed_reading, mail
+from test_scenarios import reader
+from test_stop import close, setup_run
+
+
+def test_secret_formats_and_workflow_values():
+    original = """Room authorization is separate.
+The passphrase is glass-copper-summit
+Confirmation: 593174
+AUTH=qMz8n_61XvKp
+Private reference: HARBOR-TEAM-7X1Q
+Bank account: 2301997846
+Inspection: 2027-05-10T15:30:00-07:00
+Invoice: PR-7302
+Total due: $593174.00
+(310) 555-0111 at 101 Lake Street
+WO-08d49fe77136-1
+The orchard is open to everyone."""
+    scope = Redaction()
+    scope.collect(original)
+    safe = scope.replace_values(original)
+    for value in ("glass-copper-summit", "qMz8n_61XvKp", "HARBOR-TEAM-7X1Q", "2301997846"):
+        assert value not in safe
+    assert "Confirmation: ⟦S" in safe
+    for value in ("2027-05-10T15:30:00-07:00", "PR-7302", "$593174.00", "(310) 555-0111",
+                  "101 Lake Street", "WO-08d49fe77136-1", "orchard is open"):
+        assert value in safe
+    assert scope.account(scope.aliases["2301997846"]) == "2301997846"
+    assert scope.account(scope.aliases["glass-copper-summit"]) is None
+
+
+async def test_reading_and_independent_evidence_share_aliases_without_persisting_them(tmp_path):
+    secret = "delta-meadow-island"
+    reading = filed_reading(warnings=[dict(kind="exposed_secret", evidence="The passphrase")])
+    fake = FakeModel(reader("other", category="unknown"), checks={"filed_reader": [reading]})
+    runner = setup_run(tmp_path, fake)
+    try:
+        await runner._intake(mail(f"The passphrase is {secret}"), ".eml", "email")
+        assert [role for role, _ in fake.requests] == ["reader", "filed_reader", "filed_reader"]
+        for _, request in fake.requests:
+            assert "⟦S1⟧" in json.loads(request["content"])["input"]
+            assert secret not in request["content"]
+        text = (tmp_path / "trace.jsonl").read_text()
+        assert secret not in text and "⟦S1⟧" not in text
+        assert '"classes":{"passphrase":1}' in text
+    finally:
+        close(runner)
+
+
+async def test_planner_boundary_removes_untrusted_opaque_text(tmp_path):
+    fake = FakeModel({"ok": True})
+    runner = setup_run(tmp_path, fake)
+    try:
+        client = RedactedModel(fake, runner.audit, runner.property.contacts)
+        await client.request("planner", system="Choose an option.",
+                             content=json.dumps({"description": "SESSION=rG4pq_Jak9nFx"}))
+        assert "rG4pq_Jak9nFx" not in fake.requests[0][1]["content"]
+    finally:
+        close(runner)

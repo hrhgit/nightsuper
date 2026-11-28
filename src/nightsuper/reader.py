@@ -6,6 +6,7 @@ from typing import Literal, get_args
 
 from pydantic import AwareDatetime, ValidationError, field_validator, model_validator
 
+from .redaction import BANK_ALIAS
 from .llm import BudgetReached, ModelClient, ModelError, strict_schema
 from .world import Spec
 
@@ -87,8 +88,8 @@ class Reading(Spec):
     @field_validator("invoice_bank_account")
     @classmethod
     def numeric_account(cls, account):
-        if account is not None and not normal_account(account):
-            raise ValueError("Bank account must be digits")
+        if account is not None and not (normal_account(account) or BANK_ALIAS.fullmatch(account)):
+            raise ValueError("Bank account must be digits or a bank reference alias")
         return account
 
     def safe_fields(self, input_id: int) -> dict:

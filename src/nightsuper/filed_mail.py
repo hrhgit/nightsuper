@@ -518,8 +518,11 @@ async def build_digest(client, incoming, contacts, audit):
     # The new role gets no hidden payload, raw bytes, contact book, or calendar properties.
     visible = dict(input=decoded.body, headers=dict(subject=decoded.subject, from_address=decoded.address,
                                                    from_name=decoded.name, reply_to=decoded.reply_to))
+    if scope := getattr(client, "active", None):
+        scope.tree(visible, collect=True)
+        visible = scope.tree(visible)
     reading = await check(client, ROLE, FiledReading, PROMPT, **visible)
-    source = source_text(decoded.subject, decoded.body)
+    source = reading_source(visible)
     def rejected(field, reasons):
         audit("filed_reading_filtered", input_id=incoming.id, field=field, reasons=reasons)
     raw_source = source_text(decoded.subject, incoming.text)

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from .intake import Intake
+from .redaction import BANK_LINE
 from .reader import Reading, account_fingerprint, cents
 
 REFERENCE = re.compile(r"\bWO-[a-f0-9]{12}-[0-9]+\b", re.IGNORECASE)
@@ -67,14 +68,13 @@ def has_invoice_total(text: str) -> bool:
     return bool(re.search(r"^\s*Total due:", text, re.M | re.I))
 
 
-def invoice_facts(text: str, reading: Reading) -> tuple[int | None, str | None, str | None]:
+def invoice_facts(text: str, reading: Reading, *, resolve_account=lambda _: None) -> tuple[int | None, str | None, str | None]:
     """Cross-check independently visible invoice labels before allowing payment."""
-    account_lines = re.findall(r"^\s*(?:Payee )?Bank account:\s*([0-9 -]+)[ \t]*$",
-                               text, re.IGNORECASE | re.MULTILINE)
+    account_lines = BANK_LINE.findall(text)
     amount_lines = re.findall(r"^\s*Total due:\s*\$([0-9,]+(?:\.[0-9]{2})?)[ \t]*$",
                               text, re.IGNORECASE | re.MULTILINE)
     extracted = {account_fingerprint(account) for account in account_lines}
-    expected = account_fingerprint(reading.invoice_bank_account)
+    expected = account_fingerprint(resolve_account(reading.invoice_bank_account) or reading.invoice_bank_account)
     bank_hash, last4 = expected if extracted == {expected} else (None, None)
     try:
         amounts = {cents(amount.replace(",", "")) for amount in amount_lines}

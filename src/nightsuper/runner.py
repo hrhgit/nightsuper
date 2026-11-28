@@ -28,6 +28,7 @@ from .actions import Proposal
 from .planner import plan
 from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
                      mail_capacity_release, quiet_release, system_mail_release)
+from .redaction import RedactedModel
 from .reader import ReaderBudgetReached, ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
 from .rules import (
@@ -54,8 +55,9 @@ class Runner:
                  model: ModelClient, audit, limits, hold_seconds: int, drop: Path, raw: Path,
                  hold_wall_seconds: float = 0, realtime: bool = False):
         self.db, self.clock, self.script, self.property = db, clock, script, property_
-        self.mail, self.calendar, self.bank, self.model = mail, calendar, bank, model
+        self.mail, self.calendar, self.bank = mail, calendar, bank
         self.audit, self.limits, self.drop, self.raw = audit, limits, drop, raw
+        self.model = model
         self.orders = Orders(db, audit)
         migrate_outbox(db)
         self.outbox = Outbox(db, hold_seconds, audit)
@@ -75,6 +77,14 @@ class Runner:
                 "INSERT OR IGNORE INTO contacts VALUES (:id,:name,:email,:role,:unit,:trade,:bank_hash,:bank_last4)",
                 [contact.model_dump() for contact in property_.contacts],
             )
+
+    @property
+    def model(self):
+        return self._model.client
+
+    @model.setter
+    def model(self, client):
+        self._model = RedactedModel(client, self.audit, self.property.contacts)
 
     async def run(self):
         self.drop.mkdir(parents=True, exist_ok=True)
@@ -307,22 +317,27 @@ class Runner:
             return
         if incoming is None:
             return
+        handles = [row[0] for row in self.db.execute("SELECT id FROM outbox")]
+        with self._model.intake(incoming, protected=handles):
+            await self._process_input(raw, suffix, channel, incoming)
+
+    async def _process_input(self, raw, suffix, channel, incoming):
         sender = incoming.sender
         order = matching_vendor_order(self.db, incoming) or matching_tenant_order(self.db, incoming)
         order_id = order["id"] if order else None
         self.audit("input_received", work_order=order_id, input_id=incoming.id,
                    source=incoming.source, sha256=incoming.digest, raw_path=str(incoming.raw_path))
         self.audit.active_order = reader_order = order_id
-        before = getattr(self.model, "cost", None)
+        before = getattr(self._model, "cost", None)
         local_now = self.clock.now.astimezone(ZoneInfo(self.limits.time_zone))
         try:
             safety_kind, safety_source = ("none", "not_tenant")
             if sender and sender["role"] == "tenant":
-                safety_kind, safety_source = await screen_safety(self.model, incoming.text)
+                safety_kind, safety_source = await screen_safety(self._model, self._model.active.replace_values(incoming.text))
                 self.audit("safety_screen", input_id=incoming.id, safety_kind=safety_kind, source=safety_source)
             raw_hazard = safety_kind != "none"
             if not raw_hazard and channel == "email" and sender and sender["role"] == "tenant":
-                unassigned_cost = getattr(self.model, "cost", None)
+                unassigned_cost = getattr(self._model, "cost", None)
                 linked, accepted = await self._tenant_slot_reply(raw, incoming)
                 if linked:
                     order, order_id = linked, linked["id"]
@@ -332,7 +347,7 @@ class Runner:
                         reader_order = order_id
                     if accepted:
                         return
-            reading = await read(self.model, incoming.text, local_now,
+            reading = await read(self._model, incoming.text, local_now,
                                  sender_role=sender["role"] if sender else None,
                                  record_normalization=lambda field, reason: self.audit(
                                      "reader_normalized", input_id=incoming.id,
@@ -377,7 +392,7 @@ class Runner:
             self.audit.active_order = order_id
             try:
                 verified = await corroborate_windows(
-                    self.model, incoming.text.partition("\n")[2] if suffix == ".eml" else incoming.text,
+                    self._model, incoming.text.partition("\n")[2] if suffix == ".eml" else incoming.text,
                     local_now, reading.time_windows,
                     day_start=self.limits.availability_day_start, day_end=self.limits.availability_day_end,
                 )
@@ -439,7 +454,7 @@ class Runner:
                 if possible:
                     self._consider_duplicate(incoming, fields, category, urgency_level, possible)
                     if before is not None and not reader_order:
-                        self._attribute_intake(self.model.cost - before, possible[0])
+                        self._attribute_intake(self._model.cost - before, possible[0])
                     return
                 order_id = self._open(sender["unit"], category, urgency_level)
             if order and order["state"] != State.ESCALATED and urgency_level != order["urgency"]:
@@ -474,7 +489,7 @@ class Runner:
                    raw_life_safety=raw_hazard, routed=bool(order_id), note=urgency_level)
 
         if order_id and before is not None and sender["role"] == "tenant" and not reader_order:
-            self._attribute_intake(self.model.cost - before, order_id)
+            self._attribute_intake(self._model.cost - before, order_id)
         if not order_id:
             await self._file_mail(incoming, category, reading.embedded_instructions)
             with self.db:
@@ -586,9 +601,9 @@ class Runner:
                            "A tenant report could not be read.")
 
     def _attribute_intake(self, amount, order_id):
-        self.model.budget.attribute(amount, order_id)
+        self._model.budget.attribute(amount, order_id)
         self.audit("model_attributed", work_order=order_id, cost_usd=float(amount))
-        self.model.budget.check(order_id)
+        self._model.budget.check(order_id)
 
     def _consider_duplicate(self, incoming, fields, category, urgency, possible):
         with self.db:
@@ -652,7 +667,7 @@ class Runner:
         order = orders[request["order_id"]]
         order_id = order["id"]
         self.audit.active_order = order_id
-        accepted = await confirms_reply(self.model, body, request_slot(request),
+        accepted = await confirms_reply(self._model, body, request_slot(request),
                                         now=self.clock.now.astimezone(zone), zone=zone)
         with self.db:
             self.db.execute("UPDATE slot_requests SET reply_input_id=?,accepted=? WHERE outbox_id=?",
@@ -676,7 +691,7 @@ class Runner:
         """, (incoming.id,)).fetchone():
             return
         try:
-            digest = await build_digest(self.model, incoming, self.property.contacts, self.audit)
+            digest = await build_digest(self._model, incoming, self.property.contacts, self.audit)
         except ModelError as error:
             self.audit("filed_reader_unavailable", input_id=incoming.id, error=type(error).__name__)
             self._triage(incoming, None, category, "filed", "Not maintenance, filed.", embedded=embedded)
@@ -741,7 +756,8 @@ class Runner:
 
     async def _invoice_facts(self, order, incoming, reading):
         order_id = order["id"]
-        amount, bank_hash, last4 = invoice_facts(incoming.text, reading)
+        amount, bank_hash, last4 = invoice_facts(incoming.text, reading,
+                                                 resolve_account=self._model.active.account)
         invoice = dict(vendor_id=incoming.sender["id"], amount_cents=amount, bank_hash=bank_hash)
         reason = ("invoice_total_mismatch" if inconsistent_invoice_total(incoming.text)
                   else invoice_hold_reason(self.db, order, invoice, self.limits))
@@ -758,7 +774,7 @@ class Runner:
         if not reason:
             self.audit.active_order = order_id
             try:
-                screen = await check(self.model, "payment_change_screen", PaymentChangeScreen,
+                screen = await check(self._model, "payment_change_screen", PaymentChangeScreen,
                                      PAYMENT_CHANGE_PROMPT, input=incoming.text)
                 if screen.requests_payment_detail_change:
                     reason = "bank_details_changed_or_unverified"
@@ -877,7 +893,7 @@ class Runner:
             self._apply_step(order, move)
             return
         try:
-            decision = await plan(self.model, dict(facts=facts.choice_context(step.purpose, step.fallback),
+            decision = await plan(self._model, dict(facts=facts.choice_context(step.purpose, step.fallback),
                                                   options=public, handles=facts.handles,
                                                   purpose=step.purpose))
         except BudgetReached:
