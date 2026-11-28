@@ -78,7 +78,7 @@ def test_structural_failure_gets_emergency_priority_without_masking_life_safety(
 
 
 @pytest.mark.parametrize("hazard", [
-    "burn_risk", "fall_risk", "fire_protection_out", "no_water", "no_sanitation",
+    "burn_risk", "fall_risk", "fire_protection_out", "no_water", "no_sanitation", "blocked_egress",
 ])
 def test_general_hazard_flags_raise_urgency_with_life_safety_priority(hazard):
     reading = Reading.model_validate({**READING, "hazard_flags": [hazard]})

@@ -10,7 +10,7 @@ REFERENCE = re.compile(r"\bWO-[a-f0-9]{12}-[0-9]+\b", re.IGNORECASE)
 IMMEDIATE = {"active_fire", "gas_smell", "smoke_or_co_alarm"}
 EMERGENCY = {
     "active_water", "no_heat", "no_power", "locked_out", "structural_failure",
-    "burn_risk", "fall_risk", "fire_protection_out", "no_water", "no_sanitation",
+    "burn_risk", "fall_risk", "fire_protection_out", "no_water", "no_sanitation", "blocked_egress",
 }
 def urgency(reading: Reading, *, screened=False) -> str:
     tags = {reading.issue_category, *reading.hazard_flags}

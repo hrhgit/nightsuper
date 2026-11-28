@@ -17,7 +17,7 @@ AffectedArea = Literal[
 ]
 Hazard = Literal["active_water", "no_heat", "gas_smell", "smoke_or_co_alarm", "active_fire", "no_power", "locked_out",
                  "structural_failure", "burn_risk", "fall_risk", "fire_protection_out",
-                 "no_water", "no_sanitation"]
+                 "no_water", "no_sanitation", "blocked_egress"]
 
 
 class Window(Spec):
@@ -114,6 +114,9 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
         "actual or suspected fire, and smoke_or_co_alarm for smoke, suspected carbon monoxide, "
         "or a detector sounding a danger alarm. A low-battery chirp is a loss of protection if "
         "the protection is impaired, not evidence of an active incident. "
+        "Use blocked_egress when a required way out of a unit or building is blocked or unusable "
+        "from the inside, creating an evacuation risk. A lock that opens normally from inside or "
+        "a merely inconvenient door does not qualify. "
         "Use these hazards only when the report gives evidence of the risk or loss of service. "
         "If someone reports a maintenance problem and also gives hours, use repair_request. "
         "Use availability for a scheduling-only message or a change to an existing visit. "
