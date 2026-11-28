@@ -459,13 +459,13 @@ class Runner:
         elif (sender["role"] == "tenant" and (reading.message_kind == "availability" or
                    reading.message_kind == "slot_reply" and reading.time_windows)
               and not needs_details(self.db, self.orders.get(order_id))):
-            if reading.time_windows:
-                booked_for, _ = visit_windows(self.db, self.orders.get(order_id))
-                current_basis, _, _ = tenant_availability(self.db, self.orders.get(order_id))
-                if current_basis == incoming.id:
-                    self._void_queued(order_id, {"book_visit": lambda payload:
-                                      not contains(booked_for, Window.model_validate(payload["slot"])),
-                                      "message": lambda payload: payload["template"] == "confirm_slot"})
+            current_order = self.orders.get(order_id)
+            current_basis, _, _ = tenant_availability(self.db, current_order)
+            if current_basis == incoming.id:
+                booked_for, _ = visit_windows(self.db, current_order)
+                self._void_queued(order_id, {"book_visit": lambda payload:
+                                  not contains(booked_for, Window.model_validate(payload["slot"])),
+                                  "message": lambda payload: payload["template"] == "confirm_slot"})
             with self.db:
                 self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason IN "
                                 "('tenant_response','visit_completion','invoice')", (order_id,))

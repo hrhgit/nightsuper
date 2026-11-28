@@ -258,3 +258,15 @@ async def test_invoice_uses_the_revised_quote_after_booking(make_runner):
     await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
     invoice, = runner.db.execute("SELECT status,hold_reason FROM invoices").fetchall()
     assert tuple(invoice) == ("held", "amount_exceeds_quote_or_unverified")
+
+
+async def test_withdrawing_hours_voids_pending_booking_and_request(make_runner):
+    runner = make_runner(reader("availability"))
+    identifier = open_order(runner, "DISPATCHED")
+    slot = future_slot(runner)
+    runner.outbox.queue(runner.clock.now, identifier, "book_visit", {"slot": slot})
+    runner.outbox.queue(runner.clock.now, identifier, "message",
+                        {"template": "confirm_slot", "slot": slot})
+    await ingest(runner, identifier, "I can't make the hours I gave you.")
+    outbox = runner.db.execute("SELECT status FROM outbox ORDER BY rowid").fetchall()
+    assert [row["status"] for row in outbox] == ["voided", "voided"]
