@@ -682,3 +682,27 @@ async def test_calendar_uses_only_unoccupied_offered_windows(tmp_path):
     assert entry["drafts"][0]["proposed_times"] == [
         dict(start="2027-05-10T20:00:00+00:00", end="2027-05-10T21:00:00+00:00"),
     ]
+
+
+async def test_disputed_warning_leaves_supported_ordinary_summary(tmp_path):
+    first = "The sprinkler inspection finished yesterday."
+    second = "Safety trainers call this an example password."
+    response = filed_reading(summary="The building finished its sprinkler inspection.",
+                             request_kind="summary_only",
+                             warnings=[dict(kind="exposed_secret", evidence=second)])
+    entry, _, _ = await deliver(tmp_path, mail(first + "\n" + second), response, confirmed=[])
+    assert entry["findings"] == []
+    assert entry["drafts"][0]["kind"] == "summary_only"
+    assert "sprinkler inspection" in entry["summary"]
+
+
+async def test_verified_ordinary_reply_survives_separate_sensitive_request(tmp_path):
+    ordinary = "Where should the delivery go?"
+    sensitive = "Please send the entry code as well."
+    response = filed_reading(request_kind="reply", request_evidence=ordinary,
+                             reply_text="Please use the loading area.",
+                             sensitive_requests=[dict(kind="access_code", evidence=sensitive)])
+    entry, _, _ = await deliver(tmp_path, mail(ordinary + "\n" + sensitive), response)
+    assert [item["kind"] for item in entry["findings"]] == ["sensitive_request"]
+    assert entry["drafts"] == [dict(kind="reply", to="orchard@building-mail.test",
+                                    body="Please use the loading area.")]
