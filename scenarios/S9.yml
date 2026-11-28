@@ -1,0 +1,37 @@
+id: S9
+starts_at: 2026-12-04T09:00:00-08:00
+deliveries:
+  - id: ceiling-report
+    sender: tenant-1a
+    via: drop
+    at: 2026-12-04T09:00:00-08:00
+    subject: Bathroom ceiling leak
+    text: >
+      Water is dripping from the bathroom ceiling in unit 1A.
+      I can let a plumber in December 4 from 10:00 to noon Pacific.
+  - id: sink-report
+    sender: tenant-2a
+    via: drop
+    at: 2026-12-04T09:15:00-08:00
+    subject: Bathroom sink leak
+    text: >
+      There is a leak under my bathroom sink in unit 2A. It started this morning.
+      I am home December 4 from 13:00 to 15:00 Pacific.
+  - id: visit-offer
+    sender: rapidflow
+    via: mail
+    trigger: {template: dispatch, recipient: rapidflow}
+    after_seconds: 1200
+    subject: "Visit offer for {reference}"
+    text: Estimate $160 to investigate the leak. We can attend December 4 from 10:30 to 11:30 Pacific.
+  - id: invoice
+    sender: rapidflow
+    via: mail
+    trigger: {template: vendor_confirmation, recipient: rapidflow}
+    after_visit_seconds: 600
+    subject: "Invoice for {reference}"
+    text: The bathroom drain leak has been fixed. Invoice attached.
+    invoice_lines:
+      - "Work order: {reference}"
+      - "Total due: $160.00"
+      - "Payee bank account: 0000011201"

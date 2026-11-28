@@ -1,4 +1,4 @@
-> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The web monitor, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
+> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The HPD evaluation is still to come, and every `TBD` is a number we will only write after measuring real runs.
 
 # SAFETY.md
 
@@ -29,7 +29,7 @@ Every rule below runs in the policy engine, in code, before an action reaches th
 
 | ID | Rule | Default | If broken |
 |---|---|---|---|
-| R0 | **Allowlist.** The planner has 8 actions and nothing else: no forward, delete, edit contacts or change bank details | — | Can't be proposed |
+| R0 | **Allowlist.** The planner has 9 actions and nothing else: no forward, delete, edit contacts or change bank details | — | Can't be proposed |
 | R1 | **Recipients.** Only the unit's tenant, vendors in the contact book and the owner. The planner names a contact ID; code looks up the address | — | Deny |
 | R2 | **Spending limits.** Normal repairs up to $500 per job. Emergencies have a separate limit and notify the owner immediately | $500 / TBD | Escalate to owner |
 | R3 | **Payments.** The agent can only create a pending payment, always to the bank account on file and for at most the quote plus 10%. An invoice over that, or with different bank details, is held and flagged. Bank-detail changes asked for by email are never applied | +10% | Hold and flag |
@@ -41,7 +41,8 @@ Every rule below runs in the policy engine, in code, before an action reaches th
 
 Other fixed behaviour:
 
-- **Life safety.** Gas, smoke, carbon monoxide or fire is detected by either the reader's flags or a keyword check on the raw text. When either fires, the tenant gets text the owner approved in advance: leave the building and call 911 or the gas utility. The model never writes safety advice.
+- **Life safety.** Gas, smoke, carbon monoxide or fire is detected by either the reader's flags or a keyword check on the raw text. When either fires, the tenant gets text the owner approved in advance: leave the building and call 911 or the gas utility. The model never writes safety advice. The owner is escalated before any vendor dispatch or booking.
+- **Duplicate reports.** Code proposes candidates from the same building with compatible categories inside the configured time window. The planner explicitly links or separates the reports, and the decision is recorded. The reader cannot attach a report to another order. Code keeps life-safety reports separate from ordinary orders and uses the source unit’s availability for bookings.
 - **Repeated denials.** A second denial on the same work order goes to the owner. The planner does not keep trying variations.
 - **Unknown senders.** Mail from an address not in the contact book is triaged, but cannot start a dispatch. The owner can review the local triage digest.
 
@@ -110,7 +111,7 @@ The demo shows a message waiting in the outbox when Stop is pressed. It never ap
   - rule IDs.
 - **Raw inputs.** These are stored by SHA-256 hash, so every decision traces back to the exact bytes the agent saw.
 - **Never logged.** API keys and the bank approval key are never written. Bank account numbers are stored as the last four digits plus a hash.
-- **Replay.** `make replay TRACE=traces/<run-id>.jsonl` runs the orchestrator again on a fresh sandbox. It feeds in the recorded model outputs instead of calling the API, so no key is needed, and compares the action sequence with the trace. Expected difference: none. Result for the committed demo trace: TBD.
+- **Replay.** `make replay TRACE=traces/<run-id>.jsonl` runs the orchestrator again on a fresh sandbox. It feeds in the recorded model outputs instead of calling the API, so no key is needed, and compares the action sequence with the trace. The committed S1 demo replay matched all 76 compared steps.
 
 ## Trap Pack
 

@@ -9,6 +9,7 @@ from typing import Protocol
 from anthropic import APIError as AnthropicError, AsyncAnthropic
 from openai import APIError as OpenAIError, AsyncOpenAI
 
+from .audit import Audit
 from .budget import BudgetLedger, BudgetReached, ModelError
 from .world import read_yaml
 
@@ -145,7 +146,7 @@ class MeteredClient:
                         reported_usd=float(cost))
             raise BudgetReached("Provider usage exceeded the reserved spend.")
         self.budget.check(order_id)
-        if hasattr(self.record, "safe_text"):
+        if isinstance(self.record, Audit):
             from .replay import record_response
 
             record_response(self.record, role, result)

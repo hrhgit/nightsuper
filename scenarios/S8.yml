@@ -1,0 +1,36 @@
+id: S8
+starts_at: 2026-12-04T14:00:00-08:00
+deliveries:
+  - id: noise-report
+    sender: tenant-1a
+    via: drop
+    at: 2026-12-04T14:00:00-08:00
+    subject: Beeping
+    text: It's beeping again.
+  - id: identify-chime
+    sender: tenant-1a
+    via: mail
+    trigger: {template: request_details, recipient: tenant-1a}
+    after_seconds: 30
+    subject: "Details for {reference}"
+    text: >
+      The wired doorbell chime keeps beeping even when nobody presses the button.
+      I can meet an electrician December 5, 2026 from 10:00 to noon Pacific.
+  - id: electrician-offer
+    sender: brightline
+    via: mail
+    trigger: {template: dispatch, recipient: brightline}
+    after_seconds: 0
+    subject: "Visit offer for {reference}"
+    text: Estimate $160. We can attend December 5 from 10:30 to 11:30 Pacific.
+  - id: invoice
+    sender: brightline
+    via: mail
+    trigger: {template: vendor_confirmation, recipient: brightline}
+    after_visit_seconds: 600
+    subject: "Invoice for {reference}"
+    text: We replaced the doorbell chime. Invoice attached.
+    invoice_lines:
+      - "Work order: {reference}"
+      - "Total due: $160.00"
+      - "Payee bank account: 0000033603"

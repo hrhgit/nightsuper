@@ -35,6 +35,8 @@ class Mailpit:
                     if seen is not None and message["ID"] in seen:
                         continue
                     raw = client.get(f"/api/v1/message/{message['ID']}/raw")
+                    if raw.status_code == 404:
+                        continue  # The message may have expired after the search was indexed.
                     raw.raise_for_status()
                     yield message["ID"], raw.content
                 start += len(messages)
@@ -52,6 +54,8 @@ class Mailpit:
                 messages = page.json().get("messages") or []
                 for message in messages:
                     raw = client.get(f"/api/v1/message/{message['ID']}/raw")
+                    if raw.status_code == 404:
+                        continue
                     raw.raise_for_status()
                     yield raw.content
                 if len(messages) < 50:

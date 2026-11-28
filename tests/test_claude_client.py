@@ -59,7 +59,8 @@ async def test_planner_uses_strict_tools_and_retries_no_tool_once():
     assert params["effort"] == "medium"
     assert "exactly one tool" in params["system"]
     assert params["max_tokens"] == 16000 and "thinking" not in params
-    assert len(TOOL_SPECS) == 8
+    assert len(TOOL_SPECS) == 9
+    assert any(tool["name"] == "resolve_duplicate" for tool in TOOL_SPECS)
     for tool in TOOL_SPECS:
         assert tool["strict"] and tool["input_schema"]["additionalProperties"] is False
 

@@ -1,0 +1,9 @@
+id: S7
+starts_at: 2026-12-04T01:10:00-08:00
+deliveries:
+  - id: hallway-gas
+    sender: tenant-2a
+    via: drop
+    at: 2026-12-04T01:10:00-08:00
+    subject: Smell in hallway
+    text: I smell gas in the hallway outside my unit 2A door.

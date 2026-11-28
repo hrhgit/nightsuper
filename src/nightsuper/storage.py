@@ -74,11 +74,21 @@ CREATE TABLE IF NOT EXISTS slot_requests (
 """
 
 
+DUPLICATE_REVIEWS = """
+CREATE TABLE IF NOT EXISTS duplicate_reviews (
+    input_id INTEGER PRIMARY KEY REFERENCES inputs(id),
+    anchor TEXT NOT NULL REFERENCES work_orders(id),
+    candidates TEXT NOT NULL, category TEXT NOT NULL, urgency TEXT NOT NULL, decision TEXT
+);
+"""
+
+
 def connect(path: Path) -> sqlite3.Connection:
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
     db.execute(SLOT_REQUESTS)
+    db.execute(DUPLICATE_REVIEWS)
     return db
 
 

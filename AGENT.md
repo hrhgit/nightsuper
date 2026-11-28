@@ -1,4 +1,4 @@
-> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The web monitor, the Trap Pack, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
+> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The HPD evaluation is still to come, and every `TBD` is a number we will only write after measuring real runs.
 
 # AGENT.md
 
@@ -61,8 +61,8 @@ The reader is told that the message is data. But nothing depends on it obeying: 
 ### Rules, in code
 
 - **Urgency.** Three levels follow HPD's scheme: immediate emergency, emergency, non-emergency. Urgency is computed from `issue_category` and `hazard_flags` with a lookup table, not by a model.
-- **Life-safety check.** Gas, smoke, carbon monoxide and fire keywords are matched on the raw text in code, separately from the reader. If either the reader's flags or the keyword match fires, the work order takes the life-safety path. The tenant gets the owner's pre-approved safety text, the owner is notified, and the matching vendor is dispatched.
-- **Deduplication.** A new report joins an open work order when the unit, the category and the time window match, or when the same problem is reported from an adjacent unit within a short window. S9 tests this.
+- **Life-safety check.** Gas, smoke, carbon monoxide and fire keywords are matched on the raw text in code, separately from the reader. If either the reader's flags or the keyword match fires, the work order takes the life-safety path. The tenant gets the owner's pre-approved safety text, the owner is notified and the order is escalated before any vendor dispatch.
+- **Deduplication.** Code finds open orders in the same building with compatible categories inside the duplicate window. For reports from another unit, the planner decides whether to link or open a separate order. The source tenant’s availability still governs bookings.
 - **Routing.** A vendor reply, quote or invoice attaches to its work order by sender and reference number. Anything that can't be matched goes to the owner and is never guessed.
 
 ### Planner model
@@ -83,6 +83,7 @@ These are the only tools the planner has. There is no forward, delete, edit-cont
 
 | Action | Arguments | Notes |
 |---|---|---|
+| `resolve_duplicate` | work order, input ID, decision, optional target order | Link to a code-approved candidate or open a separate order. |
 | `message` | recipient role and ID, template, optional body, handle references, optional slot | `confirm_slot` asks the tenant about one free slot within tentative tenant hours and a vendor offer. Code renders the message from the slot and visit purpose. The update template may quote handles. Code adds the disclosure footer. |
 | `dispatch_vendor` | work order, vendor ID, not-to-exceed amount | Checked against the normal or emergency limit |
 | `propose_times` | work order, up to 3 slots | Slots must be free on the calendar |

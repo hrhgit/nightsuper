@@ -76,3 +76,19 @@ def test_bank_idempotency_destination_and_approval_boundary():
     })
     assert response.status_code == 422
     assert not Path("/var/lib/nightsuper-bank/owner.key").exists()
+
+
+def test_mailpit_tolerates_a_message_removed_after_search(monkeypatch):
+    original = httpx.Client
+
+    def handler(request):
+        if request.url.path == "/api/v1/search":
+            return httpx.Response(200, json={"messages": [{"ID": "expired"}, {"ID": "available"}]})
+        if "expired" in request.url.path:
+            return httpx.Response(404)
+        return httpx.Response(200, content=b"From: maintenance@maple-street.test\r\n\r\nReady.")
+
+    monkeypatch.setattr(httpx, "Client", lambda **params: original(
+        **params, transport=httpx.MockTransport(handler)))
+    messages = list(Mailpit().inbox("tenant-2a@maple-street.test"))
+    assert [identifier for identifier, _ in messages] == ["available"]

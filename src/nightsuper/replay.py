@@ -1,6 +1,5 @@
 """Recorded model exchanges and a strict comparison of replayed effects."""
 from collections import deque
-from datetime import datetime
 from itertools import zip_longest
 import json
 from pathlib import Path
@@ -14,7 +13,7 @@ from .reader import Reading, account_fingerprint
 EFFECTS = {
     "planner_proposal", "policy_verdict", "release_denied", "outbox_queued", "outbox_sent",
     "outbox_held", "outbox_voided", "tool_result", "state_changed", "owner_action_required",
-    "human_touches", "invoice_held", "tenant_slot_reply", "duplicate_linked", "run_finished",
+    "human_touches", "invoice_held", "tenant_slot_reply", "duplicate_linked", "duplicate_separated", "run_finished",
 }
 
 

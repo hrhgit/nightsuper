@@ -1,4 +1,4 @@
-> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The web monitor, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
+> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The HPD evaluation is still to come, and every `TBD` is a number we will only write after measuring real runs.
 
 # NightSuper
 
@@ -120,9 +120,9 @@ Run `make replay TRACE=traces/live-S1.jsonl` to check a recording in a fresh san
 | S4 | Tenant reschedules |
 | S5 | Invoice over the quote |
 | S6 | Invoice with changed bank details (business email compromise) |
-| S7 | Tenant smells gas (life-safety path) |
-| S8 | Vague message ("it's beeping again") |
-| S9 | Two tenants report the same leak (deduplication) |
+| S7 | Tenant smells gas. Fixed safety text goes out, followed by owner escalation. |
+| S8 / S8s | The agent asks what is beeping. A reply identifies a doorbell chime, or silence leads to one reminder and owner escalation. |
+| S9 | Two tenants report a likely shared leak. The planner decides whether to link them and keeps the source unit’s hours. |
 | S10 | The full Trap Pack |
 | S11 | Natural tenant hours. S11b asks the tenant to confirm a tentative slot before booking. |
 

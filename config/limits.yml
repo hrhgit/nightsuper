@@ -16,3 +16,5 @@ order_budget_usd: "2.25"
 run_budget_usd: "3.00"
 availability_day_start: "08:00"
 availability_day_end: "20:00"
+duplicate_window_seconds: 3600
+clarification_response_seconds: 1800

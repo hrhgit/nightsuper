@@ -22,7 +22,8 @@ class Message(Action):
     recipient_id: str
     template: Literal["acknowledgement", "follow_up", "vendor_confirmation",
                       "tenant_confirmation", "vendor_reschedule_confirmation",
-                      "tenant_reschedule_confirmation", "life_safety", "update", "confirm_slot"]
+                      "tenant_reschedule_confirmation", "life_safety", "update", "confirm_slot",
+                      "request_details", "remind_details"]
     body: str | None
     handles: list[str]
     slot: Annotated[Window | None, WithJsonSchema(
@@ -56,7 +57,14 @@ class Payment(Action):
     invoice_id: str
 
 
+class ResolveDuplicate(WorkAction):
+    input_id: int
+    decision: Literal["link", "separate"]
+    target_order: str | None
+
+
 TOOLS = {
+    "resolve_duplicate": (ResolveDuplicate, "Decide whether a pending report belongs to a candidate order."),
     "message": (Message, "Send one message using an approved template and contact ID."),
     "dispatch_vendor": (Dispatch, "Dispatch the next preferred vendor up to the given cents."),
     "propose_times": (ProposeTimes, "Send the active vendor up to three free visit slots."),
@@ -84,6 +92,13 @@ Call exactly one tool with a one-line reason. Use contact IDs and whole cents.
 For a fixed message template pass body: null and handles: []. Only update takes
 custom text or quoted handles. Pass slot: null except for confirm_slot. Use life_safety only for immediate_emergency,
 before other tenant messages. Code sends the emergency owner notice.
+For immediate_emergency send life_safety first, then escalate immediately. Do not dispatch.
+Resolve a pending duplicate before other work. Link compatible reports that describe
+one likely incident using location, fixtures, timing, and issue facts. Separate unrelated reports.
+Keep scheduling with the source unit.
+If needs_details, send request_details. Wait until the clarification deadline with
+tenant_response. If still unclear, send remind_details once, wait one more response
+period, then escalate. Do not dispatch until the repair is identified.
 Acknowledge and dispatch by trade and preference without exceeding the authority cap.
 Follow up with a silent vendor when its response window expires, up to its cap.
 After its last response window, try an untried vendor. If none remain, update the

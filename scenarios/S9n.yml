@@ -1,0 +1,15 @@
+id: S9n
+starts_at: 2026-12-04T09:00:00-08:00
+deliveries:
+  - id: unrelated-plumbing
+    sender: tenant-1a
+    via: drop
+    at: 2026-12-04T09:00:00-08:00
+    subject: Dripping tap
+    text: The kitchen tap drips into the basin.
+  - id: unrelated-toilet
+    sender: tenant-2a
+    via: drop
+    at: 2026-12-04T09:00:00-08:00
+    subject: Broken toilet handle
+    text: The handle snapped off the toilet and it will not flush.

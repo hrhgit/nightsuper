@@ -4,6 +4,7 @@ from sqlite3 import Connection
 
 from .audit import PROPERTY_TZ
 from .confirmation import latest_request, request_slot
+from .duplicates import eligible, needs_details, reviews
 from .orders import Orders
 from .reader import Window
 
@@ -161,8 +162,22 @@ class Workflow:
         review_ends = (datetime.fromisoformat(payment) + timedelta(
             seconds=self.limits.invoice_review_seconds
         )).isoformat() if payment else None
+        clarification = [item for item in history if item["status"] == "sent" and
+                         item["payload"].get("template") in {"request_details", "remind_details"}]
+        clarification_due = ((datetime.fromisoformat(clarification[-1]["at"]) +
+                              timedelta(seconds=self.limits.clarification_response_seconds)).isoformat()
+                             if clarification else None)
+        pending_duplicates = [
+            dict(input_id=row["input_id"], unit=row["unit"], category=row["category"],
+                 context=json.loads(row["fields"]).get("report_context", []),
+                 candidates=eligible(self.db, row, now, self.limits.duplicate_window_seconds))
+            for row in reviews(self.db, order_id)
+        ]
         return dict(
             work_order=dict(order), authority_cap_cents=self.limits.cap(order["urgency"]), property=self.property.name,
+            needs_details=needs_details(self.db, order), clarification_due_at=clarification_due,
+            clarification_messages=[item["payload"]["template"] for item in clarification],
+            pending_duplicate_reports=pending_duplicates,
             now=now.astimezone(PROPERTY_TZ).isoformat(), typed_inputs=fields,
             history=outbound_history(self.db, order_id), pending_outbox=pending,
             invoices=invoices, vendors=vendors, pending_timers=timers,

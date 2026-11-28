@@ -85,7 +85,9 @@ def test_r0_life_safety_and_confirmations_before_close(order_context):
     safety = {**MESSAGE, "template": "life_safety"}
     assert check(db, "message", safety).deny is None
     add_outbound(db, "message", safety)
-    assert check(db, "message", MESSAGE).deny is None
+    assert check(db, "message", MESSAGE).deny == "R0"
+    assert check(db, "escalate_to_owner", {"work_order": "wo", "reason_code": "needs_review"}).deny is None
+    db.execute("UPDATE work_orders SET urgency='emergency'")
     state(db, "HELD")
     assert check(db, "close_work_order", {"work_order": "wo"}).deny == "R0"
     db.execute("INSERT INTO payments VALUES ('p','invoice',38000,'pending')")

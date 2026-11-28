@@ -15,12 +15,13 @@ from .adapters.calendar import CalendarAdapter
 from .adapters.mail import MailAdapter
 from .availability import corroborate_windows
 from .confirmation import latest_request, linked_reply, message_id, request_slot
+from .duplicates import candidates as duplicate_candidates, needs_details, report_context
 from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
 from .orders import Orders, State, TERMINAL
 from .outbox import Outbound, Outbox
 from .planner import Proposal, plan
-from .policy import disclose, evaluate, invoice_hold_reason, system_mail_release
+from .policy import disclose, evaluate, invoice_hold_reason, quiet_release, system_mail_release
 from .reader import cents, read
 from .rules import (
     BANK_UPDATE_REQUEST, LIFE_SAFETY, WINTER_NO_HEAT, duplicate_order, inconsistent_invoice_total,
@@ -328,7 +329,12 @@ class Runner:
                 reading.message_kind in {"repair_request", "availability"}
                 or urgency_level == "immediate_emergency" or winter_no_heat):
             fields["unit"] = sender["unit"]
+            fields["report_context"] = report_context(incoming.text)
             order = order or duplicate_order(self.db, sender["unit"], category, self.clock.now)
+            if order and ((urgency_level == "immediate_emergency") !=
+                          (order["urgency"] == "immediate_emergency")):
+                order = None
+                order_id = None
             if reading.message_kind == "availability" and not order and urgency_level != "immediate_emergency":
                 candidates = self.db.execute("""
                     SELECT * FROM work_orders WHERE unit=?
@@ -338,7 +344,22 @@ class Runner:
                     order = candidates[0]
             if order:
                 order_id = order["id"]
+                if category != "unknown" and not reading.needs_clarification and needs_details(self.db, order):
+                    with self.db:
+                        self.db.execute("UPDATE work_orders SET category=? WHERE id=?", (category, order_id))
+                        self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason='tenant_response'",
+                                        (order_id,))
             elif reading.message_kind != "availability" or urgency_level == "immediate_emergency":
+                possible = duplicate_candidates(self.db, category, sender["unit"], urgency_level, self.clock.now,
+                                      self.limits.duplicate_window_seconds)
+                if possible:
+                    self._consider_duplicate(incoming, fields, category, urgency_level, possible)
+                    if before is not None and not reader_order:
+                        amount = self.model.cost - before
+                        self.model.budget.attribute(amount, possible[0])
+                        self.audit("model_attributed", work_order=possible[0], cost_usd=float(amount))
+                        self.model.budget.check(possible[0])
+                    return
                 order_id = self._open(sender["unit"], category, urgency_level)
             if order and urgency_level != order["urgency"]:
                 rank = ["non_emergency", "emergency", "immediate_emergency"]
@@ -394,6 +415,49 @@ class Runner:
                 self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason IN "
                                 "('tenant_response','visit_completion','invoice')", (order_id,))
         self.dirty[order_id] = None
+
+    def _consider_duplicate(self, incoming, fields, category, urgency, possible):
+        with self.db:
+            self.db.execute("UPDATE inputs SET fields=?,processed=1 WHERE id=?", (json.dumps(fields), incoming.id))
+            self.db.execute("INSERT INTO duplicate_reviews VALUES (?,?,?,?,?,NULL)",
+                            (incoming.id, possible[0], json.dumps(possible), category, urgency))
+        self.audit("reader_output", work_order=possible[0], input_id=incoming.id, output=fields)
+        self.audit("duplicate_candidates", work_order=possible[0], input_id=incoming.id,
+                   candidates=possible, unit=incoming.sender["unit"])
+        self._triage(incoming, possible[0], category, "pending_link_decision",
+                     "Compatible open order awaits a linking decision.")
+        self.dirty[possible[0]] = None
+
+    def _resolve_duplicate(self, anchor, action):
+        review = self.db.execute("""
+            SELECT duplicate_reviews.*, inputs.sender_id, contacts.unit FROM duplicate_reviews
+            JOIN inputs ON inputs.id=input_id JOIN contacts ON contacts.id=inputs.sender_id
+            WHERE input_id=? AND anchor=?
+        """, (action.input_id, anchor)).fetchone()
+        order_id = (action.target_order if action.decision == "link" else
+                    self._open(review["unit"], review["category"], review["urgency"]))
+        with self.db:
+            self.db.execute("UPDATE inputs SET work_order=? WHERE id=?", (order_id, action.input_id))
+            self.db.execute("UPDATE duplicate_reviews SET decision=? WHERE input_id=?",
+                            (action.decision, action.input_id))
+        self.audit("duplicate_linked" if action.decision == "link" else "duplicate_separated",
+                   work_order=order_id, input_id=action.input_id, unit=review["unit"], decision=action.decision)
+        if action.decision == "link":
+            order = self.orders.get(order_id)
+            release = self.clock.now + self.outbox.hold
+            if order["urgency"] == "non_emergency":
+                release = quiet_release(release, self.limits)
+            release = system_mail_release(self.db, order, release, self.limits)
+            self.outbox.queue(self.clock.now, order_id, "system_mail", dict(
+                recipient_id=review["sender_id"], template="duplicate_notice",
+                subject=f"Maintenance report linked to {order_id}",
+                text="We received your report and linked it to an open repair at the building. "
+                     "We will contact you separately if access to your unit is needed.",
+            ), release_at=release)
+        for identifier in dict.fromkeys((anchor, order_id)):
+            if not self.db.execute("SELECT 1 FROM timers WHERE work_order=? AND NOT fired",
+                                   (identifier,)).fetchone():
+                self.dirty[identifier] = None
 
     def _tenant_slot_reply(self, raw, incoming):
         orders = {row["id"]: row for row in self.db.execute("""
@@ -550,6 +614,8 @@ class Runner:
             if proposal.name == "set_timer":
                 self.orders.timer(order_id, action.timer_reason,
                                   self.clock.now + timedelta(seconds=action.delay_seconds))
+            elif proposal.name == "resolve_duplicate":
+                self._resolve_duplicate(order_id, action)
             elif proposal.name == "escalate_to_owner":
                 self._escalate(order_id, action.reason_code)
             else:
@@ -704,6 +770,10 @@ class Runner:
         subject = f"Maintenance {item.work_order}"
         if template == "acknowledgement":
             body = f"We received the repair report for unit {order['unit']} and are coordinating a visit."
+        elif template in {"request_details", "remind_details"}:
+            subject = f"More details for {order['id']}"
+            body = ("What is making the noise or showing the problem? Please tell us where it is and "
+                    "what you notice so we can send the right help.")
         elif template == "follow_up":
             body = "Can you take this job? Please reply with an estimate and your earliest visit window."
         elif template == "confirm_slot":

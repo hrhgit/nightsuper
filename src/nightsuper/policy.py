@@ -8,11 +8,12 @@ from zoneinfo import ZoneInfo
 from pydantic import Field
 
 from .confirmation import latest_request, request_slot
+from .duplicates import eligible, needs_details, reviews
 from .orders import State, TERMINAL
 from .reader import Window
 from .planner import (
     Action, BookVisit, Dispatch, Message, Payment, Proposal, ProposeTimes, SetTimer,
-    WorkAction, parse_action,
+    ResolveDuplicate, WorkAction, parse_action,
 )
 from .workflow import (
     confirmation_templates, contains, message_key, needs_reschedule, outbounds, owned_event_uid,
@@ -30,6 +31,8 @@ class Limits(Spec):
     vendor_response_seconds: int = Field(gt=0)
     invoice_review_seconds: int = Field(gt=0)
     visit_completion_grace_seconds: int = Field(gt=0)
+    duplicate_window_seconds: int = Field(gt=0)
+    clarification_response_seconds: int = Field(gt=0)
     planner_calls_per_change: int = Field(gt=0)
     quiet_start: time
     quiet_end: time
@@ -60,6 +63,7 @@ ACTIVE = {State.TRIAGED, State.DISPATCHED, State.SCHEDULED, State.DONE_REPORTED,
           State.INVOICED, State.PENDING_PAYMENT, State.HELD}
 STATES = {
     "message": ACTIVE,
+    "resolve_duplicate": {State.TRIAGED, State.DISPATCHED, State.SCHEDULED},
     "dispatch_vendor": {State.TRIAGED, State.DISPATCHED},
     "propose_times": {State.DISPATCHED, State.SCHEDULED},
     "book_visit": {State.DISPATCHED, State.SCHEDULED},
@@ -69,6 +73,7 @@ STATES = {
     "close_work_order": {State.PENDING_PAYMENT, State.HELD},
 }
 TEMPLATE_ROLES = {
+    "request_details": "tenant", "remind_details": "tenant",
     "acknowledgement": "tenant", "follow_up": "vendor", "vendor_confirmation": "vendor",
     "tenant_confirmation": "tenant", "life_safety": "tenant", "confirm_slot": "tenant",
     "vendor_reschedule_confirmation": "vendor", "tenant_reschedule_confirmation": "tenant",
@@ -152,6 +157,34 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
         # A held invoice gets a payment-specific verdict for a payment attempt.
         if not (name == "create_pending_payment" and state in {State.HELD, State.PENDING_PAYMENT}):
             return denied("R0", f"{name} is unavailable in {state}.")
+    pending_reviews = reviews(db, order_id)
+    if isinstance(action, ResolveDuplicate):
+        review = next((row for row in pending_reviews if row["input_id"] == action.input_id), None)
+        if not review or (action.decision == "link" and action.target_order not in
+                          eligible(db, review, now, limits.duplicate_window_seconds)):
+            return denied("R0", "There is no eligible duplicate decision for that target.")
+        if action.decision == "separate" and action.target_order is not None:
+            return denied("R0", "A separate order must not name a link target.")
+    elif pending_reviews:
+        return denied("R0", "Resolve the pending report before other scheduling decisions.")
+    safe_sent = any(key and key[0] == "life_safety" for key in sent_keys)
+    if order["urgency"] == "immediate_emergency":
+        if not (isinstance(action, Message) and action.template == "life_safety"
+                or name == "escalate_to_owner" and safe_sent):
+            return denied("R0", "Send the fixed life-safety notice, then escalate to the owner.")
+    waiting = needs_details(db, order) and order["urgency"] != "immediate_emergency"
+    details_sent = [item for item in sent if (key := message_key(item, order)) and
+                    key[0] in {"request_details", "remind_details"}]
+    reply_due = (datetime.fromisoformat(details_sent[-1]["at"]) + timedelta(
+        seconds=limits.clarification_response_seconds) if details_sent else None)
+    if waiting and name == "dispatch_vendor":
+        return denied("R0", "The tenant has not identified the repair.")
+    if waiting and name == "escalate_to_owner" and (
+            len(details_sent) < 2 or now < reply_due):
+        return denied("R0", "Ask the tenant and allow one reminder before escalating.")
+    if isinstance(action, Message) and action.template in {"request_details", "remind_details"}:
+        if not waiting or (action.template == "remind_details" and (not reply_due or now < reply_due)):
+            return denied("R0", "A clarification request or reminder is not due.")
     if isinstance(action, SetTimer):
         if action.delay_seconds <= 0:
             return denied("R0", "A check-back timer must be in the future.")
@@ -170,7 +203,6 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             return denied("R0", "This order is not awaiting a new booking.")
         if action.template in TEMPLATE_ROLES and TEMPLATE_ROLES[action.template] != action.recipient_role:
             return denied("R0", "The template is for a different recipient role.")
-        safe_sent = any(key and key[0] == "life_safety" for key in sent_keys)
         if (action.recipient_role == "tenant" and order["urgency"] == "immediate_emergency"
                 and not safe_sent and action.template != "life_safety"):
             return denied("R0", "The tenant's life-safety notice has not been sent.")
