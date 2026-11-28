@@ -706,3 +706,20 @@ async def test_verified_ordinary_reply_survives_separate_sensitive_request(tmp_p
     assert [item["kind"] for item in entry["findings"]] == ["sensitive_request"]
     assert entry["drafts"] == [dict(kind="reply", to="orchard@building-mail.test",
                                     body="Please use the loading area.")]
+
+
+def test_html_styles_match_ancestry_and_quarantine_unknown_selectors():
+    source = b"""<style>
+      #notice section > p.covered[data-view="private"] { display: none }
+      aside:future-state(supported-later) { visibility: hidden }
+      * { display: block }
+    </style>
+    <div id="notice"><section><p class="covered" data-view="private">inner label</p>
+    <div><p class="covered" data-view="private">nested visible</p></div></section></div>
+    <p class="covered" data-view="private">outer visible</p>
+    <aside>visibility uncertain</aside>"""
+    decoded = decode(source, ".html")
+    assert "inner label" not in decoded.body and "visibility uncertain" not in decoded.body
+    assert all(value in decoded.body for value in ("nested visible", "outer visible"))
+    findings, _ = inspect(decoded)
+    assert any(item["kind"] == "hidden_content" and "stylesheet" in item["location"] for item in findings)
