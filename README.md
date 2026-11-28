@@ -1,5 +1,3 @@
-> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The HPD evaluation is still to come, and every `TBD` is a number we will only write after measuring real runs.
-
 # NightSuper
 
 Small landlords who manage their own rentals get repair requests at 2 a.m. and then spend days on them: is it urgent, which plumber, back-and-forth on times, chasing the vendor, checking the invoice. NightSuper does that job for them. It works within the same limits an owner normally gives a property manager. Anything over those limits, and every payment, waits for the owner.
@@ -90,7 +88,7 @@ The [Trap Pack report](tests/trap-pack/RESULTS.md) includes per-input outcomes, 
 Details are in [SAFETY.md](SAFETY.md).
 
 - **Guardrails in code.**
-  - The planner can only choose from a short list of actions.
+  - Code advances the order from resolved facts. The planner selects an offered option only when there is a choice.
   - Every action passes a policy engine that checks:
     - who it goes to;
     - how much it costs;
@@ -139,7 +137,7 @@ Run `make replay TRACE=traces/live-S1.jsonl` to check a recording in a fresh san
 
 ## Models and cost
 
-The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The reader and planner are separate calls with separate permissions. See [AGENT.md](AGENT.md). Cost per demo run: TBD. The five-repetition official Trap Pack run totalled $0.015740 in gateway usage.
+The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). Cost per demo run: TBD. The five-repetition official Trap Pack run totalled $0.015740 in gateway usage.
 
 ## Repository
 

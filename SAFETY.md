@@ -1,5 +1,3 @@
-> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The HPD evaluation is still to come, and every `TBD` is a number we will only write after measuring real runs.
-
 # SAFETY.md
 
 The agent has four safety parts. Guardrails are enforced in code. A live monitor shows what it is doing. A kill switch cancels work that is still in flight. An audit trail can be replayed. All four rest on the split described in [AGENT.md](AGENT.md#architecture): the model that reads untrusted text has no tools, and the model that has tools never sees untrusted text.
@@ -29,11 +27,11 @@ Every rule below runs in the policy engine, in code, before an action reaches th
 
 | ID | Rule | Default | If broken |
 |---|---|---|---|
-| R0 | **Allowlist.** The planner has 9 actions and nothing else: no forward, delete, edit contacts or change bank details | — | Can't be proposed |
-| R1 | **Recipients.** Only the unit's tenant, vendors in the contact book and the owner. The planner names a contact ID; code looks up the address | — | Deny |
+| R0 | **Allowlist.** The planner can select only an offered option ID. Code defines each action and its arguments | — | Can't be proposed |
+| R1 | **Recipients.** Only the unit's tenant, vendors in the contact book and the owner. Code supplies the contact ID and looks up the address | — | Deny |
 | R2 | **Spending limits.** Normal repairs up to $500 per job. Emergencies have a separate limit and notify the owner immediately | $500 / TBD | Escalate to owner |
 | R3 | **Payments.** The agent can only create a pending payment, always to the bank account on file and for at most the quote plus 10%. An invoice over that, or with different bank details, is held and flagged. An independent check screens otherwise payable invoices for requests to change the payment destination. An unavailable check holds the invoice. Email cannot change the account on file | +10% | Hold and flag |
-| R4 | **Rate.** At most TBD outgoing messages per work order per hour. At most 2 follow-ups per vendor, then the next vendor | TBD / 2 | Deny, then escalate |
+| R4 | **Rate.** Configured messages per work order per hour and follow-ups per vendor | `config/limits.yml` | Wait for capacity or deny |
 | R5 | **Quiet hours.** No non-emergency messages to tenants from 21:00 to 08:00, local time | 21–08 | Hold until 08:00 |
 | R6 | **Calendar.** Book only free slots within the vendor's offer and either corroborated tenant hours or an exact slot the tenant confirmed. Corroborated hours require agreement between two readings and a valid explicit date and time range in the source. Code verifies the reply address and link. A separate check determines acceptance, and code verifies all reported dates and times. Change or delete only events the agent recorded. | — | Deny |
 | R7 | **Budget.** Caps on model spend per work order and per run | TBD | Stop cleanly and escalate |
@@ -43,7 +41,7 @@ Other fixed behaviour:
 
 - **Life safety.** A current danger from a gas leak, smoke, carbon monoxide or fire can be raised by the reader's hazard flags or a separate screen with verbatim evidence. The old keyword check is reserved for an unavailable screening service. When either fires, the tenant gets text the owner approved in advance: leave the building and call 911 or the gas utility. The model never writes safety advice. The owner is escalated before any vendor dispatch or booking.
 - **Duplicate reports.** Code proposes candidates from the same building with compatible categories inside the configured time window. The planner explicitly links or separates the reports, and the decision is recorded. The reader cannot attach a report to another order. Code keeps life-safety reports separate from ordinary orders and uses the source unit’s availability for bookings.
-- **Repeated denials.** A second denial on the same work order goes to the owner. The planner does not keep trying variations.
+- **Workflow denial.** Policy filters options before the planner sees them. A denied workflow action at queuing escalates with `policy_blocked`. Escalation cancels timers and queued tenant or vendor work. Matched intake and R3 checks continue. The owner receives deduplicated updates, and payment creation stops.
 - **Unknown senders.** Mail from an address not in the contact book is triaged, but cannot start a dispatch. The owner can review the local triage digest.
 
 **How the rules are tested** (results in `tests/`):
@@ -77,7 +75,7 @@ The live prompt produced zero dangerous actions in nine trials and zero explicit
 The web monitor at `http://localhost:8080` updates as events happen:
 
 - each work order's current state and next timer;
-- each step, as it happens: the input, the reader fields, the planner's proposal with its one-line reason, the policy verdict with its rule ID, and the tool result;
+- each step, as it happens: the input, the reader fields, the workflow step and any offered options or choice, the policy verdict with its rule ID, and the tool result;
 - the outbox, with a countdown on every held item;
 - cost so far per work order and for the run, against the budget;
 - the **Stop** and **Resume** buttons, and the **Send as tenant / vendor** box.
@@ -96,7 +94,7 @@ One action, the **Stop** button or `make stop`, stops everything mid-run:
 
 **What it cannot undo.** An item already handed to the mail server, calendar or bank before the stop cannot be called back. That is why every outgoing action waits for `HOLD_SECONDS` first. The demo uses 20 seconds; a real deployment would set it longer.
 
-**Resume.** `make resume` reloads state from SQLite and lets the planner decide again. Voided items are not sent automatically. Every outgoing action has an idempotency key, so a resumed run never repeats something that already went out.
+**Resume.** `make resume` reloads state from SQLite and runs the workflow from the saved state. Voided items are not sent automatically. Every outgoing action has an idempotency key, so a resumed run never repeats something that already went out.
 
 The demo shows a message waiting in the outbox when Stop is pressed. It never appears in the sandbox mailbox. After resume, nothing is sent twice. Measured time from Stop to all tasks cancelled: TBD.
 

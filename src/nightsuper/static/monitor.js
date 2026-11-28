@@ -68,7 +68,7 @@ function scheduleRefresh() {
     setTimeout(() => refresh().catch(() => {}), 160);
   }
 }
-const shown = new Set(["planner_proposal","triage","reader_output","input_received","state_changed","outbox_held",
+const shown = new Set(["workflow_step","engine_policy_mismatch","planner_proposal","triage","reader_output","input_received","state_changed","outbox_held",
   "owner_action_required","invoice_held","tenant_slot_reply","duplicate_linked","STOP","RESUME","clock_skipped","run_finished"]);
 function project(row) {
   const feed = el("feed");
@@ -85,6 +85,12 @@ function project(row) {
     const entry = node("article", null, "entry");
     const head = node("div", null, "entry-head");
     let label = words(row.action || row.step), detail = row.reason || row.note;
+    if (row.step === "workflow_step") {
+      label = row.mode + (row.action ? " · " + words(row.action) : "");
+      if (row.mode === "Wait") detail = words(row.reason) + " · " + local(row.until);
+      if (row.mode === "Escalate") detail = words(row.reason_code);
+    }
+    if (row.step === "engine_policy_mismatch") detail = "Workflow blocked by " + words(row.denial);
     if (row.step === "reader_output") label = words(row.output.message_kind);
     if (row.step === "triage") detail = [words(row.disposition), ...(row.flags || []).map(words)].join(" · ");
     if (row.step === "owner_action_required") label = "Owner action · " + words(row.action);
@@ -96,6 +102,18 @@ function project(row) {
       node("strong", label, row.step === "owner_action_required" ? "owner" : row.step === "outbox_held" ? "held" : ""));
     entry.append(head);
     if (detail) entry.append(node("p", detail));
+    if (row.step === "workflow_step" && row.mode === "Choose") {
+      entry.append(node("p", row.choice ? "Selected " + row.choice : "No selection", "muted"));
+      const options = node("ul");
+      for (const option of row.options || []) {
+        const caption = option.option_id + " · " + words(option.action);
+        const item = node("li", caption);
+        if (option.option_id === row.choice) item.append(" (selected)");
+        item.append(node("pre", JSON.stringify(option.arguments, null, 2)));
+        options.append(item);
+      }
+      entry.append(options);
+    }
     if (row.step === "planner_proposal") pending.set(row.work_order, entry);
     if (row.step === "input_received") {
       const details = node("details");
