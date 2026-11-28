@@ -105,6 +105,8 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
                 runner.checkpoint(status)
         finally:
             if runner:
+                if status == "incomplete":
+                    runner.checkpoint(status)
                 runner.write_digest(state / "digest.json")
             calls = model.calls if model else 0
             cost = float(model.cost) if model else 0

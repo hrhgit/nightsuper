@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -55,3 +56,41 @@ async def test_monitor_prints_hostile_markup_only_as_text(tmp_path, monkeypatch)
     assert json.loads(chunks[-1].split("data: ", 1)[1])["reason"] == attack
     audit.close()
     db.close()
+
+
+async def test_failed_open_session_can_be_replaced(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from nightsuper import __main__ as cli
+    from nightsuper.runner import RunIncomplete
+
+    traces = tmp_path / "traces"
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setattr(cli, "DATA", data)
+    monkeypatch.setattr(monitor, "DATA", data)
+    monkeypatch.setattr(monitor, "TRACE_DIR", traces)
+    monkeypatch.setattr(monitor, "REPLAYS", tmp_path / "replays")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    (tmp_path / "config").symlink_to(Path("config").resolve(), target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+
+    async def failed(runner):
+        runner.checkpoint()
+        raise RunIncomplete("Synthetic run failure")
+
+    monkeypatch.setattr(cli, "serve_run", failed)
+    model = SimpleNamespace(calls=0, cost=0, budget=SimpleNamespace(run_cap=1),
+                            client=SimpleNamespace(close=AsyncMock()))
+    try:
+        await cli.run("OPEN", "", lambda *_: model)
+    except RunIncomplete:
+        pass
+
+    launcher = AsyncMock()
+    monkeypatch.setattr(monitor, "launch", launcher)
+    with TestClient(monitor.app) as client:
+        state = client.get("/api/state").json()
+        assert state["status"] == "incomplete"
+        assert client.post("/api/control/open", headers={"X-NightSuper": "monitor"}).status_code == 200
