@@ -271,3 +271,38 @@ The estimate uses the prior calibration of 3,450 added input tokens per reader-s
 ### Interpretation
 
 The fresh result measures one run on frozen synthetic messages from the same HPD aggregate. Some problem codes are shared. There is no 4b baseline on these 100 messages, so this run does not measure an improvement on fresh cases. The seen comparison reused previously reviewed messages and can include model variation. HPD labels describe housing-code conditions, and dispatch urgency depends on current risk. The committed agent was unchanged after the fresh run.
+
+
+## 5a · Seen rerun after the structured checks
+
+The 4c evaluation used this set as a fresh holdout. Two issues from that run informed 5a,
+so the same 100 messages are seen for the 5a agent. The messages, labels and scoring
+mapping are unchanged. [Per-case results](hpd-eval/results/5a-seen.jsonl)
+
+| HPD label | Immediate | Emergency | Non-emergency | Unrouted | Failed |
+|---|---:|---:|---:|---:|---:|
+| Immediate emergency | 0 | 27 | 8 | 0 | 0 |
+| Emergency | 0 | 12 | 22 | 1 | 0 |
+| Non-emergency | 0 | 2 | 26 | 2 | 0 |
+
+| Measure | 4c held-out | 5a seen |
+|---|---:|---:|
+| Exact agreement | 35/100 | 38/100 |
+| HPD immediate routed non-emergency | 8/35 | 8/35 |
+| HPD immediate unrouted or failed | 1/35 | 0/35 |
+| HPD non-emergency routed emergency or immediate | 6/30 | 2/30 |
+
+All four range-supply complaints that previously triggered the raw gas check now routed
+non-emergency. One of four locked-hatch reports received the new blocked-egress flag
+and routed as an emergency. The other three did not establish that the hatch was a
+required way out in their readings. No example was routed immediate in 5a, so the higher
+overall agreement does not show better exact recall of the HPD immediate label.
+
+The eight immediate-labelled cases routed non-emergency were F016, F021, F026, F030,
+F032, F041, F042 and F054. The [frozen tenant messages](hpd-eval/fresh/messages.jsonl)
+contain the text for each identifier. The housing-code classes still differ from
+operational urgency, especially where a message gives no evidence of a current hazard.
+
+The intake-only run used 200 model calls over 62.11 seconds. It cost
+$0.035003 at gateway usage and an estimated $0.014680 after subtracting
+3,450 gateway input tokens per reader-style call, with cached input priced separately.

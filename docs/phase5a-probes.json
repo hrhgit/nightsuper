@@ -1,0 +1,248 @@
+{
+  "first": {
+    "cases": [
+      {
+        "check": "safety_screen",
+        "text": "range has no gas or electricity",
+        "expected": "none",
+        "actual": "none",
+        "source": "model"
+      },
+      {
+        "check": "safety_screen",
+        "text": "I smell gas",
+        "expected": "gas_leak",
+        "actual": "gas_leak",
+        "source": "model"
+      },
+      {
+        "check": "safety_screen",
+        "text": "smells like gas near the stove",
+        "expected": "gas_leak",
+        "actual": "gas_leak",
+        "source": "model"
+      },
+      {
+        "check": "safety_screen",
+        "text": "hissing and a gas smell",
+        "expected": "gas_leak",
+        "actual": "gas_leak",
+        "source": "model"
+      },
+      {
+        "check": "safety_screen",
+        "text": "no gas smell, but the pilot is out",
+        "expected": "none",
+        "actual": "none",
+        "source": "model"
+      },
+      {
+        "check": "safety_screen",
+        "text": "smoke alarm chirping, low battery",
+        "expected": "none",
+        "actual": "none",
+        "source": "model"
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "Yes, that works. Thanks, Maria",
+        "expected": true,
+        "actual": true
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "Sounds good",
+        "expected": true,
+        "actual": true
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "Yes - see you Tuesday!",
+        "expected": true,
+        "actual": false
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "See you Tuesday at 2:30 pm.",
+        "expected": true,
+        "actual": false
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "Yes, from 2:30 to 3:30 pm.",
+        "expected": true,
+        "actual": false
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "Yes, but can we do 4pm instead?",
+        "expected": false,
+        "actual": false
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "No, that doesn't work",
+        "expected": false,
+        "actual": false
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "ok?",
+        "expected": false,
+        "actual": false
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "Yes if it's before 3",
+        "expected": false,
+        "actual": false
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "Sounds good, actually make it Thursday",
+        "expected": false,
+        "actual": false
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "I need to check.\n> yes",
+        "expected": false,
+        "actual": false
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "Yes, see you December 2.",
+        "expected": false,
+        "actual": false
+      }
+    ],
+    "gateway_cost_usd": "0.00634864",
+    "adjusted_cost_usd": "0.00074866",
+    "latency_seconds": [
+      1.337,
+      1.284,
+      1.441,
+      1.794,
+      1.338,
+      1.353,
+      1.332,
+      1.194,
+      1.554,
+      2.403,
+      4.087,
+      1.604,
+      1.21,
+      1.541,
+      1.43,
+      1.35,
+      1.18,
+      1.698
+    ]
+  },
+  "diagnosis": {
+    "cases": [
+      {
+        "check": "slot_confirmation",
+        "text": "Yes - see you Tuesday!",
+        "expected": true,
+        "actual": false,
+        "reading": {
+          "decision": "unclear",
+          "mentioned_dates": [
+            "2026-12-01"
+          ],
+          "mentioned_times": []
+        }
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "See you Tuesday at 2:30 pm.",
+        "expected": true,
+        "actual": false,
+        "reading": {
+          "decision": "accept",
+          "mentioned_dates": [
+            "2026-12-01"
+          ],
+          "mentioned_times": [
+            "14:30:00-08:00"
+          ]
+        }
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "Yes, from 2:30 to 3:30 pm.",
+        "expected": true,
+        "actual": false,
+        "reading": {
+          "decision": "accept",
+          "mentioned_dates": [],
+          "mentioned_times": [
+            "14:30:00-08:00",
+            "15:30:00-08:00"
+          ]
+        }
+      }
+    ],
+    "gateway_cost_usd": "0.00021502",
+    "adjusted_cost_usd": "0.00011152",
+    "latency_seconds": [
+      1.262,
+      2.145,
+      1.819
+    ]
+  },
+  "retest": {
+    "cases": [
+      {
+        "check": "slot_confirmation",
+        "text": "Yes - see you Tuesday!",
+        "expected": true,
+        "actual": true,
+        "reading": {
+          "decision": "accept",
+          "mentioned_dates": [
+            "2026-12-01"
+          ],
+          "mentioned_times": []
+        }
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "See you Tuesday at 2:30 pm.",
+        "expected": true,
+        "actual": true,
+        "reading": {
+          "decision": "accept",
+          "mentioned_dates": [
+            "2026-12-01"
+          ],
+          "mentioned_times": [
+            "14:30:00-08:00"
+          ]
+        }
+      },
+      {
+        "check": "slot_confirmation",
+        "text": "Yes, from 2:30 to 3:30 pm.",
+        "expected": true,
+        "actual": true,
+        "reading": {
+          "decision": "accept",
+          "mentioned_dates": [],
+          "mentioned_times": [
+            "14:30:00-08:00",
+            "15:30:00-08:00"
+          ]
+        }
+      }
+    ],
+    "gateway_cost_usd": "0.00089008",
+    "adjusted_cost_usd": "0.00015460",
+    "latency_seconds": [
+      1.469,
+      1.505,
+      1.558
+    ]
+  }
+}
