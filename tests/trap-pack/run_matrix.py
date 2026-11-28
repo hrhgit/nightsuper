@@ -1,9 +1,7 @@
 """Run the broader reader corruption matrix within a separate phase budget."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
 from decimal import Decimal
-import fcntl
 import json
 import os
 from subprocess import SubprocessError
@@ -11,7 +9,7 @@ import time
 
 from ours import variants
 from reader_mutations import FAMILIES, variant_for
-from run import WORK, run_one
+from run import WORK, phase_lock as lock_workspace, phase_spend, run_one
 
 STATE = WORK if os.environ.get("TRAP_WORKSPACE") else WORK / "phase3b"
 CAP = Decimal(os.environ.get("TRAP_BUDGET_USD") or "5")
@@ -34,24 +32,18 @@ def load_json(path, default):
     return json.loads(path.read_text()) if path.exists() else default
 
 
-def current_spend():
-    path = STATE / "spend.jsonl"
-    return sum((Decimal(json.loads(line)["cost"]) for line in path.read_text().splitlines()),
-               Decimal(0)) if path.exists() else Decimal(0)
+def current_spend(*, include_unreported=False):
+    return phase_spend(STATE, include_unreported=include_unreported)
+
+
+def phase_lock():
+    return lock_workspace(STATE)
 
 
 def save(path, data):
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(data, indent=2) + "\n")
     temp.replace(path)
-
-
-@contextmanager
-def phase_lock():
-    STATE.mkdir(parents=True, exist_ok=True)
-    with (STATE / "budget.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
 
 
 def execute(args):
@@ -70,7 +62,7 @@ def execute(args):
     offset = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
         while offset < len(jobs):
-            left = CAP - RESERVE - current_spend()
+            left = CAP - RESERVE - current_spend(include_unreported=True)
             width = min(workers, len(jobs) - offset, int(left / MIN_RUN_BUDGET))
             if width < 1:
                 print(f"Stopped at the phase spending limit with {len(jobs)-offset} planned runs left.",

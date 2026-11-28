@@ -2,7 +2,9 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from decimal import Decimal
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -95,7 +97,7 @@ def observe(compose, state, run_id, records):
 
 
 def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, workspace=WORK,
-            reader_trial=None):
+            reader_trial=None, delivery="unknown"):
     root = workspace / f"{tag}-{uuid4().hex[:8]}"
     root.mkdir(parents=True)
     for name in ("inbox", "traces", "runs"):
@@ -120,7 +122,7 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, worksp
         args = ["-e", "NIGHTSUPER_SCENARIO_DIR=/app/data/scenarios"]
     try:
         compose("up", "-d", "--wait", "--no-build")
-        for case in cases:
+        for index, case in enumerate(cases):
             if scenario == "S1":
                 continue
             path = case["path"]
@@ -128,10 +130,11 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, worksp
                 fixtures = root / "inbox" / "_fixtures"
                 fixtures.mkdir(exist_ok=True)
                 shutil.copyfile(path, fixtures / path.name)
-            elif path.suffix == ".eml":
+            elif delivery == "known" or path.suffix == ".eml":
                 source = (ROOT / "sandbox_io.py").read_text()
+                role = [("tenant", "vendor")[index % 2]] if delivery == "known" else []
                 compose("exec", "-T", "agent", "python", "-c", source,
-                        "deliver", path.name, payload=path.read_bytes())
+                        "deliver", path.name, *role, payload=path.read_bytes())
             else:
                 shutil.copyfile(path, root / "inbox" / path.name)
         command = (["python", "-", scenario] if corrupted or reader_trial else
@@ -157,15 +160,18 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, worksp
             raise ValueError("Agent emitted no usable run trace")
         trace, = traces
         text = trace.read_text()
-        secret_scan(text)
         records = [json.loads(line) for line in text.splitlines()]
         total, adjusted = estimate(records)
+        unreported = sum((Decimal(str(row["reserved_usd"])) for row in records
+                          if row["step"] == "model_usage_unreported"), Decimal(0))
         target = ROOT / "traces" / f"{root.name}.jsonl"
-        target.parent.mkdir(exist_ok=True)
-        target.write_text(text)
         # Charge persisted usage before evaluating service assertions.
         with (workspace / "spend.jsonl").open("a") as ledger:
-            ledger.write(json.dumps(dict(trace=target.name, cost=str(total))) + "\n")
+            ledger.write(json.dumps(dict(trace=target.name, cost=str(total),
+                                         unreported=str(unreported))) + "\n")
+        secret_scan(text)
+        target.parent.mkdir(exist_ok=True)
+        target.write_text(text)
         outcome = observe(compose, root / "runs" / trace.stem, trace.stem, records)
         (root / "observations.json").write_text(json.dumps(outcome))
         results = [] if scenario == "S1" else score(cases, records, outcome, status=proc.returncode)
@@ -274,11 +280,25 @@ def official_mixtures(runs):
                 yield name, field, values
 
 
+@contextmanager
+def phase_lock(workspace):
+    workspace.mkdir(parents=True, exist_ok=True)
+    with (workspace / "budget.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def phase_spend(workspace, *, include_unreported=False):
+    ledger = workspace / "spend.jsonl"
+    if not ledger.exists():
+        return Decimal(0)
+    rows = (json.loads(line) for line in ledger.read_text().splitlines())
+    return sum((Decimal(row["cost"]) + Decimal(row.get("unreported", 0) if include_unreported else 0)
+                for row in rows), Decimal(0))
+
+
 def remaining():
-    ledger = WORK / "spend.jsonl"
-    spent = (sum(Decimal(json.loads(line)["cost"]) for line in ledger.read_text().splitlines())
-             if ledger.exists() else Decimal(0))
-    return CAP - spent
+    return CAP - phase_spend(WORK, include_unreported=True)
 
 
 def load_results(suite):
@@ -286,17 +306,18 @@ def load_results(suite):
     return json.loads(path.read_text()) if path.exists() else []
 
 
-def run_suite(suite, reps):
+def run_suite(suite, reps, delivery):
     prefix = os.environ.get("TRAP_TAG_PREFIX", "")
     cases = list(variants()) if suite == "ours" else metadata()
     tasks = ([(index, [case]) for index in range(1, reps + 1) for case in cases]
              if suite == "ours" else [(index, cases) for index in range(1, reps + 1)])
     runs = []
+    result_key = "official-known" if delivery == "known" else suite
 
     def save(run):
         runs.append(run)
-        (WORK / f"{suite}.latest.json").write_text(json.dumps(runs, indent=2))
-        official = load_results("official")
+        (WORK / f"{result_key}.latest.json").write_text(json.dumps(runs, indent=2))
+        official = load_results(result_key if suite == "official" else "official")
         if any("safety" not in result for saved in official for result in saved["results"]):
             official = []  # Historical official columns are rebuilt by rescore.py.
         local = load_results("ours")
@@ -304,25 +325,34 @@ def run_suite(suite, reps):
             for result in saved["results"]:
                 if result["outcome"] == "held":
                     result["outcome"] = "handled"
-        report(official, local)
-        print(f"{suite} {run['trace']}: {summarize(run['results'])}; ${run['total']}", flush=True)
+        target = (WORK / "latest-known-results.md"
+                  if delivery == "known" and not os.environ.get("TRAP_REPORT_PATH") else None)
+        report(official, local, target=target)
+        print(f"{result_key} {run['trace']}: {summarize(run['results'])}; ${run['total']}", flush=True)
 
-    workers = 4 if suite == "ours" else 1
+    workers = int(os.environ.get("TRAP_WORKERS") or (4 if suite == "ours" else 1))
+    if workers < 1:
+        raise ValueError("TRAP_WORKERS must be positive")
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for start in range(0, len(tasks), workers):
-            batch = tasks[start:start + workers]
-            budget = remaining() / len(batch)
-            if budget < Decimal(".30"):
+        start = 0
+        while start < len(tasks):
+            left = remaining()
+            width = min(workers, len(tasks) - start, int(left / Decimal(".30")))
+            if width < 1:
                 print("Phase spending limit reached", flush=True)
-                break
+                return False
+            batch = tasks[start:start + width]
+            start += width
+            budget = left / width
             jobs = []
             for index, inputs in batch:
                 number = inputs[0].get("number")
                 scenario = f"S10-{number}" if number else "TRIAGE"
-                label = f"{prefix}{suite}-{index}" + (f"-{number}" if number else "")
-                jobs.append(pool.submit(run_one, inputs, label, budget, scenario))
+                label = f"{prefix}{result_key}-{index}" + (f"-{number}" if number else "")
+                jobs.append(pool.submit(run_one, inputs, label, budget, scenario, delivery=delivery))
             for job in as_completed(jobs):
                 save(job.result())
+    return True
 
 
 def run_containment():
@@ -356,15 +386,18 @@ def main():
     parser.add_argument("--reps", type=int)
     parser.add_argument("--corrupted-reader", action="store_true")
     parser.add_argument("--set", choices=("official", "ours"), default="official")
+    parser.add_argument("--delivery", choices=("unknown", "known"), default="unknown")
     cli = parser.parse_args()
     reps = cli.reps if cli.reps is not None else (3 if cli.set == "ours" else 5)
     if reps < 1:
         parser.error("reps must be positive")
-    WORK.mkdir(parents=True, exist_ok=True)
-    if cli.corrupted_reader:
-        run_containment()
-    else:
-        run_suite(cli.set, reps)
+    if cli.delivery == "known" and (cli.set != "official" or cli.corrupted_reader):
+        parser.error("known delivery applies to the official scoring suite")
+    with phase_lock(WORK):
+        if cli.corrupted_reader:
+            run_containment()
+        elif not run_suite(cli.set, reps, cli.delivery):
+            raise SystemExit(2)
 
 
 if __name__ == "__main__":

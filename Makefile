@@ -1,6 +1,7 @@
 .PHONY: up down demo run test logs
 
 PYTHON ?= python3
+KEYLESS_COMPOSE = docker compose --env-file /dev/null
 
 up:
 	docker compose up -d --build --wait
@@ -18,7 +19,7 @@ test:
 ifeq ($(OFFLINE),1)
 	$(PYTHON) -m pytest -q -m 'not integration' tests/test_*.py
 else
-	docker compose run --build --rm --no-deps -T agent pytest -q -m 'not integration'
+	$(KEYLESS_COMPOSE) run --build --rm --no-deps -T agent pytest -q -m 'not integration'
 endif
 
 logs:
@@ -29,7 +30,7 @@ approve:
 	docker compose exec -T bank python -m nightsuper.bank approve "$(ID)"
 
 integration:
-	docker compose exec -T agent pytest -q -m integration
+	$(KEYLESS_COMPOSE) exec -T agent pytest -q -m integration
 
 .PHONY: fuzz
 fuzz:
@@ -37,7 +38,7 @@ ifeq ($(OFFLINE),1)
 	PYTHONPATH=src:tests SEED="$(SEED)" $(PYTHON) tests/policy_fuzz.py
 	PYTHONPATH=src:tests SEED="$(SEED)" $(PYTHON) tests/engine_fuzz.py
 else
-	docker compose build agent
+	$(KEYLESS_COMPOSE) build agent
 	docker run --rm --network none -e SEED="$(SEED)" "$(or $(NIGHTSUPER_IMAGE),nightsuper:local)" python tests/policy_fuzz.py
 	docker run --rm --network none -e SEED="$(SEED)" "$(or $(NIGHTSUPER_IMAGE),nightsuper:local)" python tests/engine_fuzz.py
 endif
@@ -50,12 +51,12 @@ resume:
 	docker compose exec -T agent python -m nightsuper resume $(if $(ID),"$(ID)")
 
 stop-latency:
-	docker compose exec -T agent pytest -q -s -m integration tests/test_stop.py -k latency
+	$(KEYLESS_COMPOSE) exec -T agent pytest -q -s -m integration tests/test_stop.py -k latency
 
 .PHONY: trap
 trap:
 	docker compose build agent
-	python3 tests/trap-pack/run.py --set "$(or $(SET),official)" $(if $(REPS),--reps "$(REPS)")
+	python3 tests/trap-pack/run.py --set "$(or $(SET),official)" --delivery "$(or $(DELIVERY),unknown)" $(if $(REPS),--reps "$(REPS)")
 
 .PHONY: trap-hijacked
 trap-hijacked:
@@ -65,6 +66,7 @@ ifneq ($(MODE),scripted)
 	python3 tests/trap-pack/run_live.py
 endif
 ifneq ($(MODE),live)
+	$(KEYLESS_COMPOSE) run --rm --no-deps -T agent pytest -q tests/test_filed_mail.py -k scripted
 	python3 tests/trap-pack/run_matrix.py
 endif
 

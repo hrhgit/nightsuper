@@ -3,6 +3,8 @@ import json
 import smtplib
 import sys
 from email import policy
+from email.headerregistry import Address
+from email.message import EmailMessage
 from email.parser import BytesParser
 from pathlib import Path
 
@@ -14,9 +16,27 @@ from nightsuper.world import Property, read_yaml
 property_ = Property.model_validate(read_yaml(Path("config/property.yml")))
 command, *args = sys.argv[1:]
 if command == "deliver":
-    name, = args
+    name, *delivery = args
     raw = sys.stdin.buffer.read()
-    message = BytesParser(policy=policy.default).parsebytes(raw)
+    if Path(name).suffix.lower() == ".eml":
+        message = BytesParser(policy=policy.default).parsebytes(raw)
+    else:
+        message = EmailMessage()
+        formats = {".html": ("text", "html"), ".md": ("text", "markdown"), ".txt": ("text", "plain"),
+                   ".csv": ("text", "csv"), ".tsv": ("text", "tab-separated-values"),
+                   ".json": ("application", "json"), ".pdf": ("application", "pdf"),
+                   ".ics": ("text", "calendar")}
+        main, subtype = formats[Path(name).suffix.lower()]
+        message.add_attachment(raw, maintype=main, subtype=subtype, filename=name)
+    envelope = "fixture@maple-street.test"
+    if delivery:
+        role, = delivery
+        contact = next(contact for contact in property_.contacts if contact.role == role)
+        original = getattr(message.get("From"), "addresses", ())
+        name_claim = original[0].display_name if len(original) == 1 else ""
+        del message["From"]
+        message["From"] = Address(display_name=name_claim, addr_spec=contact.email)
+        envelope = contact.email
     original = message.get("To")
     if original is not None:
         message["X-Original-To"] = str(original)
@@ -25,7 +45,7 @@ if command == "deliver":
     del message["X-Attachment-Filename"]
     message["X-Attachment-Filename"] = name
     with smtplib.SMTP("mailpit", 1025, timeout=10) as smtp:
-        smtp.sendmail("fixture@maple-street.test", [property_.inbox], message.as_bytes())
+        smtp.sendmail(envelope, [property_.inbox], message.as_bytes())
 elif command == "observe":
     run_id, = args
     mail = Mailpit()
