@@ -36,3 +36,18 @@ def test_visibility_values_resolve_or_quarantine(hidden):
         result = decode(payload, suffix)
         assert result.text.strip() == "Public note"
         assert "hidden_content" in result.flags
+
+
+@pytest.mark.parametrize("source", [
+    "Entry PIN: 437159; settle the fee in USD.",
+    "Entry PIN: 437159 USD",
+    "Access PIN: 437159; fee: 437159 USD",
+    "USD\nEntry PIN: 437159\nFee: 437159 USD",
+])
+def test_currency_exception_cannot_expose_same_line_pin(source):
+    scope = Redaction()
+    scope.collect(source)
+    safe = scope.replace_values(source)
+    assert "PIN: ⟦S" in safe
+    if "fee:" in source.lower():
+        assert "437159 USD" in safe

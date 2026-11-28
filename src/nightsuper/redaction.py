@@ -13,9 +13,12 @@ PLACEHOLDER = re.compile(r"⟦[SBEU][0-9]+⟧")
 ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+\.[a-z]+", re.I)
 URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>\"']+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"']*", re.I)
 CURRENCY_MARK = re.compile(r"[$€£¥]|\b(?:USD|CAD|AUD|EUR|GBP|JPY|CHF|NZD)\b")
-MONEY_VALUE = re.compile(
-    rf"(?:{CURRENCY_MARK.pattern})[ \t]*[+-]?(\d+(?:,\d{{3}})*(?:\.\d+)?)(?![\w.,]\d|\w)"
-)
+MONEY_NUMBER = r"(\d+(?:,\d{3})*(?:\.\d+)?)"
+MONEY_PREFIX = re.compile(rf"(?:{CURRENCY_MARK.pattern})[ \t]*[+-]?{MONEY_NUMBER}(?![\w.,]\d|\w)")
+MONEY_SUFFIX = re.compile(rf"(?<![\w.,]){MONEY_NUMBER}[ \t]*(?:{CURRENCY_MARK.pattern})(?!\w)")
+AMOUNT_LABEL = r"(?:invoice )?(?:balance|amount(?: due)?|subtotal|total(?: due)?|fee)[ \t]*:[ \t]*"
+HEADED_AMOUNT = re.compile(rf"[ \t]*(?:{AMOUNT_LABEL})?([0-9]+)(?:\.[0-9]+)?[ \t]*", re.I)
+AMOUNT_ASSIGNMENT = re.compile(rf"[ \t]*{AMOUNT_LABEL}", re.I)
 MONEY_HEADING = re.compile(r"^[ \t]*(?:[$€£¥]|USD|CAD|AUD|EUR|GBP|JPY|CHF|NZD)[ \t]*$")
 IBAN = re.compile(r"\b[A-Z]{2}[0-9]{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7} [A-Z0-9]{1,4})\b")
 NUMBERED_DOCUMENT = re.compile(r"[0-9]+(?:-[a-z]+)+(?:\.[a-z]+)+")
@@ -45,16 +48,19 @@ AMOUNT_CELL = re.compile(r"\s*([0-9]+)(?:\.[0-9]+)?\s*")
 
 
 def currency_positions(text):
-    positions = {match.start(1) for match in MONEY_VALUE.finditer(text)}
+    private_assignments = {match.start(1) for match in ASSIGNMENT.finditer(text)
+                           if not AMOUNT_ASSIGNMENT.fullmatch(text[match.start():match.start(1)])}
+    positions = {match.start(1) for match in MONEY_PREFIX.finditer(text)}
+    positions.update(match.start(1) for match in MONEY_SUFFIX.finditer(text)
+                     if match.start(1) not in private_assignments)
     offset, under_heading, columns, delimiter = 0, False, set(), None
     for line in text.splitlines(keepends=True):
         if not line.strip():
             under_heading, columns, delimiter = False, set(), None
         if MONEY_HEADING.fullmatch(line.rstrip("\r\n")):
             under_heading = True
-        if under_heading or CURRENCY_MARK.search(line):
-            positions.update(match.start(1) + offset for match in ASSIGNMENT.finditer(line)
-                             if match[1].isdecimal())
+        if under_heading and (amount := HEADED_AMOUNT.fullmatch(line.rstrip("\r\n"))):
+            positions.add(amount.start(1) + offset)
 
         detected = delimiter or ("\t" if "\t" in line else ",")
         if detected in line:
