@@ -86,7 +86,8 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
                             mail=Mailpit(), calendar=calendar, bank=BankAdapter(), model=model,
                             audit=audit, limits=limits, hold_seconds=hold_seconds,
                             hold_wall_seconds=float(os.getenv("HOLD_WALL_SECONDS") or "0"),
-                            drop=Path("inbox"), raw=state / "raw", realtime=realtime)
+                            drop=Path("inbox"), raw=state / "raw", realtime=realtime,
+                            legacy_replay=bool(tape and not tape.start.get("scoped_reader")))
             if tape:
                 runner.outbox.key_factory = tape.key
             latest.write_text(run_id)
@@ -95,6 +96,7 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
                 runner.resume(saved)
             else:
                 audit("run_started", scenario=scenario_id, hold_seconds=hold_seconds,
+                      scoped_reader=True,
                       run_budget_usd=float(model.budget.run_cap),
                       mode="replay" if tape else "open" if realtime else "scripted", note=f"{scenario_id} {run_id}")
             status = await serve_run(runner)

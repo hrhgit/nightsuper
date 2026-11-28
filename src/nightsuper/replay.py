@@ -11,7 +11,7 @@ from .availability import AvailabilityReading
 from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .confirmation import Confirmation
 from .llm import ModelResult, ToolCall
-from .reader import Reading, account_fingerprint, reading_issues
+from .reader import account_fingerprint, reading_issues, reading_schema
 from .reader_checks import PaymentChangeScreen, SafetyScreen
 
 
@@ -34,7 +34,7 @@ def record_response(record, role, result, content):
     row = {"role": role, "failure": result.failure}
     if role == "reader" and not result.failure:
         try:
-            reading = Reading.model_validate(json.loads(result.text))
+            reading = reading_schema(json.loads(content).get("sender_role")).model_validate_json(result.text)
         except ValueError as error:
             row.update(invalid_reading=True, issues=reading_issues(error))
         else:

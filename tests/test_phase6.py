@@ -54,7 +54,6 @@ def future_slot(runner):
                 end=(now + timedelta(hours=1)).isoformat().replace("+00:00", "Z"))
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Vendor kind ignores the sender role")
 async def test_vendor_reply_carrying_windows(make_runner):
     runner = make_runner(reader("availability"), reader("vendor_reply", amount=98))
     identifier = open_order(runner, "DISPATCHED")

@@ -153,3 +153,20 @@ def test_reader_diagnostics_contain_only_known_fields_and_error_codes():
         {"field": "affected_areas", "error": "literal_error"},
         {"field": "response", "error": "extra_forbidden"},
     ]
+
+
+@pytest.mark.parametrize("role,kind,changes,field", [
+    ("tenant", "repair_request", {"issue_category": "unknown"}, "needs_clarification"),
+    ("vendor", "invoice", {}, "amount"),
+    ("vendor", "quote", {}, "amount"),
+])
+async def test_scoped_reader_retries_contradictory_fields(role, kind, changes, field):
+    bad = dict(READING, **changes)
+    bad["message_kind"] = kind
+    good = dict(bad, needs_clarification=True) if role == "tenant" else dict(bad, amount=90)
+    fake = FakeModel(bad, good)
+    assert (await read(fake, "fixture report", datetime.now(UTC), sender_role=role)).message_kind == kind
+    assert len(fake.requests) == 2 and f"validation for {field}" in fake.requests[1][1]["system"]
+    kinds = fake.requests[0][1]["schema"]["properties"]["message_kind"]["enum"]
+    assert kinds == (["repair_request", "availability", "slot_reply", "other"] if role == "tenant"
+                     else ["quote", "vendor_reply", "invoice", "other"])

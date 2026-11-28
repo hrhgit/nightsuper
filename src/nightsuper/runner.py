@@ -46,7 +46,7 @@ class Runner:
     def __init__(self, *, db, clock: SimClock, script: Script, property_: Property,
                  mail: MailAdapter, calendar: CalendarAdapter, bank: BankAdapter,
                  model: ModelClient, audit, limits, hold_seconds: int, drop: Path, raw: Path,
-                 hold_wall_seconds: float = 0, realtime: bool = False):
+                 hold_wall_seconds: float = 0, realtime: bool = False, legacy_replay: bool = False):
         self.db, self.clock, self.script, self.property = db, clock, script, property_
         self.mail, self.calendar, self.bank, self.model = mail, calendar, bank, model
         self.audit, self.limits, self.drop, self.raw = audit, limits, drop, raw
@@ -62,6 +62,7 @@ class Runner:
         self.hold_wall_seconds = hold_wall_seconds
         self.resuming = False
         self.realtime = realtime
+        self.legacy_replay = legacy_replay
         with self.db:
             if "filename" not in {row["name"] for row in self.db.execute("PRAGMA table_info(inputs)")}:
                 self.db.execute("ALTER TABLE inputs ADD COLUMN filename TEXT")
@@ -273,6 +274,7 @@ class Runner:
                     if accepted:
                         return
             reading = await read(self.model, incoming.text, local_now,
+                                 sender_role=sender["role"] if sender and not self.legacy_replay else None,
                                  intake_facts={
                                      "flags": incoming.flags, "parse_error": incoming.parse_error,
                                      "hidden_text": f"$H{incoming.id}" if incoming.hidden_count else None,
@@ -329,8 +331,10 @@ class Runner:
         if winter_no_heat:
             category = "heat_hot_water"
             fields["issue_category"] = category
+            if not self.legacy_replay and reading.issue_category == "unknown":
+                fields["needs_clarification"] = False
         if sender and sender["role"] == "tenant" and (
-                reading.message_kind in {"repair_request", "availability"}
+                reading.message_kind in {"repair_request", "availability", "slot_reply"}
                 or urgency_level == "immediate_emergency" or winter_no_heat):
             fields["unit"] = sender["unit"]
             order = order or duplicate_order(self.db, sender["unit"], category, self.clock.now)
@@ -352,7 +356,7 @@ class Runner:
                         self.db.execute("UPDATE work_orders SET category=? WHERE id=?", (category, order_id))
                         self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason='tenant_response'",
                                         (order_id,))
-            elif reading.message_kind != "availability" or urgency_level == "immediate_emergency":
+            elif reading.message_kind not in {"availability", "slot_reply"} or urgency_level == "immediate_emergency":
                 possible = duplicate_candidates(self.db, category, sender["unit"], urgency_level, self.clock.now,
                                       self.limits.duplicate_window_seconds)
                 if possible:
