@@ -110,3 +110,23 @@ async def test_expired_ranges_do_not_unpair_remaining_options(tmp_path, future, 
     draft, = entry["drafts"]
     assert not draft["conflicts"]
     assert len(draft["proposed_times"]) == future
+
+
+async def test_scheduling_conflict_never_proposes_a_time(tmp_path):
+    hour = "2027-05-19 14:00 to 15:00"
+    offer = f"Could we inspect the new ramp on {hour}?"
+    restriction = "Do not schedule the inspection on Wednesday."
+    calls = []
+    async def free(start, end):
+        calls.append((start, end))
+        return [(start, end)]
+    entry, _, _ = await deliver(tmp_path, mail(offer + "\n" + restriction),
+        filed_reading(request_kind="meeting_response", request_evidence=offer,
+                      schedule_options=[dict(start="2027-05-19T14:00", end="2027-05-19T15:00", evidence=offer)],
+                      conflicts=[dict(kind="schedule", first=offer, second=restriction,
+                                      first_value="Wednesday afternoon", second_value="No Wednesday")]),
+        confirmed=[0], calendar_free=free)
+    draft, = entry["drafts"]
+    assert not calls and not draft["proposed_times"]
+    assert draft["conflicts"][0]["values"][1]["value"] == "No Wednesday"
+    assert "confirm" in draft["body"]

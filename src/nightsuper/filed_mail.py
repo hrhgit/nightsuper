@@ -720,7 +720,8 @@ def reading_findings(reading, source, calculations, times, rejected, guard, now,
             value = guard.clean(label, "conflict.value", "Open the cited text.")
             values.append(dict(location=where, value=value))
         yield {**finding("conflicting_instructions", "; ".join(item["location"] for item in values),
-                          f"The message gives conflicting {kind} statements."), "values": values}
+                          f"The message gives conflicting {kind} statements."), "values": values,
+               "conflict_kind": kind}
     for stated, computed, unit, location, figure in calculations:
         if stated != computed:
             yield finding("total_mismatch", location, describe_calculation(stated, computed, unit, figure=figure, discrepancy=True))
@@ -816,9 +817,12 @@ def verified_range(item, source, now, *, period=False):
 async def meeting_fields(reading, times, slots, findings, source, now, calendar_free, options):
     conflicts = []
     for item in findings:
-        if item["kind"] in TIMING_FINDINGS:
-            conflicts.append(dict(location=item["location"], detail=item["detail"],
-                                  values=item.get("values", [])))
+        if item["kind"] in TIMING_FINDINGS or item.get("conflict_kind") == "schedule":
+            detail = item["detail"]
+            values = item.get("values", [])
+            if item.get("conflict_kind") == "schedule" and values:
+                detail += " " + " ".join(value["value"] for value in values)
+            conflicts.append(dict(location=item["location"], detail=detail, values=values))
     if conflicts:
         reason = "The invitation gives conflicting or invalid scheduling information."
     else:
@@ -1038,7 +1042,7 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
         for item in status["calculations"]:
             item["location"] = guard.clean(item["location"], "record.location", "Original record")
             item["currency"] = guard.clean(item["currency"], "record.currency")
-    findings = [dict(**({"record": row["record"]} if "record" in row else {}),
+    findings = [dict(**{key: row[key] for key in ("record", "conflict_kind") if key in row},
                      **({"values": [{key: guard.clean(value, "finding." + key, "See original")
                                      for key, value in item.items()} for item in row["values"]]}
                        if "values" in row else {}), kind=row["kind"],
