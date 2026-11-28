@@ -149,7 +149,8 @@ def record_partition_valid(entry):
             return False
     for issue in structured_items([entry], "findings", "detail", DATA_FINDINGS):
         location = issue.get("location", "")
-        if pointer := issue.get("record"):
+        if "record" in issue:
+            pointer = issue["record"]
             if not isinstance(pointer, dict) or type(pointer.get("table")) is not int or type(pointer.get("row")) is not int:
                 return False
             tables = [table for table in records if table.get("table_id") == pointer["table"]]
@@ -159,7 +160,9 @@ def record_partition_valid(entry):
             # table label before comparing it with the older partition.
             positions = re.findall(r"\[([0-9]+)\]", match.group())
             row = int(match[1]) if match[1] else int(positions[-1]) + 1
-            tables = [table for table in records if table.get("table") and location.startswith(table["table"])]
+            label = (location[:match.start()].rstrip(", ") if match[1] else
+                     location[:match.start()] + match.group().rsplit("[", 1)[0])
+            tables = [table for table in records if table.get("table") == label]
             if not tables and len(records) == 1 and "table" not in records[0]:
                 tables = records
         else:
