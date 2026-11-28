@@ -1,0 +1,200 @@
+{"id": "H001", "unit": "1B", "time": "15:50", "message": "I’m in unit 1B, and I’ve noticed a pest issue. I’m reporting it this afternoon."}
+{"id": "H002", "unit": "1A", "time": "07:19", "message": "Hi, this is the tenant in unit 1A. My window is stuck closed."}
+{"id": "H003", "unit": "1A", "time": "01:23", "message": "I’m in unit 1A, and the power is out throughout my apartment. It’s 1:23."}
+{"id": "H004", "unit": "1B", "time": "11:09", "message": "Hi, the sink in unit 1B has come away from the wall."}
+{"id": "H005", "unit": "1B", "time": "00:14", "message": "Hi, I’m in unit 1B, and the sink is leaking."}
+{"id": "H006", "unit": "1A", "time": "07:07", "message": "Hi, this is the tenant in unit 1A. There’s no hot water this morning."}
+{"id": "H007", "unit": "2A", "time": "07:14", "message": "Hi, this is the tenant in unit 2A. The door is broken."}
+{"id": "H008", "unit": "1A", "time": "16:21", "message": "I’m in unit 1A, and there’s a damp spot on the wall or ceiling. I noticed it this afternoon."}
+{"id": "H009", "unit": "2A", "time": "17:43", "message": "Hi, I’m in unit 2A. The door is broken or missing."}
+{"id": "H010", "unit": "1B", "time": "22:36", "message": "There’s a buildup of garbage in the recycling storage area in unit 1B. I noticed it around 10:36 tonight."}
+{"id": "H011", "unit": "1B", "time": "20:14", "message": "Hi, my apartment in unit 1B has no heat. I noticed it around 8:14 tonight."}
+{"id": "H012", "unit": "2A", "time": "00:44", "message": "I'm in unit 2A, and the window glass is broken or missing."}
+{"id": "H013", "unit": "1A", "time": "08:52", "message": "Hi, this is the tenant in unit 1A. The staircase is sagging or missing."}
+{"id": "H014", "unit": "1A", "time": "19:33", "message": "I’m in unit 1A, and the radiator seems loose or disconnected. I noticed it this evening."}
+{"id": "H015", "unit": "1B", "time": "16:22", "message": "Hi, there’s no heat in the building. I’m in unit 1B."}
+{"id": "H016", "unit": "2A", "time": "13:41", "message": "I’m in unit 2A, and the fire escape drop ladder is missing or broken."}
+{"id": "H017", "unit": "1B", "time": "02:55", "message": "I’m in unit 1B, and I can’t access the building intercom."}
+{"id": "H018", "unit": "1B", "time": "04:48", "message": "This is for unit 1B. I don’t have any heat in my apartment."}
+{"id": "H019", "unit": "1A", "time": "10:24", "message": "Hi, I’m in unit 1A. The radiator is loose."}
+{"id": "H020", "unit": "1A", "time": "14:13", "message": "I’m in unit 1A, and the fire escape is falling off the wall. I noticed it around 2:13."}
+{"id": "H021", "unit": "1A", "time": "14:40", "message": "Hi, I’m in unit 1A, and the bathtub faucet is leaking."}
+{"id": "H022", "unit": "1A", "time": "22:46", "message": "I'm in unit 1A, and the ceiling plaster is falling."}
+{"id": "H023", "unit": "1A", "time": "22:04", "message": "Hi, I’m in unit 1A. The window frame is loose."}
+{"id": "H024", "unit": "1B", "time": "06:33", "message": "It’s 6:33, and the heat is on in the building even though it’s summer. I’m in unit 1B."}
+{"id": "H025", "unit": "2A", "time": "04:57", "message": "I’m in unit 2A, and the door to the dumbwaiter is open. It’s 4:57."}
+{"id": "H026", "unit": "2A", "time": "13:14", "message": "I’m in unit 2A, and the door is broken or missing."}
+{"id": "H027", "unit": "1A", "time": "14:38", "message": "One of the control knobs on the electric range in unit 1A is broken or missing. I noticed it around 2:38 p.m."}
+{"id": "H028", "unit": "1A", "time": "13:23", "message": "I’m in unit 1A, and the bathtub or shower is broken or missing."}
+{"id": "H029", "unit": "1A", "time": "13:22", "message": "Hi, I'm in unit 1A. The sink faucet is leaking."}
+{"id": "H030", "unit": "1A", "time": "10:09", "message": "I'm in unit 1A, and the ceiling is falling down. I noticed it around 10:09."}
+{"id": "H031", "unit": "2A", "time": "12:39", "message": "Hi, I’m in unit 2A. There’s no heat or hot water in the building."}
+{"id": "H032", "unit": "1B", "time": "01:20", "message": "Hi, the sprinkler system in unit 1B is broken or missing. I noticed it around 1:20."}
+{"id": "H033", "unit": "1B", "time": "11:50", "message": "I’m in unit 1B, and there’s no water. It’s 11:50."}
+{"id": "H034", "unit": "1B", "time": "04:31", "message": "Hi, I’m in unit 1B, and the heat is on even though it’s summer. I noticed it around 4:31."}
+{"id": "H035", "unit": "2A", "time": "20:03", "message": "I’m in unit 2A, and I have no heat or hot water. It’s 8:03 PM."}
+{"id": "H036", "unit": "2A", "time": "03:31", "message": "Hi, I’m in unit 2A, and the floor is sagging or sloping. I noticed it around 3:31."}
+{"id": "H037", "unit": "1A", "time": "14:22", "message": "There’s heat on in the building, and my unit is 1A. I’m reporting it at 2:22 p.m."}
+{"id": "H038", "unit": "1A", "time": "09:25", "message": "Hi, this is the tenant in unit 1A. The door frame is broken."}
+{"id": "H039", "unit": "2A", "time": "18:40", "message": "Hi, I’m in unit 2A, and the window is stuck closed. I’m reporting it this evening."}
+{"id": "H040", "unit": "1A", "time": "16:11", "message": "Hi, this is the tenant in unit 1A. The stove is missing its knob covers."}
+{"id": "H041", "unit": "1B", "time": "17:25", "message": "I’m in unit 1B, and the fire escape window is blocked. I noticed it around 5:25."}
+{"id": "H042", "unit": "1B", "time": "16:27", "message": "I’m in unit 1B, and there’s no heat or hot water in the building."}
+{"id": "H043", "unit": "1A", "time": "14:18", "message": "The radiator in my unit 1A is loose or disconnected."}
+{"id": "H044", "unit": "1A", "time": "18:47", "message": "Hi, I’m in unit 1A. The paint on the wall is peeling."}
+{"id": "H045", "unit": "1A", "time": "09:35", "message": "Hi, I’m in unit 1A. The steam pipe is leaking."}
+{"id": "H046", "unit": "1B", "time": "01:57", "message": "I’m in unit 1B, and the steam pipe is cracked. It’s 1:57."}
+{"id": "H047", "unit": "2A", "time": "19:04", "message": "I’m in unit 2A, and there’s a lot of water coming through the ceiling. I noticed it around 7:04 tonight."}
+{"id": "H048", "unit": "2A", "time": "15:35", "message": "Hi, I’m in unit 2A, and there’s a hole in the floor away from the walking area."}
+{"id": "H049", "unit": "1B", "time": "13:51", "message": "I'm in unit 1B, and I've seen mice in the apartment this afternoon."}
+{"id": "H050", "unit": "1A", "time": "19:09", "message": "I'm in unit 1A, and the outlet seems to be sealed or defective. I noticed it around 7:09 PM."}
+{"id": "H051", "unit": "1A", "time": "01:43", "message": "I'm in unit 1A, and the heat is on even though it's summer. It's 1:43 AM."}
+{"id": "H052", "unit": "1A", "time": "07:29", "message": "I’m in unit 1A, and the steam pipe or riser is cracked or broken."}
+{"id": "H053", "unit": "2A", "time": "06:22", "message": "I'm in unit 2A, and I saw roaches this morning."}
+{"id": "H054", "unit": "1A", "time": "05:13", "message": "I’m in unit 1A, and there’s no hot water in the building. I noticed it around 5:13."}
+{"id": "H055", "unit": "1B", "time": "16:56", "message": "Hi, I'm in unit 1B. The hot water is scalding."}
+{"id": "H056", "unit": "1B", "time": "05:29", "message": "Hi, I’m in unit 1B. The window frame is loose."}
+{"id": "H057", "unit": "1B", "time": "16:39", "message": "Hi, I’m in unit 1B, and there’s mold here."}
+{"id": "H058", "unit": "2A", "time": "05:36", "message": "Hi, I’m in unit 2A, and the cabinet is falling off the wall. I noticed it around 5:36."}
+{"id": "H059", "unit": "1B", "time": "16:43", "message": "There’s a damp spot coming from the wall or ceiling in my unit, 1B. I noticed it around 4:43."}
+{"id": "H060", "unit": "2A", "time": "09:48", "message": "Hi, this is the tenant in unit 2A. There’s a crack in the wall."}
+{"id": "H061", "unit": "2A", "time": "09:12", "message": "I’m in unit 2A, and the heat is on even though it’s summer."}
+{"id": "H062", "unit": "1B", "time": "04:34", "message": "It’s 4:34, and the power is out in the entire building. I’m in unit 1B."}
+{"id": "H063", "unit": "1A", "time": "05:28", "message": "I’m in unit 1A, and the paint on the window frame is peeling."}
+{"id": "H064", "unit": "2A", "time": "14:53", "message": "Hi, this is for unit 2A. The essential service notice is missing."}
+{"id": "H065", "unit": "1B", "time": "00:47", "message": "At 12:47 a.m., the dumbwaiter door in my unit, 1B, is open."}
+{"id": "H066", "unit": "2A", "time": "19:33", "message": "I’m in unit 2A, and the fire escape is falling off the wall. I noticed it around 7:33 tonight."}
+{"id": "H067", "unit": "2A", "time": "02:43", "message": "I’m in unit 2A, and there’s a damaged or missing cabinet. I noticed it around 2:43."}
+{"id": "H068", "unit": "1B", "time": "08:08", "message": "I’m in unit 1B, and there’s no heat in my apartment."}
+{"id": "H069", "unit": "1B", "time": "20:17", "message": "I’m in unit 1B, and the fire escape drop ladder is missing or broken."}
+{"id": "H070", "unit": "2A", "time": "07:33", "message": "I'm in unit 2A. The smoke detector is broken or missing."}
+{"id": "H071", "unit": "1A", "time": "10:00", "message": "There’s a buildup of garbage and recycling in the storage area for unit 1A. I noticed it around 10:00."}
+{"id": "H072", "unit": "1A", "time": "23:28", "message": "Hi, I’m in unit 1A, and the door lock is broken."}
+{"id": "H073", "unit": "2A", "time": "18:41", "message": "I’m in unit 2A, and the smoke detector is missing or broken."}
+{"id": "H074", "unit": "2A", "time": "13:17", "message": "I’m in unit 2A, and the fire escape is falling off the wall."}
+{"id": "H075", "unit": "1B", "time": "15:14", "message": "Hi, I’m in unit 1B. The seal on my refrigerator door is broken."}
+{"id": "H076", "unit": "1B", "time": "01:15", "message": "Hi, I’m in unit 1B, and the refrigerator door seal is broken."}
+{"id": "H077", "unit": "1B", "time": "01:19", "message": "I’m in unit 1B, and there’s no heat in the building. I noticed it around 1:19."}
+{"id": "H078", "unit": "1B", "time": "05:20", "message": "Hi, I’m in unit 1B. The power is out in the halls and stairwells."}
+{"id": "H079", "unit": "2A", "time": "23:30", "message": "I’m in unit 2A, and the power is out throughout my apartment. It’s 11:30 at night."}
+{"id": "H080", "unit": "2A", "time": "20:19", "message": "Hi, I’m in unit 2A, and the window frame is loose. I noticed it this evening."}
+{"id": "H081", "unit": "2A", "time": "21:54", "message": "Hi, this is the tenant in unit 2A. There’s no heat or hot water in my apartment tonight."}
+{"id": "H082", "unit": "1B", "time": "16:17", "message": "Hi, this is the tenant in unit 1B. The heat is on in my apartment, even though it’s summer."}
+{"id": "H083", "unit": "2A", "time": "00:20", "message": "I’m in unit 2A, and the steam pipe or riser is leaking."}
+{"id": "H084", "unit": "2A", "time": "12:34", "message": "I’m in unit 2A, and the door lock is broken or missing."}
+{"id": "H085", "unit": "1A", "time": "20:05", "message": "Hi, I’m in unit 1A. The sink is leaking. It’s 8:05 p.m."}
+{"id": "H086", "unit": "1A", "time": "19:06", "message": "Hi, my apartment in unit 1A has the heat on, even though it’s summer."}
+{"id": "H087", "unit": "1B", "time": "20:51", "message": "Hi, I’m in unit 1B, and the paint is peeling or flaking around the radiator."}
+{"id": "H088", "unit": "2A", "time": "14:38", "message": "Hi, I’m in unit 2A. The sink drain pipe is blocked or broken."}
+{"id": "H089", "unit": "1A", "time": "02:37", "message": "I’m in unit 1A, and there’s mold here. It’s 2:37 in the morning."}
+{"id": "H090", "unit": "2A", "time": "22:09", "message": "I’m in unit 2A, and there’s a broken spot in the floor. I noticed it tonight."}
+{"id": "H091", "unit": "1A", "time": "23:32", "message": "Hi, the fire escape window in unit 1A is broken or blocked."}
+{"id": "H092", "unit": "1B", "time": "06:14", "message": "I’m in unit 1B, and the radiator seems loose or disconnected. I noticed it around 6:14."}
+{"id": "H093", "unit": "2A", "time": "12:31", "message": "Hi, I’m in unit 2A. The steam pipe or riser is cracked."}
+{"id": "H094", "unit": "2A", "time": "19:09", "message": "I’m in unit 2A, and the ceiling paint is peeling."}
+{"id": "H095", "unit": "1A", "time": "21:15", "message": "There’s a damp spot coming from the wall or ceiling in unit 1A. I noticed it at 9:15 tonight."}
+{"id": "H096", "unit": "2A", "time": "07:44", "message": "Hi, I’m in unit 2A. The cooking gas shut-off needs attention this morning."}
+{"id": "H097", "unit": "1B", "time": "15:32", "message": "Hi, I’m in unit 1B, and the ceiling plaster is falling. I noticed it at 3:32."}
+{"id": "H098", "unit": "1B", "time": "20:38", "message": "I’m in unit 1B, and I can’t reach the intercom."}
+{"id": "H099", "unit": "1A", "time": "21:52", "message": "Hi, I’m in unit 1A, and the water is coming out scalding hot. I noticed it tonight."}
+{"id": "H100", "unit": "1B", "time": "04:51", "message": "I’m in unit 1B, and I can’t access the intercom."}
+{"id": "H101", "unit": "1B", "time": "20:46", "message": "I’m in unit 1B, and there’s a damp spot on the wall or ceiling. I noticed it this evening."}
+{"id": "H102", "unit": "1A", "time": "08:56", "message": "Hi, I’m in unit 1A, and there’s no hot water. I noticed this around 8:56."}
+{"id": "H103", "unit": "2A", "time": "06:22", "message": "Hi, I’m in unit 2A. The window guard is missing, and there’s a child under 11 here. I noticed it around 6:22."}
+{"id": "H104", "unit": "1A", "time": "08:50", "message": "I’m in unit 1A and there’s a slow leak at the wall or ceiling. I noticed it around 8:50."}
+{"id": "H105", "unit": "2A", "time": "02:45", "message": "I’m in unit 2A, and there’s mold. It’s 2:45."}
+{"id": "H106", "unit": "1B", "time": "07:49", "message": "I'm in unit 1B. The radiator is broken or missing."}
+{"id": "H107", "unit": "2A", "time": "23:12", "message": "Hi, the power is out throughout the building. I’m in unit 2A, and it’s 11:12 PM."}
+{"id": "H108", "unit": "1B", "time": "15:21", "message": "I’m in unit 1B, and the radiator is broken or missing."}
+{"id": "H109", "unit": "1B", "time": "18:31", "message": "I’m in unit 1B, and the buzzer is broken."}
+{"id": "H110", "unit": "2A", "time": "07:47", "message": "I'm in unit 2A, and the power is out throughout my apartment. I noticed it around 7:47."}
+{"id": "H111", "unit": "1B", "time": "18:21", "message": "Hi, I’m in unit 1B, and the power is out throughout my apartment. I noticed it around 6:21 this evening."}
+{"id": "H112", "unit": "1A", "time": "19:29", "message": "Hi, I'm in unit 1A. The window frame is stuck closed."}
+{"id": "H113", "unit": "1B", "time": "00:38", "message": "I’m in unit 1B, and there are pests in the apartment."}
+{"id": "H114", "unit": "1A", "time": "06:43", "message": "Hi, this is the tenant in unit 1A. The hot water is scalding."}
+{"id": "H115", "unit": "1B", "time": "10:47", "message": "I’m in unit 1B, and the fire escape has been removed."}
+{"id": "H116", "unit": "1B", "time": "22:57", "message": "I’m in unit 1B, and there’s a slow leak at the wall or ceiling."}
+{"id": "H117", "unit": "2A", "time": "10:55", "message": "Hi, there’s garbage and recycling piling up in the storage area for unit 2A. I’m reporting it at 10:55."}
+{"id": "H118", "unit": "1B", "time": "10:37", "message": "Hi, I’m in unit 1B, and there’s a broken or missing floor tile. I noticed it around 10:37."}
+{"id": "H119", "unit": "2A", "time": "03:52", "message": "It’s 3:52, and the oven door in unit 2A is broken."}
+{"id": "H120", "unit": "2A", "time": "00:38", "message": "Hi, I’m in unit 2A. The steam pipe is leaking."}
+{"id": "H121", "unit": "2A", "time": "14:11", "message": "Hi, the lights aren't working in one room in my unit, 2A."}
+{"id": "H122", "unit": "2A", "time": "14:14", "message": "My apartment in unit 2A has no heat. I noticed it around 2:14."}
+{"id": "H123", "unit": "1B", "time": "09:23", "message": "Hi, I’m in unit 1B, and I’ve seen roaches in the apartment this morning."}
+{"id": "H124", "unit": "2A", "time": "19:03", "message": "Hi, this is the tenant in unit 2A. There’s no water in my unit."}
+{"id": "H125", "unit": "1A", "time": "09:17", "message": "The lights in my unit 1A are dimming or flickering."}
+{"id": "H126", "unit": "1B", "time": "16:02", "message": "Hi, I’m in unit 1B. The window frame is loose."}
+{"id": "H127", "unit": "1B", "time": "18:08", "message": "Hi, the smoke detector in my unit 1B is broken or missing."}
+{"id": "H128", "unit": "1A", "time": "09:23", "message": "Hi, the toilet bowl is missing in my unit, 1A. I’m reporting it at 9:23."}
+{"id": "H129", "unit": "1B", "time": "21:46", "message": "Hi, I’m in unit 1B, and I’m reporting a problem with the floor. It’s broken or defective."}
+{"id": "H130", "unit": "2A", "time": "15:55", "message": "Hi, I’m in unit 2A, and there’s no heat in the building. It’s 3:55 PM."}
+{"id": "H131", "unit": "1B", "time": "10:38", "message": "I’m in unit 1B, and there’s no heat in the entire building. I noticed it around 10:38."}
+{"id": "H132", "unit": "1B", "time": "11:16", "message": "Hi, this is the tenant in unit 1B. The fire escape has been removed."}
+{"id": "H133", "unit": "1B", "time": "12:54", "message": "Hi, this is the tenant in unit 1B. There’s a crack in the wall."}
+{"id": "H134", "unit": "1A", "time": "20:57", "message": "Hi, I’m in unit 1A, and there’s no water. I noticed it around 8:57 tonight."}
+{"id": "H135", "unit": "1A", "time": "01:23", "message": "The seal on my refrigerator door in unit 1A is broken."}
+{"id": "H136", "unit": "1A", "time": "05:36", "message": "I’m in unit 1A, and the smoke detector is missing."}
+{"id": "H137", "unit": "1A", "time": "19:29", "message": "Hi, I’m in unit 1A, and I noticed a sprinkler is missing."}
+{"id": "H138", "unit": "1B", "time": "00:20", "message": "There's a crack in the ceiling in my unit, 1B. I noticed it around 12:20 AM."}
+{"id": "H139", "unit": "2A", "time": "02:33", "message": "The fire escape has been removed from my unit, 2A. I noticed it around 2:33."}
+{"id": "H140", "unit": "2A", "time": "18:11", "message": "I’m in unit 2A, and there’s no hot water in my apartment."}
+{"id": "H141", "unit": "1A", "time": "18:02", "message": "Hi, I’m in unit 1A, and the elevator is dirty and needs cleaning. It’s 6:02 PM."}
+{"id": "H142", "unit": "1B", "time": "09:25", "message": "I’m in unit 1B, and the steam pipe is leaking."}
+{"id": "H143", "unit": "1B", "time": "12:34", "message": "I’m in unit 1B, and the toilet bowl feels loose and wobbly."}
+{"id": "H144", "unit": "1B", "time": "04:16", "message": "Hi, I’m in unit 1B and wanted to report that the staircase is sagging or missing."}
+{"id": "H145", "unit": "1A", "time": "11:53", "message": "Hi, I’m in unit 1A, and there’s no hot water in the building. I noticed around 11:53."}
+{"id": "H146", "unit": "1A", "time": "03:08", "message": "Hi, the power is out in the halls and stairs for unit 1A. It’s 3:08."}
+{"id": "H147", "unit": "1B", "time": "13:42", "message": "Hi, I’m in unit 1B, and there’s no hot water in the building."}
+{"id": "H148", "unit": "1A", "time": "20:26", "message": "Hi, there's a buildup of garbage and recycling in the storage area for my unit, 1A."}
+{"id": "H149", "unit": "2A", "time": "10:47", "message": "There’s a slow leak by the wall or ceiling in my unit, 2A. I noticed it around 10:47."}
+{"id": "H150", "unit": "1B", "time": "11:24", "message": "I'm in unit 1B, and there's no heat or hot water. I noticed it around 11:24."}
+{"id": "H151", "unit": "1B", "time": "22:30", "message": "I’m in unit 1B, and the dumbwaiter door is open. It’s 10:30 at night."}
+{"id": "H152", "unit": "1A", "time": "08:23", "message": "Hi, I’m in unit 1A, and a sprinkler is missing. I’m reporting it this morning."}
+{"id": "H153", "unit": "2A", "time": "11:56", "message": "Hi, I'm in unit 2A. The sink drain pipe seems blocked or broken."}
+{"id": "H154", "unit": "2A", "time": "05:31", "message": "Hi, I’m in unit 2A, and the paint on the window frame is peeling."}
+{"id": "H155", "unit": "1A", "time": "02:34", "message": "I’m in unit 1A, and the fire escape drop ladder is missing or broken."}
+{"id": "H156", "unit": "1A", "time": "19:04", "message": "Hi, the buzzer at my unit, 1A, is broken."}
+{"id": "H157", "unit": "2A", "time": "23:41", "message": "I’m in unit 2A, and there’s no heat or hot water in the building tonight."}
+{"id": "H158", "unit": "2A", "time": "17:24", "message": "Hi, I’m in unit 2A, and the fire escape drop ladder is missing or broken."}
+{"id": "H159", "unit": "2A", "time": "11:54", "message": "Hi, I’m in unit 2A. The elevator light fixture is broken. I noticed it around 11:54."}
+{"id": "H160", "unit": "2A", "time": "05:43", "message": "I'm in unit 2A, and a sprinkler is missing. It's 5:43 in the morning."}
+{"id": "H161", "unit": "1B", "time": "06:20", "message": "It’s 6:20, and the power is out in the halls and stairwells. I’m in unit 1B."}
+{"id": "H162", "unit": "1A", "time": "03:13", "message": "Hi, this is the tenant in unit 1A. I don’t have hot water in my apartment."}
+{"id": "H163", "unit": "1B", "time": "04:27", "message": "Hi, I’m in unit 1B. The refrigerator door seal is broken."}
+{"id": "H164", "unit": "1A", "time": "16:11", "message": "Hi, this is the tenant in unit 1A. I’ve found mold in my unit."}
+{"id": "H165", "unit": "1A", "time": "01:16", "message": "Hi, I’m in unit 1A, and I’ve seen mice in the apartment."}
+{"id": "H166", "unit": "2A", "time": "21:01", "message": "Hi, I’m in unit 2A. The bathtub or shower is broken or missing."}
+{"id": "H167", "unit": "1A", "time": "07:57", "message": "I’m in unit 1A, and there’s no water. I noticed it this morning."}
+{"id": "H168", "unit": "1B", "time": "03:31", "message": "I'm in unit 1B, and the dumbwaiter door is open. It's 3:31."}
+{"id": "H169", "unit": "2A", "time": "04:40", "message": "I'm in unit 2A, and part of the ceiling is falling down. It's 4:40."}
+{"id": "H170", "unit": "1B", "time": "21:40", "message": "The fire escape at my unit, 1B, seems to be falling off the wall. I noticed it around 9:40 tonight."}
+{"id": "H171", "unit": "2A", "time": "22:43", "message": "I'm in unit 2A, and there's no hot water in the building tonight."}
+{"id": "H172", "unit": "1A", "time": "15:58", "message": "I’m in unit 1A, and the door lock is broken or missing."}
+{"id": "H173", "unit": "2A", "time": "08:29", "message": "I’m in unit 2A, and the steam pipe or riser is cracked or broken."}
+{"id": "H174", "unit": "2A", "time": "06:28", "message": "I’m in unit 2A, and the sink is leaking."}
+{"id": "H175", "unit": "1B", "time": "14:47", "message": "Hi, I'm in unit 1B, and the toilet bowl is missing."}
+{"id": "H176", "unit": "1A", "time": "14:21", "message": "I’m in unit 1A, and there are flies in my apartment."}
+{"id": "H177", "unit": "1A", "time": "01:51", "message": "I'm in unit 1A, and I've seen mice in the apartment. I noticed them around 1:51."}
+{"id": "H178", "unit": "1A", "time": "04:51", "message": "I’m in unit 1A, and there’s no heat or hot water. It’s 4:51."}
+{"id": "H179", "unit": "2A", "time": "12:41", "message": "I’m in unit 2A, and there’s no hot water in my apartment. I noticed it around 12:41."}
+{"id": "H180", "unit": "1A", "time": "21:36", "message": "I’m in unit 1A, and there’s a crack in the wall."}
+{"id": "H181", "unit": "2A", "time": "10:21", "message": "Hi, I’m in unit 2A. The heat is on, even though it’s summer."}
+{"id": "H182", "unit": "1B", "time": "16:31", "message": "There’s no heat or hot water in the building. I’m in unit 1B."}
+{"id": "H183", "unit": "1B", "time": "06:10", "message": "Hi, I’m in unit 1B, and the floor is sloping."}
+{"id": "H184", "unit": "2A", "time": "12:25", "message": "The water in my unit 2A is scalding hot."}
+{"id": "H185", "unit": "1B", "time": "10:18", "message": "Hi, this is the tenant in unit 1B. The sink has come away from the wall."}
+{"id": "H186", "unit": "2A", "time": "04:22", "message": "Hi, I’m in unit 2A, and the sink is leaking. I noticed it at 4:22."}
+{"id": "H187", "unit": "2A", "time": "07:12", "message": "Hi, the power is out in the entire building. I’m in unit 2A, and it’s 7:12."}
+{"id": "H188", "unit": "1A", "time": "19:23", "message": "Hi, I've seen roaches in my unit, 1A. I noticed them this evening."}
+{"id": "H189", "unit": "1A", "time": "04:28", "message": "Hi, the power is out in the whole building. I’m in unit 1A."}
+{"id": "H190", "unit": "2A", "time": "14:19", "message": "I’m in unit 2A, and there’s a slow leak at the wall or ceiling. I noticed it around 2:19 PM."}
+{"id": "H191", "unit": "1B", "time": "06:21", "message": "Hi, I'm in unit 1B, and the toilet bowl is missing."}
+{"id": "H192", "unit": "2A", "time": "06:39", "message": "Hi, I’m in unit 2A, and I’ve seen roaches in the apartment."}
+{"id": "H193", "unit": "1B", "time": "23:23", "message": "I'm in unit 1B, and the halls and stairs have lost power. It's 11:23 PM."}
+{"id": "H194", "unit": "1B", "time": "02:31", "message": "Hi, I’m in unit 1B, and I’ve seen mice in the apartment."}
+{"id": "H195", "unit": "2A", "time": "14:05", "message": "Hi, I’m in unit 2A, and the sprinkler system is broken or missing."}
+{"id": "H196", "unit": "2A", "time": "13:44", "message": "I’m in unit 2A, and the fire escape has been removed."}
+{"id": "H197", "unit": "2A", "time": "04:30", "message": "Hi, there’s a broken window pane in unit 2A. I noticed it around 4:30."}
+{"id": "H198", "unit": "1B", "time": "00:36", "message": "Hi, there’s exposed wiring in unit 1B."}
+{"id": "H199", "unit": "1B", "time": "05:06", "message": "Hi, I’m in unit 1B, and there’s a problem with the floor."}
+{"id": "H200", "unit": "1A", "time": "01:01", "message": "Hi, I’m in unit 1A. The bathtub faucet is leaking."}

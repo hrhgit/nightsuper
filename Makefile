@@ -72,3 +72,8 @@ sandbox:
 
 watch:
 	docker compose exec -T agent python -m nightsuper.monitor
+
+.PHONY: hpd-eval
+hpd-eval:
+	docker compose build agent
+	sh tests/hpd-eval/run.sh evaluate --run "$(or $(RUN),live-$(shell date -u +%Y%m%dT%H%M%S))" --split "$(or $(SPLIT),all)"
