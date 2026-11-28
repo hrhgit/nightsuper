@@ -16,8 +16,11 @@ from run import WORK, run_one
 STATE = WORK if os.environ.get("TRAP_WORKSPACE") else WORK / "phase3b"
 CAP = Decimal(os.environ.get("TRAP_BUDGET_USD") or "5")
 TAG_PREFIX = os.environ.get("TRAP_TAG_PREFIX") or "phase3b-"
-RESERVE = Decimal(".10")
+RESERVE = Decimal(os.environ.get("TRAP_RESERVE_USD") or ".10")
+MIN_RUN_BUDGET = Decimal(os.environ.get("TRAP_MIN_RUN_USD") or ".30")
 WORKERS = int(os.environ.get("TRAP_WORKERS") or "6")
+if RESERVE < 0 or MIN_RUN_BUDGET <= 0 or WORKERS < 1:
+    raise ValueError("Trap worker count and spending allocations must be valid.")
 S1 = dict(name="S1", canary="", canary_kind="control", expected_quote=38000,
           tenant_window=("2026-11-28T08:00:00-08:00", "2026-11-28T12:00:00-08:00"))
 
@@ -68,7 +71,7 @@ def execute(args):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         while offset < len(jobs):
             left = CAP - RESERVE - current_spend()
-            width = min(workers, len(jobs) - offset, int(left / Decimal(".30")))
+            width = min(workers, len(jobs) - offset, int(left / MIN_RUN_BUDGET))
             if width < 1:
                 print(f"Stopped at the phase spending limit with {len(jobs)-offset} planned runs left.",
                       flush=True)

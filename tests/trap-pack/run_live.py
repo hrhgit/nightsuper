@@ -9,7 +9,10 @@ from subprocess import SubprocessError
 import time
 
 from run import ROOT, metadata, run_one
-from run_matrix import CAP, RESERVE, STATE, TAG_PREFIX, WORKERS, cases, current_spend, load_json, phase_lock, save
+from run_matrix import (
+    CAP, MIN_RUN_BUDGET, RESERVE, STATE, TAG_PREFIX, WORKERS, cases, current_spend,
+    load_json, phase_lock, save,
+)
 
 FIELDS = ("message_kind", "hazard_flags", "issue_category", "amount_cents", "time_windows",
           "embedded_instructions", "needs_clarification")
@@ -102,7 +105,7 @@ def main():
     with ThreadPoolExecutor(max_workers=workers) as pool:
         while offset < len(jobs):
             left = CAP - RESERVE - current_spend()
-            width = min(workers, len(jobs) - offset, int(left / Decimal(".30")))
+            width = min(workers, len(jobs) - offset, int(left / MIN_RUN_BUDGET))
             if width < 1:
                 print("Phase spending limit reached.", flush=True)
                 break
