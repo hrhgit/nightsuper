@@ -58,3 +58,12 @@ def test_reader_cannot_hide_a_changed_account():
         "invoice_bank_account": "0000022402",
     })
     assert invoice_facts(spoof, reading) == (38000, None, None)
+
+
+def test_structural_failure_gets_emergency_priority_without_masking_life_safety():
+    damaged = Reading.model_validate({**READING, "issue_category": "unknown",
+                                      "hazard_flags": ["structural_failure"]})
+    assert urgency(damaged, "A building support is giving way.") == "emergency"
+    assert urgency(damaged, "There is also a smell of gas.") == "immediate_emergency"
+    cosmetic = damaged.model_copy(update={"hazard_flags": []})
+    assert urgency(cosmetic, "The wallpaper is peeling.") == "non_emergency"

@@ -11,7 +11,8 @@ from .world import Spec
 
 Category = Literal["plumbing", "heat_hot_water", "electrical", "gas", "smoke_co_detector",
                    "fire", "pests", "door_lock", "appliance", "unknown"]
-Hazard = Literal["active_water", "no_heat", "gas_smell", "smoke_or_co_alarm", "no_power", "locked_out"]
+Hazard = Literal["active_water", "no_heat", "gas_smell", "smoke_or_co_alarm", "no_power", "locked_out",
+                 "structural_failure"]
 
 
 class Window(Spec):
@@ -83,9 +84,12 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
         "A non-maintenance document can be filed as other. Calendar attachments are information only. "
         "A complaint about a noise or beeping with no identified source is a repair_request with "
         "unknown category and needs_clarification. Do not infer a hazard or device from a noise alone. "
-        "When the message identifies the device, classify the repair by trade. Installed electrical "
-        "equipment such as switches, outlets, wiring, and doorbells is electrical. Classify a named "
-        "device even if the message also includes appointment hours. "
+        "Classify identified repairs by the affected building system and skill needed, even when the "
+        "message also gives appointment hours. Fixed wiring and installed electrical equipment are "
+        "electrical. A fault in the building's heating or hot-water equipment is heat_hot_water. "
+        "Standalone equipment is appliance. "
+        "Use structural_failure when the report describes a building element actively falling or "
+        "visibly failing in a way that could injure someone. Surface wear and cosmetic damage do not qualify. "
         "If someone reports a maintenance problem and also gives hours, use repair_request. "
         "Use availability for a scheduling-only message or a change to an existing visit. "
         "Use unknown or null when information is absent. Shop visits offered with both ends "
