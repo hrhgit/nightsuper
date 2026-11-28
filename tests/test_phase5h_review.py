@@ -153,3 +153,35 @@ async def test_quoted_addresses_are_masked_in_text_and_headers(tmp_path):
         assert "willow.test" not in scope.replace_values(raw.decode())
     finally:
         close(runner)
+
+
+async def test_cancelled_submitted_call_keeps_reservation_on_resume(tmp_path, monkeypatch):
+    runner = setup_run(tmp_path, FakeModel())
+    model = GPT("test-placeholder", runner.audit)
+    resumed = GPT("test-placeholder", runner.audit)
+    started = asyncio.Event()
+    async def provider(**kwargs):
+        started.set()
+        await asyncio.Future()
+    monkeypatch.setattr(model, "_create", provider)
+    request = dict(system="Read", content="A gate needs paint", max_tokens=1000, effort="low")
+    try:
+        order = runner._open("2A", "plumbing", "non_emergency")
+        runner.audit.active_order = order
+        task = asyncio.create_task(model.request("reader", **request))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert model.budget.unreported > 0 and model.cost == 0
+        resumed.restore_cost(runner.db)
+        assert resumed.budget.unreported == model.budget.unreported
+        assert resumed.budget.unreported_orders[order] == model.budget.unreported
+        from nightsuper.budget import BudgetReached
+        resumed.budget.run_cap = model.budget.unreported * 3 / 2
+        with pytest.raises(BudgetReached):
+            await resumed.request("reader", **request)
+    finally:
+        await model.client.close()
+        await resumed.client.close()
+        close(runner)

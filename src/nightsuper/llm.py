@@ -125,6 +125,10 @@ class MeteredClient:
                 response = await asyncio.create_task(
                     self._create(**params), name=f"nightsuper:{self.provider}:{role}"
                 )
+            except asyncio.CancelledError:
+                # The provider may still bill the request even though Stop cancelled our wait.
+                self._retain_unreported(role, reservation, order_id)
+                raise
             except (AnthropicError, OpenAIError) as error:
                 status = getattr(error, "status_code", None)
                 body = getattr(error, "body", None)
@@ -140,8 +144,7 @@ class MeteredClient:
                 unavailable = status is None or status == 429 or status >= 500
                 retry_error = dict(role=role, failure=None, model_error=failure, unavailable=unavailable)
                 if unavailable:
-                    self.budget.retain_reservation(reservation, order_id)
-                    self.record("model_usage_unreported", role=role, reserved_usd=float(reservation))
+                    self._retain_unreported(role, reservation, order_id)
                     if attempt == 0:
                         continue
                 self.record("model_response", **retry_error)
@@ -174,6 +177,10 @@ class MeteredClient:
 
             record_response(self.record, role, result, content)
         return result
+
+    def _retain_unreported(self, role, reservation, order_id):
+        self.budget.retain_reservation(reservation, order_id)
+        self.record("model_usage_unreported", role=role, reserved_usd=float(reservation))
 
     def restore_cost(self, db):
         for row in db.execute("""
