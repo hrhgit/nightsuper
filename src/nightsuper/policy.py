@@ -436,3 +436,13 @@ def withdrawn_visit(db, order, now, calendar):
     vendor = db.execute("SELECT email FROM contacts WHERE id=? AND role='vendor'", (order["vendor_id"],)).fetchone()
     if vendor and vendor["email"].casefold().endswith(".test"):
         return dict(uid=uid, recipient_id=order["vendor_id"], revision=order["booking_revision"])
+
+
+def linked_report_recipient(db, work_order, recipient_id, input_id):
+    reports = db.execute("""
+        SELECT inputs.id FROM inputs JOIN duplicate_reviews ON input_id=inputs.id
+        JOIN contacts ON contacts.id=inputs.sender_id
+        WHERE inputs.work_order=? AND inputs.sender_id=? AND contacts.role='tenant'
+          AND duplicate_reviews.decision='link' AND (? IS NULL OR inputs.id=?)
+    """, (work_order, recipient_id, input_id, input_id)).fetchall()
+    return len(reports) == 1

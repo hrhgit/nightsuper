@@ -327,7 +327,7 @@ async def test_tenant_mail_released_late_waits_through_quiet_hours(make_runner, 
         payload.update(recipient_role="tenant", template="acknowledgement",
                        body=None, handles=[], slot=None)
     else:
-        payload.update(template="duplicate_notice", subject="Repair update", text="We received your report.")
+        payload.update(template="tenant_test_notice", subject="Repair update", text="We received your report.")
     key = runner.outbox.queue(runner.clock.now, identifier, action, payload)
 
     runner.clock.now += timedelta(seconds=31)
@@ -476,3 +476,25 @@ async def test_escalation_cancels_owned_withdrawn_visit_and_notifies_vendor(make
     supplier = "service@rapidflow-plumbing.test"
     assert sum(address == supplier and "cancelled" in message.get_content()
                for address, message in runner.mail.sent) == 1
+
+
+async def test_linked_tenant_notice_uses_approved_report_without_other_order_id(make_runner):
+    from types import SimpleNamespace
+
+    runner = make_runner()
+    order = open_order(runner)
+    runner.db.execute("""INSERT INTO inputs (id,sha256,raw_path,source,received_at,sender_id,processed)
+                         VALUES (1,'second-porch','unused','fixture',?,'tenant-1a',1)""",
+                      (runner.clock.now.isoformat(),))
+    runner.db.execute("INSERT INTO duplicate_reviews VALUES (1,?,?,'plumbing','non_emergency',NULL)",
+                      (order, json.dumps([order])))
+    runner._resolve_duplicate(order, SimpleNamespace(input_id=1, decision="link", target_order=order))
+    notice = runner.db.execute("SELECT * FROM outbox WHERE action='system_mail'").fetchone()
+    payload = json.loads(notice["payload"])
+    spoofed = runner.outbox.queue(runner.clock.now, order, "system_mail", {**payload, "recipient_id": "tenant-1b"})
+    runner.clock.now += timedelta(hours=12)
+    await runner._release_due()
+    assert runner.db.execute("SELECT status FROM outbox WHERE id=?", (spoofed,)).fetchone()[0] == "failed"
+    (address, sent), = runner.mail.sent
+    assert address == runner.property.contact("tenant-1a").email
+    assert order not in sent["Subject"] and order not in sent.get_content()

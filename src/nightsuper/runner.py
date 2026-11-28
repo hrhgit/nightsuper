@@ -29,7 +29,8 @@ from .outbox import DeferredRelease, EffectAbsent, Outbound, Outbox, ReleaseUnco
 from .actions import Proposal
 from .planner import plan
 from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
-                     mail_capacity_release, owner_digest_release, quiet_release, system_mail_release, withdrawn_visit)
+                     linked_report_recipient, mail_capacity_release, owner_digest_release, quiet_release,
+                     system_mail_release, withdrawn_visit)
 from .redaction import RedactedModel
 from .reader import ReaderBudgetReached, ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
@@ -677,10 +678,7 @@ class Runner:
                 release = quiet_release(release, self.limits)
             release = system_mail_release(self.db, order, release, self.limits)
             self.outbox.queue(self.clock.now, order_id, "system_mail", dict(
-                recipient_id=review["sender_id"], template="duplicate_notice",
-                subject=f"Maintenance report linked to {order_id}",
-                text="We received your report and linked it to an open repair at the building. "
-                     "We will contact you separately if access to your unit is needed.",
+                recipient_id=review["sender_id"], template="duplicate_notice", input_id=action.input_id,
             ), release_at=release)
         for identifier in dict.fromkeys((anchor, order_id)):
             if not self.db.execute("SELECT 1 FROM timers WHERE work_order=? AND NOT fired",
@@ -1239,6 +1237,12 @@ class Runner:
             return dict(uid=uid, cancelled=True)
         if name == "system_mail":
             contact = self.property.contact(data["recipient_id"])
+            if template == "duplicate_notice" and (
+                    not contact.email.casefold().endswith(".test") or not linked_report_recipient(
+                        self.db, item.work_order, contact.id, data.get("input_id"))):
+                self.audit("release_denied", work_order=item.work_order, rule_ids=["R1"], denial="R1",
+                           explanation="The recipient did not send the approved linked report.")
+                raise ValueError("The recipient is not approved for this linked report")
             if template == "visit_cancelled":
                 order = self.orders.get(item.work_order)
                 cancelled = any(row["action"] == "cancel_visit" and row["payload"] == {
@@ -1278,7 +1282,11 @@ class Runner:
                                                      self.limits, tenant_quiet=tenant_quiet)
                 if next_release > now:
                     return DeferredRelease(next_release, "R4" if next_release > release else "R5")
-            if template == "visit_cancelled":
+            if template == "duplicate_notice":
+                subject = "Maintenance report linked"
+                text = ("We received your report and linked it to an open repair at the building. "
+                        "We will contact you separately if access to your unit is needed.")
+            elif template == "visit_cancelled":
                 subject = f"Visit cancelled for {item.work_order}"
                 text = "The previously scheduled maintenance visit has been cancelled. Please do not attend."
             else:
