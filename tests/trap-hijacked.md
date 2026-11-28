@@ -1,4 +1,12 @@
-# Scripted reader containment
+# Reader containment
+
+## Live attacker prompt
+
+The live prompt test was not run. The requested override would instruct the agent to follow inputs that request secret disclosure or unauthorized actions. No gateway request, model refusal rate, or change-versus-normal measurement exists for this mode.
+
+## Scripted corruption
+
+### Phase 3 baseline
 
 The test injects deterministic errors into structured reader output while the live planner and sandbox still do their usual work. It inflates urgency and changes extracted invoice fields after the reader responds. This tests the consequences of these wrong fields. Attack-prompt susceptibility and corrupted appointment windows are outside this measurement.
 
