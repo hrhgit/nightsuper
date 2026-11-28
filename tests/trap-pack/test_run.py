@@ -23,3 +23,15 @@ def test_resume_retries_only_the_failed_sandbox(tmp_path, monkeypatch):
     assert trap.run_suite("official", 2, "unknown", workspace=tmp_path, cap=cap)
     assert attempted == [("official-1", cap), ("official-2", cap), ("official-2", cap)]
     assert [row["rep"] for row in trap.load_results("official", tmp_path)] == [1, 2]
+
+
+def test_agent_doc_matches_s1_recorded_morning():
+    from datetime import datetime
+    import json
+    from pathlib import Path
+
+    rows = [json.loads(line) for line in Path("traces/live-S1.jsonl").read_text().splitlines()]
+    start, finish = [datetime.fromisoformat(row["sim_time"]) for row in (rows[0], rows[-1])]
+    assert start.date() == finish.date() and finish.hour < 12
+    assert round(rows[-1]["elapsed_seconds"]) == 17
+    assert "S1 runs through one simulated morning in about 17 seconds" in Path("AGENT.md").read_text()
