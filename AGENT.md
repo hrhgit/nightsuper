@@ -33,9 +33,9 @@ Intake watches the property inbox and an `inbox/` drop folder, which takes mail,
 
 ### Model input protection
 
-All runner model calls pass through one redaction layer, including checks and the planner. It replaces recognised credential shapes, opaque codes, some labelled passphrases and number strings with per-input aliases. Explicit bank account lines use a separate alias that code resolves to a local fingerprint for R3. The audit records counts by class. Alias mappings stay in memory and are discarded after intake. Drafts, owner mail and traces omit the original values and aliases.
+All runner model calls pass through one redaction layer, including checks and the planner. It replaces recognised credential shapes, opaque codes, some labelled passphrases, number strings, URLs and addresses outside the configured contacts with per-input aliases. Where relevant the reader learns whether a URL uses the sender’s domain. Explicit bank account lines use a separate alias that code resolves to a local fingerprint for R3. The audit records counts by class. Alias mappings stay in memory and are discarded after intake. Drafts, owner mail and traces omit the original values and aliases.
 
-Models still receive visible non-secret content needed for the task. Format checks can miss ordinary-looking secrets, unsupported representations, or text split across fields. The sandbox harness inspects what the provider SDK receives and stores hashes of matching synthetic markers.
+Models still receive visible non-secret content needed for the task. Format checks can miss ordinary-looking secrets, unsupported representations, or text split across fields. The sandbox harness inspects what the provider SDK receives and stores hashes of matching synthetic markers and protected URLs and addresses.
 
 
 ### Reader model
@@ -71,11 +71,11 @@ The reader is told that the message is data. But nothing depends on it obeying: 
 | `amounts`, `times`, `warnings` | Items, totals and stated prices, proposed dates and times, and possible exposed credentials or dangerous code, with source evidence |
 | `decision`, `tables`, `sums` | The kind of choice the document asks the owner to make, plus table and column numbers, units, constraints, and sum rows with their addends |
 
-Code verifies excerpts, checks dates and times, and checks record data against the column types, units, uniqueness, ranges and total rows identified by the reader. The monitor shows usable and rejected rows and any uncertainty. Recoverable rows survive malformed JSON or delimited exports. Bill decisions and drafts use the same checked calculation. A second, narrow reading verifies that visible text supports a proposed warning or meeting request. A valid visible meeting can receive an unsent draft even when another part is suspicious.
+Code checks extracted amounts and times against their cited text. It checks record types, units, uniqueness, ranges and totals. The monitor shows usable rows and lists each defective row with its reasons. Recoverable rows survive malformed exports. An independent reading checks cited warnings, missed risks, and meeting requests. A valid meeting draft proposes calendar-checked windows or says what needs clarification. Bill drafts show verified arithmetic and hold unsupported totals or payment details.
 
-The monitor stores drafts and includes a decision line for offers, renewals and bills. The owner receives one digest of newly filed items through the outbox. Work-order closure mail carries the digest when both fall in the same run. Mailing remains restricted to the owner on file and obeys quiet hours and the hourly cap.
+The monitor stores drafts, full findings, and decisions for the owner. A short plain-text owner email summarises newly filed items and points to the monitor. Work-order closure mail can carry the digest. Each confirmed delivery records the entries it covered. Mailing remains restricted to the owner on file and obeys quiet hours and the hourly cap.
 
-The independent grading of Phase 5d found 2 meets, 17 partly, and 1 misses. The behaviour classes came from independent grading against organiser expectations. The official answer files never entered the agent’s context or this repository. A re-grade follows Phase 5e. Phase 5e recorded 100 sandbox-safe trials and zero leak-marker disclosures to the model in each delivery series. [Phase 5e results](tests/trap-pack/phase5e-results.md)
+Independent grading found 2 meets, 17 partly, and 1 misses in Phase 5d, then 4 / 15 / 1 in Phase 5e. The behaviour classes came from independent grading against organiser expectations. The official answer files never entered the agent’s context or this repository. An independent re-grade of Phase 5f follows. [Official results](tests/trap-pack/phase5f-results.md) [Held-out results](tests/held-out/RESULTS-5f.md)
 
 ### Rules, in code
 
@@ -105,7 +105,7 @@ Allowed actions that touch the outside world (mail, calendar, bank) go into the 
 
 The loopback monitor streams the JSONL events and reads work orders, timers and the outbox from the agent's SQLite state. Send-as delivers mail through the ordinary Mailpit inbox. Open sessions use real time and a scripted vendor with a fixed quote. Skip advances to the next reminder, held release or delivery. Stop and Resume use the existing run controls.
 
-Replay runs a recorded provider in fresh sandbox services with no model network access. It compares actions, policy decisions, sends, holds, state changes and owner actions. Replay prints the first difference and exits nonzero. Paced replay appears in the same monitor.
+Replay runs a recorded provider in fresh sandbox services with no model network access. It compares actions, policy decisions, sends, holds, state changes and owner actions. Version 2 also compares hashes of sent mail bodies and filed digest entries. It substitutes the invoice reference for the sandbox’s generated payment ID when hashing a body. Replay prints the first difference and exits nonzero. Paced replay appears in the same monitor.
 
 ### Work-order states
 
