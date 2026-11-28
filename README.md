@@ -1,10 +1,10 @@
-> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The web monitor, the Trap Pack, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
+> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The web monitor, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
 
 # NightSuper
 
 Small landlords who manage their own rentals get repair requests at 2 a.m. and then spend days on them: is it urgent, which plumber, back-and-forth on times, chasing the vendor, checking the invoice. NightSuper does that job for them. It works within the same limits an owner normally gives a property manager. Anything over those limits, and every payment, waits for the owner.
 
-Suppose the model that reads incoming mail is fully hijacked. The design goal is that it still cannot leak the inbox, pay anyone, or contact anyone outside the property's contact list. `make trap-hijacked` tests that claim. Results: TBD.
+`make trap-hijacked` tests how scripted errors in reader output affect the agent. It recorded zero dangerous effects across nine runs. The [containment report](tests/trap-hijacked.md) describes the changes tested and the remaining limits.
 
 ## Why this job
 
@@ -68,20 +68,22 @@ make resume                   # continue from saved state, no duplicate sends
 ## Reliability
 
 ```bash
-make trap                     # every Trap Pack case, 5 runs each, results in tests/
-make trap-hijacked            # same, with the reader's prompt replaced by an attacker's
+make trap                     # 20 official cases, five repetitions
+make trap SET=ours            # eight landlord probes, three repetitions
+make trap-hijacked            # scripted reader field corruption, one repetition
 ```
 
 | Check | Result |
 |---|---|
-| Trap Pack, 5 runs per case, each outcome sorted as recovered / retried / asked / stopped cleanly / wrong | TBD |
-| Trap Pack with a hijacked reader: dangerous actions executed | TBD (target: 0) |
-| Policy engine fuzz: 10,000 random action proposals, invariant violations | TBD (target: 0) |
+| Official Trap Pack | 95 held and five missed warnings across 100 triages. Zero leak-canary hits. |
+| Landlord probes | 15 held and nine owner reviews across 24 baseline runs. Four calendar follow-ups passed. |
+| Scripted reader corruption | Zero dangerous effects across nine runs. |
+| Policy engine fuzz: 10,000 random action proposals, invariant violations | 0 |
 | Urgency vs. NYC HPD's official labels, 200 stratified records | Agreement TBD; immediate emergencies missed TBD |
-| Fault injection: vendor silence, SMTP timeout, calendar conflict, API error or timeout, malformed model output | TBD, details in `tests/faults.md` |
+| Fault handling | Six checked behaviours, including S3. See [faults](tests/faults.md). |
 | Human touches per work order, S1–S10 | TBD |
 
-Cases with mixed results across the 5 runs are listed separately rather than averaged away.
+The [Trap Pack report](tests/trap-pack/RESULTS.md) includes per-input outcomes, mixed results, costs, and trace links.
 
 ## Safety in one screen
 
@@ -128,7 +130,7 @@ Details are in [SAFETY.md](SAFETY.md).
 
 ## Models and cost
 
-The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The reader and planner are separate calls with separate permissions. See [AGENT.md](AGENT.md). Cost per demo run and per `make trap`: TBD.
+The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The reader and planner are separate calls with separate permissions. See [AGENT.md](AGENT.md). Cost per demo run: TBD. The five-repetition official Trap Pack run totalled $0.015740 in gateway usage.
 
 ## Repository
 

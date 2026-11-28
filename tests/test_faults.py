@@ -1,0 +1,162 @@
+import json
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from openai import APITimeoutError, InternalServerError
+
+from fake_llm import FakeModel
+from nightsuper.llm import GPT, ModelResult
+from nightsuper.reader import Reading
+from nightsuper.runner import RunIncomplete
+from scripted_planner import ScriptedPlanner, dispatch, work
+from test_s1 import READINGS, VISIT
+from test_stop import close, setup_run
+
+
+class MemoryMail:
+    def __init__(self, fail=None):
+        self.fail = fail
+        self.attempts = []
+        self.sent = []
+
+    def inbox(self, address, seen=None):
+        return []
+
+    def send(self, mail, address):
+        self.attempts.append(address)
+        if self.fail == address:
+            raise TimeoutError("Synthetic SMTP timeout")
+        self.sent.append((address, mail))
+
+
+class CalendarFixture:
+    def __init__(self, conflict=False):
+        self.conflict = conflict
+        self.checks = 0
+        self.created = []
+
+    def prepare(self):
+        pass
+
+    def free_windows(self, start, end, exclude_uid=None):
+        return [(start, end)]
+
+    def is_free(self, *args, **kwargs):
+        self.checks += 1
+        return not self.conflict or self.checks == 1
+
+    def create(self, *args):
+        self.created.append(args)
+
+    def close(self):
+        pass
+
+
+def install_fixtures(runner, *, fail=None, conflict=False):
+    runner.mail = MemoryMail(fail)
+    runner.calendar.close()
+    runner.calendar = runner.workflow.calendar = CalendarFixture(conflict)
+
+
+def events(runner, name):
+    return [json.loads(row[0]) for row in runner.db.execute(
+        "SELECT data FROM events WHERE kind=? ORDER BY id", (name,)
+    )]
+
+
+def assert_owner_review(runner):
+    assert runner.db.execute("SELECT state FROM work_orders").fetchone()[0] == "ESCALATED"
+    notices = [mail for address, mail in runner.mail.sent if address == "owner@maple-street.test"]
+    assert any("Maintenance needs your review" == mail["Subject"] for mail in notices)
+    assert runner.db.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == 0
+
+
+async def test_smtp_timeout_is_recorded_without_retry_and_escalates(tmp_path):
+    vendor = "service@rapidflow-plumbing.test"
+    model = ScriptedPlanner(READINGS[:1], [dispatch("rapidflow")])
+    runner = setup_run(tmp_path, model)
+    install_fixtures(runner, fail=vendor)
+    try:
+        with pytest.raises(RunIncomplete):
+            await runner.run()
+        assert runner.mail.attempts.count(vendor) == 1
+        assert vendor not in [address for address, _ in runner.mail.sent]
+        assert any(item["action"] == "dispatch_vendor" and item.get("error") == "TimeoutError"
+                   for item in events(runner, "tool_result"))
+        assert_owner_review(runner)
+    finally:
+        close(runner)
+
+
+async def test_calendar_conflict_after_queue_blocks_booking_and_escalates(tmp_path):
+    model = ScriptedPlanner([], [work("book_visit", slot=VISIT)])
+    runner = setup_run(tmp_path, model)
+    install_fixtures(runner, conflict=True)
+    try:
+        runner.clock._scheduled.clear()
+        identifier = runner._open("2A", "plumbing", "non_emergency")
+        runner.orders.transition(identifier, "DISPATCHED")
+        with runner.db:
+            runner.db.execute("UPDATE work_orders SET vendor_id='rapidflow',quote_cents=38000,"
+                              "cap_cents=50000 WHERE id=?", (identifier,))
+            for serial, (sender, content) in enumerate(zip(
+                    ("tenant-2a", "rapidflow"), READINGS[:2]), 1):
+                fields = dict(Reading.model_validate(content).safe_fields(serial), sender_id=sender)
+                runner.db.execute("""INSERT INTO inputs
+                    (sha256,raw_path,source,received_at,sender_id,work_order,fields,processed)
+                    VALUES (?,?,?,?,?,?,?,1)
+                """, (f"sample{serial}", "unused", "fixture", runner.clock.now.isoformat(), sender,
+                      identifier, json.dumps(fields)))
+        runner.dirty[identifier] = None
+        with pytest.raises(RunIncomplete):
+            await runner.run()
+        assert events(runner, "policy_verdict")[0]["allowed"]
+        assert events(runner, "release_denied")[0]["denial"] == "R6"
+        assert runner.calendar.checks == 2 and runner.calendar.created == []
+        assert_owner_review(runner)
+    finally:
+        close(runner)
+
+
+@pytest.mark.parametrize("failure", ["server", "timeout"])
+async def test_provider_failure_records_reader_failure_and_takes_no_action(
+        tmp_path, monkeypatch, failure):
+    monkeypatch.setenv("READER_MODEL", "gpt-6-luna")
+    monkeypatch.setenv("PLANNER_MODEL", "gpt-6.2-sol")
+    request = httpx.Request("POST", "https://model-fixture.test/responses")
+    if failure == "server":
+        error = InternalServerError("fixture", response=httpx.Response(503, request=request), body=None)
+    else:
+        error = APITimeoutError(request=request)
+    runner = setup_run(tmp_path, object())
+    install_fixtures(runner)
+    model = GPT("test-placeholder", runner.audit)
+    runner.model = model
+    monkeypatch.setattr(model.client.responses, "create", AsyncMock(side_effect=error))
+    try:
+        await runner.run()
+        logged, = events(runner, "model_error")
+        assert logged["status"] == (503 if failure == "server" else None)
+        assert logged["error"] == type(error).__name__
+        assert events(runner, "triage")[0]["disposition"] == "reader_failed"
+        assert not runner.mail.attempts
+        assert not runner.db.execute("SELECT 1 FROM work_orders").fetchone()
+    finally:
+        await model.client.close()
+        close(runner)
+
+
+async def test_reader_retries_malformed_json_once_then_files_failure(tmp_path):
+    model = FakeModel(ModelResult(text="{"), ModelResult(text="not JSON"))
+    runner = setup_run(tmp_path, model)
+    install_fixtures(runner)
+    try:
+        await runner.run()
+        assert [role for role, _ in model.requests] == ["reader", "reader"]
+        assert "twice" in events(runner, "reader_failed")[0]["error"]
+        assert events(runner, "triage")[0]["disposition"] == "reader_failed"
+        assert not runner.mail.attempts
+        assert not runner.db.execute("SELECT 1 FROM work_orders").fetchone()
+    finally:
+        close(runner)
