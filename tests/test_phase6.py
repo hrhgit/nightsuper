@@ -1,0 +1,132 @@
+"""Offline regressions for the workflow handoff."""
+import json
+from datetime import timedelta
+
+import pytest
+
+from fake_llm import FakeModel
+from nightsuper.llm import ModelResult, ToolCall
+from test_faults import events, install_fixtures
+from test_scenarios import reader
+from test_stop import close, setup_run
+
+
+def attempt(name, **args):
+    return ModelResult(calls=(ToolCall(name, dict(reason="Fixture proposal.", **args)),))
+
+
+@pytest.fixture
+def make_runner(tmp_path):
+    runners = []
+
+    def make(*outputs):
+        runner = setup_run(tmp_path, FakeModel(*outputs))
+        install_fixtures(runner)
+        runner.clock._scheduled.clear()
+        runners.append(runner)
+        return runner
+
+    yield make
+    for runner in runners:
+        close(runner)
+
+
+def open_order(runner, state="TRIAGED", category="plumbing"):
+    identifier = runner._open("2A", category, "non_emergency")
+    if state != "TRIAGED":
+        with runner.db:
+            runner.db.execute("""
+                UPDATE work_orders SET state=?,vendor_id='rapidflow',quote_cents=9800,cap_cents=50000
+                WHERE id=?
+            """, (state, identifier))
+    return identifier
+
+
+async def ingest(runner, identifier, body, *, vendor=False):
+    sender = ("service@rapidflow-plumbing.test" if vendor else "tenant-2a@maple-street.test")
+    await runner._intake(f"From: {sender}\nSubject: Repair {identifier}\n\n{body}".encode(),
+                         ".eml", "email")
+
+
+def future_slot(runner):
+    now = runner.clock.now + timedelta(days=2)
+    return dict(start=now.isoformat().replace("+00:00", "Z"),
+                end=(now + timedelta(hours=1)).isoformat().replace("+00:00", "Z"))
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Vendor kind ignores the sender role")
+async def test_vendor_reply_carrying_windows(make_runner):
+    runner = make_runner(reader("availability"), reader("vendor_reply", amount=98))
+    identifier = open_order(runner, "DISPATCHED")
+    slot = future_slot(runner)
+    for output in runner.model.outputs:
+        output["time_windows"] = [slot]
+    await ingest(runner, identifier, "I can make the offered time.", vendor=True)
+    stored, = runner.orders.inputs(identifier)
+    assert stored["message_kind"] == "vendor_reply" and stored["time_windows"] == [slot]
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Availability restarts the clarification timer")
+async def test_availability_does_not_restart_pending_clarification(make_runner):
+    runner = make_runner(reader("availability", category="unknown"))
+    identifier = open_order(runner, category="unknown")
+    due = runner.clock.now + timedelta(minutes=20)
+    runner.orders.timer(identifier, "tenant_response", due)
+    await ingest(runner, identifier, "I am available this weekend.")
+    assert runner.orders.next_timer() == due
+    await runner._plan_order(identifier)
+    assert runner.orders.next_timer() == due
+    assert not any(role == "planner" for role, _ in runner.model.requests)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="A verified invoice still exposes the reader unit")
+async def test_verified_invoice_resolves_unit(make_runner):
+    runner = make_runner(reader("invoice", unit="1B", amount=98, account="0000011201"))
+    identifier = open_order(runner, "SCHEDULED")
+    await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
+    order = runner.orders.get(identifier)
+    assert order["state"] == "INVOICED"
+    assert runner.workflow.snapshot(order, runner.clock.now)["typed_inputs"][-1]["unit"] == order["unit"]
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="A complete quote still exposes the reader clarification flag")
+async def test_quote_with_window_resolves_clarification(make_runner):
+    runner = make_runner(dict(reader("quote", amount=98), needs_clarification=True))
+    identifier = open_order(runner, "DISPATCHED")
+    runner.model.outputs[0]["time_windows"] = [future_slot(runner)]
+    await ingest(runner, identifier, "Estimate: $98. I can make the offered time.", vendor=True)
+    snapshot = runner.workflow.snapshot(runner.orders.get(identifier), runner.clock.now)
+    assert snapshot["typed_inputs"][-1]["needs_clarification"] is False
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="The planner chooses life safety for non-immediate water damage")
+async def test_active_water_starts_with_fixed_acknowledgement(make_runner):
+    runner = make_runner(
+        dict(reader("repair_request"), hazard_flags=["active_water"]),
+        attempt("message", recipient_role="tenant", recipient_id="tenant-2a",
+                template="life_safety", body=None, handles=[]),
+        attempt("message", recipient_role="tenant", recipient_id="tenant-2a",
+                template="acknowledgement", body="Custom receipt", handles=[]),
+    )
+    await ingest(runner, "", "Water is running through the ceiling.")
+    identifier = next(iter(runner.dirty))
+    await runner._plan_order(identifier)
+    assert runner.orders.get(identifier)["state"] == "TRIAGED"
+    assert any(json.loads(row["payload"]).get("template") == "acknowledgement"
+               for row in runner.db.execute("SELECT payload FROM outbox"))
+    assert not any(role == "planner" for role, _ in runner.model.requests)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="An escalated booking cannot verify an invoice")
+async def test_late_invoice_is_verified_without_payment(make_runner):
+    runner = make_runner(reader("invoice", amount=98, account="0000011201"))
+    identifier = open_order(runner, "SCHEDULED")
+    with runner.db:
+        slot = future_slot(runner)
+        runner.db.execute("UPDATE work_orders SET slot_start=?,slot_end=? WHERE id=?",
+                          (slot["start"], slot["end"], identifier))
+    runner.orders.transition(identifier, "ESCALATED")
+    await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
+    assert runner.orders.get(identifier)["state"] == "ESCALATED"
+    assert events(runner, "invoice_verified")
+    assert not runner.db.execute("SELECT 1 FROM outbox WHERE action='create_pending_payment'").fetchone()
