@@ -27,3 +27,16 @@ class BankAdapter:
                 return None
             response.raise_for_status()
             return response.json()
+
+
+    def payment_statuses(self, identifiers) -> dict[str, str]:
+        if not identifiers:
+            return {}
+        with self._client() as client:
+            response = client.get("/payments/status", params=[("id", identifier) for identifier in identifiers])
+            response.raise_for_status()
+            values = response.json()
+        if not isinstance(values, dict):
+            raise ValueError("Malformed bank status response")
+        return {identifier: values[identifier] for identifier in identifiers
+                if values.get(identifier) in ("pending", "approved")}

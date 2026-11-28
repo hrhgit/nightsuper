@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response, Streamin
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from .adapters.bank import BankAdapter
 from .adapters.mail import Mailpit
 from .audit import ACCOUNT_LIKE
 from .control import CONTROL_PORT
@@ -151,6 +152,15 @@ def projection(current):
                 ON payments.invoice_id=invoices.id WHERE invoices.work_order=?
                 AND payments.status='pending'
             """, (order["id"],))]
+        if primary:
+            identifiers = [row["id"] for order in orders for row in order["payments"]]
+            if identifiers:
+                try:
+                    statuses = BankAdapter().payment_statuses(identifiers)
+                except (httpx.HTTPError, OSError, ValueError):
+                    statuses = {}
+                for order in orders:
+                    order["payments"] = [row for row in order["payments"] if statuses.get(row["id"]) == "pending"]
         outbox = []
         for row in db.execute("""
             SELECT work_order,status,action,release_at,payload FROM outbox

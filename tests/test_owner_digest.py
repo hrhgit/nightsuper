@@ -174,3 +174,53 @@ async def test_closure_and_standalone_use_same_digest_retry_rule(tmp_path, monke
         assert not runner._queue_digest()
     finally:
         close(runner)
+
+
+@pytest.mark.parametrize("bank_status", ["pending", "approved", "unavailable"])
+async def test_closure_and_monitor_use_authoritative_payment_status(tmp_path, monkeypatch, bank_status):
+    from nightsuper import monitor
+
+    runner = setup_run(tmp_path, FakeModel())
+    runner.audit("run_started")
+    runner.checkpoint()
+    order = runner._open("2A", "plumbing", "non_emergency")
+    runner.db.execute("UPDATE work_orders SET state='PENDING_PAYMENT' WHERE id=?", (order,))
+    reporter = runner.db.execute("""
+        INSERT INTO inputs(sha256,raw_path,source,received_at) VALUES('hash','input','email:rapidflow',?)
+        RETURNING id
+    """, (runner.clock.now.isoformat(),)).fetchone()[0]
+    runner.db.execute("INSERT INTO invoices VALUES ('invoice',?,?,'rapidflow',18000,NULL,NULL,'pending',NULL)",
+                      (order, reporter))
+    runner.db.execute("INSERT INTO payments VALUES ('payment','invoice',18000,'pending')")
+    runner.audit("owner_action_required", work_order=order, action="approval", payment_id="payment")
+    runner.db.commit()
+    queried = []
+
+    class Bank:
+        def payment_statuses(self, identifiers):
+            queried.append(tuple(identifiers))
+            if bank_status == "unavailable":
+                raise OSError("Bank fixture is unavailable")
+            return {"payment": bank_status}
+
+    monkeypatch.setattr(monitor, "BankAdapter", Bank, raising=False)
+    runner.bank = Bank()
+    monkeypatch.setattr(runner, "_release_policy", _approved)
+    sent = []
+    monkeypatch.setattr(runner.mail, "send", lambda msg, _: sent.append(msg.get_content()))
+    try:
+        selection = (runner.audit.run_id, tmp_path / "trace.jsonl", tmp_path / "state.sqlite3", True)
+        (visible,) = monitor.projection(selection)["orders"]
+        assert bool(visible["payments"]) == (bank_status == "pending")
+        runner.outbox.queue(runner.clock.now, order, "close_work_order", {})
+        runner.clock.now = runner.outbox.next_due()
+        await runner._release_due()
+        (body,) = sent
+        assert ("pending your approval" in body) == (bank_status == "pending")
+        assert ("was approved" in body) == (bank_status == "approved")
+        assert ("could not be verified" in body) == (bank_status == "unavailable")
+        assert queried == [("payment",), ("payment",)]
+        stored = runner.db.execute("SELECT status FROM payments").fetchone()[0]
+        assert stored == ("approved" if bank_status == "approved" else "pending")
+    finally:
+        close(runner)

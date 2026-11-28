@@ -11,7 +11,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from caldav.lib.error import DAVError
-from httpx import TimeoutException
+from httpx import HTTPError, TimeoutException
 from niquests.exceptions import Timeout as CalendarTimeout
 from pypdf.errors import PyPdfError
 
@@ -1434,7 +1434,8 @@ class Runner:
                                     f"Visit options {order_id}", f"Please confirm one of these times: {slots}.",
                                     "propose_times", settling)
         if name == "close_work_order":
-            body = self._summary(order)
+            unverified = set() if settling else await self._refresh_order_payments(order_id)
+            body = self._summary(order, unverified_payments=unverified)
             if settling:
                 if data.get("digest_text"):
                     body += "\n\n" + data["digest_text"]
@@ -1536,7 +1537,23 @@ class Runner:
         return await self._send(item, self.property.contact(data["recipient_id"]), subject, body, template, settling,
                           visit_end=visit_end)
 
-    def _summary(self, order):
+    async def _refresh_order_payments(self, order_id):
+        identifiers = [row[0] for row in self.db.execute("""
+            SELECT payments.id FROM payments JOIN invoices ON invoices.id=payments.invoice_id
+            WHERE invoices.work_order=? AND payments.status='pending'
+        """, (order_id,))]
+        if not identifiers:
+            return set()
+        try:
+            statuses = await self.outbox.call(self.bank.payment_statuses, identifiers)
+        except (HTTPError, OSError, ValueError):
+            statuses = {}
+        with self.db:
+            self.db.executemany("UPDATE payments SET status='approved' WHERE id=? AND status='pending'",
+                                [(identifier,) for identifier in identifiers if statuses.get(identifier) == "approved"])
+        return set(identifiers) - statuses.keys()
+
+    def _summary(self, order, *, unverified_payments=()):
         order_id = order["id"]
         history = self.orders.sent(order_id)
         lines = [
@@ -1565,7 +1582,12 @@ class Runner:
             WHERE work_order=? ORDER BY input_id
         """, (order_id,)):
             if row["status"] == "pending":
-                status = "was approved" if row["payment_status"] == "approved" else "is pending your approval"
+                if row["payment_id"] in unverified_payments:
+                    status = "status could not be verified"
+                elif row["payment_status"] == "approved":
+                    status = "was approved"
+                else:
+                    status = "is pending your approval"
                 lines.append(f"Repair cost: ${row['amount_cents'] / 100:,.2f}. "
                              f"Payment {row['payment_id']} {status}.")
             elif row["status"] == "held":

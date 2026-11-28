@@ -74,10 +74,12 @@ def test_bank_idempotency_destination_and_approval_boundary():
     payment = adapter.create_pending("northside", invoice_id, 38000, idempotency_key=key)
     assert adapter.find_payment(key) == payment
     assert payment["status"] == "pending"
+    assert adapter.payment_statuses([payment["id"], "missing"]) == {payment["id"]: "pending"}
     assert payment["bank_last4"] == "2402"
     assert adapter.create_pending("northside", invoice_id, 38000) == payment
     headers = {"Authorization": f"Bearer {Path('/run/bank-agent/token').read_text()}"}
     base = "http://bank:8000/payments"
+    assert httpx.get(f"{base}/status", params={"id": payment["id"]}).status_code == 403
     response = httpx.post(f"{base}/{payment['id']}/approve", headers=headers)
     assert response.status_code == 403
     response = httpx.post(base, headers=headers, json={

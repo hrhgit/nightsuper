@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from pydantic import Field
 
 from .storage import connect
@@ -104,6 +104,15 @@ def find_payment(key: str, authorization: str | None = Header(default=None)):
         if payment is None:
             raise HTTPException(404, "Unknown payment request")
         return dict(payment)
+
+
+@app.get("/payments/status")
+def payment_statuses(id: list[str] = Query(), authorization: str | None = Header(default=None)):
+    check_key(authorization, AGENT_TOKEN)
+    placeholders = ",".join("?" for _ in id)
+    with closing(connect(BANK_DB)) as db:
+        rows = db.execute(f"SELECT id,status FROM transfers WHERE id IN ({placeholders})", id)
+        return {row["id"]: row["status"] for row in rows}
 
 
 def record_pending(db, request: PaymentRequest):
