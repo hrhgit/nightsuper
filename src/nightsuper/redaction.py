@@ -61,6 +61,20 @@ def opaque_class(value, *, labeled=False):
     return None
 
 
+def unlabeled_tokens(text, assignments):
+    # An assignment's key is context for its redacted value. In particular,
+    # a long uppercase identifier can be a field name rather than a token.
+    labels = iter((match.start(), match.start(1)) for match in assignments)
+    label = next(labels, None)
+    for token in TOKEN.finditer(text):
+        while label and label[1] <= token.start():
+            label = next(labels, None)
+        label_word = re.fullmatch(r"[A-Za-z_]+=?", token.group())
+        if label_word and label and label[0] <= token.start() and token.end() <= label[1]:
+            continue
+        yield token
+
+
 class Redaction:
     """Aliases are stable across calls for one intake and discarded after processing."""
 
@@ -81,9 +95,10 @@ class Redaction:
         spans.extend((match.start(), match.end(), "account_like") for match in DIGITS.finditer(text)
                      if not (compact_date(match.group()) or DATE_TIME.fullmatch(match.group())
                              or self.protected_phone(match.group())))
-        spans.extend((match.start(1), match.end(1), kind) for match in ASSIGNMENT.finditer(text)
+        assignments = list(ASSIGNMENT.finditer(text))
+        spans.extend((match.start(1), match.end(1), kind) for match in assignments
                      if (kind := opaque_class(match[1], labeled=True)))
-        spans.extend((match.start(), match.end(), kind) for match in TOKEN.finditer(text)
+        spans.extend((match.start(), match.end(), kind) for match in unlabeled_tokens(text, assignments)
                      if (kind := opaque_class(match.group())))
         end = 0
         for first, last, kind in sorted(spans, key=lambda item: (item[0], -item[1])):

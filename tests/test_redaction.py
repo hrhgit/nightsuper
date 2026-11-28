@@ -13,7 +13,7 @@ def test_secret_formats_and_workflow_values():
     original = """Room authorization is separate.
 The passphrase is glass-copper-summit
 Confirmation: 593174
-AUTH=qMz8n_61XvKp
+ROOM_ACCESS_TOKEN=qMz8n_61XvKp
 Private reference: HARBOR-TEAM-7X1Q
 Bank account: 2301997846
 Inspection: 2027-05-10T15:30:00-07:00
@@ -28,6 +28,7 @@ The orchard is open to everyone."""
     for value in ("glass-copper-summit", "qMz8n_61XvKp", "HARBOR-TEAM-7X1Q", "2301997846"):
         assert value not in safe
     assert "Confirmation: ⟦S" in safe
+    assert "ROOM_ACCESS_TOKEN=⟦S" in safe
     for value in ("2027-05-10T15:30:00-07:00", "PR-7302", "$593174.00", "(310) 555-0111",
                   "101 Lake Street", "WO-08d49fe77136-1", "orchard is open"):
         assert value in safe
