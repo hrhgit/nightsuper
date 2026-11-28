@@ -18,6 +18,17 @@ class FakeModel:
             output = dict(life_safety_now=False, kind="none", evidence="")
         elif role == "payment_change_screen":
             output = dict(requests_payment_detail_change=False)
+        elif role == "tenant_windows":
+            from datetime import datetime, time
+            from zoneinfo import ZoneInfo
+
+            from nightsuper.availability import parse_windows
+
+            facts = json.loads(params["content"])
+            local = datetime.fromisoformat(facts["property_time"]).astimezone(ZoneInfo(facts["time_zone"]))
+            windows = parse_windows(facts["input"], local, day_start=time.fromisoformat(facts["day_start"]),
+                                    day_end=time.fromisoformat(facts["day_end"]))
+            output = dict(time_windows=[window.model_dump(mode="json") for window in windows])
         else:
             output = self.outputs.popleft()
         if isinstance(output, Exception):

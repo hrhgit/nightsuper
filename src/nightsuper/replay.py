@@ -7,6 +7,7 @@ import re
 
 from pydantic import ValidationError
 
+from .availability import AvailabilityReading
 from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .confirmation import Confirmation
 from .llm import ModelResult, ToolCall
@@ -17,13 +18,15 @@ from .reader_checks import PaymentChangeScreen, SafetyScreen
 EFFECTS = {
     "planner_proposal", "policy_verdict", "release_denied", "outbox_queued", "outbox_sent",
     "outbox_held", "outbox_voided", "tool_result", "state_changed", "owner_action_required",
-    "human_touches", "safety_screen", "invoice_held", "tenant_slot_reply", "duplicate_linked", "duplicate_separated", "run_finished",
+    "human_touches", "safety_screen", "invoice_held", "tenant_slot_reply", "tenant_windows_unconfirmed",
+    "duplicate_linked", "duplicate_separated", "run_finished",
 }
 
 
 STRUCTURED_CHECKS = {
     "payment_change_screen": PaymentChangeScreen,
     "slot_confirmation": Confirmation,
+    "tenant_windows": AvailabilityReading,
 }
 
 

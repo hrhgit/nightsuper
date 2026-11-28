@@ -22,9 +22,9 @@ SHIFTED = {"start": "2027-02-16T14:00:00-08:00", "end": "2027-02-16T16:00:00-08:
     "Today from 10:00 a.m. to 12:00 p.m.",
     "2027-02-16 from 10:00 to 12:00.",
 ])
-def test_corroborates_explicit_tenant_windows(text):
+async def test_corroborates_explicit_tenant_windows(text):
     valid, shifted = map(Window.model_validate, (VALID, SHIFTED))
-    assert corroborate_windows(text, NOW, [valid, shifted]) == [valid]
+    assert await corroborate_windows(window_model(VALID), text, NOW, [valid, shifted]) == [valid]
 
 
 @pytest.mark.parametrize("text", [
@@ -34,8 +34,29 @@ def test_corroborates_explicit_tenant_windows(text):
     "February 16 from 10:00 until noon Eastern.",
     "Tomorrow from 10:00 to noon Pacific.",
 ])
-def test_unclear_wrong_date_or_other_zone_cannot_establish_a_window(text):
-    assert corroborate_windows(text, NOW, [Window.model_validate(VALID)]) == []
+async def test_unclear_wrong_date_or_other_zone_cannot_establish_a_window(text):
+    assert await corroborate_windows(window_model(VALID), text, NOW, [Window.model_validate(VALID)]) == []
+
+
+def window_model(*windows):
+    return FakeModel(checks={"tenant_windows": [dict(time_windows=list(windows))]})
+
+
+async def test_independent_window_call_vetoes_unavailable_or_conditional_hours():
+    slot = Window.model_validate(VALID)
+    text = "I am not available today from 10:00 to noon Pacific."
+    fake = window_model()
+    assert await corroborate_windows(fake, text, NOW, [slot]) == []
+    [request] = fake.requests
+    assert request[0] == "tenant_windows" and "tools" not in request[1]
+
+
+async def test_unavailable_window_model_leaves_hours_tentative():
+    from nightsuper.llm import ModelUnavailable
+
+    fake = FakeModel(checks={"tenant_windows": [ModelUnavailable("down")]})
+    assert await corroborate_windows(fake, "Today from 10:00 to noon Pacific.", NOW,
+                                     [Window.model_validate(VALID)]) == []
 
 
 async def test_shifted_structured_window_is_unconfirmed(tmp_path):
@@ -83,7 +104,7 @@ PARSER_CASES = [
     ("Tuesday 2–4pm", [("12-01", "14:00", "16:00")]),
     ("2pm to 4pm on December 1", [("12-01", "14:00", "16:00")]),
     ("Tuesday 2pm to 4pm Eastern", []),
-    ("I'm not home Tuesday 2-4pm", []),
+    ("I'm not home Tuesday 2-4pm", [("12-01", "14:00", "16:00")]),
     ("Tuesday 4-2pm", []),
     ("February 30 from 2pm to 4pm", []),
     ("13/1 2-4pm", []),

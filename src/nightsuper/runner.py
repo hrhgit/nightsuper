@@ -307,11 +307,15 @@ class Runner:
                 rf"\b(?:unit|apt\.?)\s*#?\s*{re.escape(reading.unit)}\b", incoming.text, re.I):
             fields["unit"] = None
         if sender and sender["role"] == "tenant" and reading.time_windows:
-            verified = corroborate_windows(
-                incoming.text.partition("\n")[2] if suffix == ".eml" else incoming.text,
-                local_now, reading.time_windows,
-                day_start=self.limits.availability_day_start, day_end=self.limits.availability_day_end,
-            )
+            self.audit.active_order = order_id
+            try:
+                verified = await corroborate_windows(
+                    self.model, incoming.text.partition("\n")[2] if suffix == ".eml" else incoming.text,
+                    local_now, reading.time_windows,
+                    day_start=self.limits.availability_day_start, day_end=self.limits.availability_day_end,
+                )
+            finally:
+                self.audit.active_order = None
             unconfirmed = [item for item in reading.time_windows if item not in verified]
             fields["corroborated_tenant_windows"] = [item.model_dump(mode="json") for item in verified]
             fields["unconfirmed_tenant_windows"] = [item.model_dump(mode="json") for item in unconfirmed]
