@@ -2,6 +2,7 @@
 import csv
 import json
 import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
 from io import StringIO
@@ -44,7 +45,7 @@ class RecordTable:
     rows: dict[int, list]
     source: str
     path: str = ""
-    dropped: set[int] = field(default_factory=set)
+    dropped: dict[int, str] = field(default_factory=dict)
 
     def where(self, row, column=None):
         label = self.columns[column] if column is not None else None
@@ -75,7 +76,7 @@ def parse_delimited(part):
         except csv.Error:
             findings.append(finding("malformed_row", f"{part.name}, row {index}, column unknown",
                                     "A field could not be parsed because its quoting or structure is invalid."))
-            table.dropped.add(index)
+            table.dropped[index] = findings[-1]["detail"]
             if offset + reader.line_num > index:
                 # An unclosed quote can consume the rest of the export. Restart
                 # after that physical line and keep only complete later records.
@@ -96,7 +97,7 @@ def parse_delimited(part):
             label = table.columns[len(row)] if len(row) < len(table.columns) else f"#{len(table.columns) + 1}"
             findings.append(finding("malformed_row", f"{table.where(index)}, column {label}",
                                     f"Expected {len(table.columns)} columns and found {len(row)}."))
-            table.dropped.add(index)
+            table.dropped[index] = findings[-1]["detail"]
         table.rows[index] = row
     if not table.columns and preamble:
         _, table.columns = preamble[0]
@@ -192,10 +193,10 @@ def parse_json(part):
             if isinstance(item, dict):
                 table.rows[index] = [item.get(key) for key in columns]
             else:
-                table.dropped.add(index)
-                findings.append(finding("malformed_row", table.where(index),
-                                        "An incomplete or invalid entry was dropped." if item is DROPPED else
-                                        "Expected an object alongside the other records."))
+                detail = ("An incomplete or invalid entry was dropped." if item is DROPPED else
+                          "Expected an object alongside the other records.")
+                table.dropped[index] = detail
+                findings.append(finding("malformed_row", table.where(index), detail))
     return tables, findings
 
 
@@ -231,11 +232,13 @@ def normalize_unit(unit):
 def check_records(table, rules, source):
     bad = set(table.dropped)
     totals = {rule.row for rule in rules.sums if rule.row in table.rows}
-    findings, uncertain, verified_sums = [], [], []
+    findings, uncertain, verified_sums, calculations = [], [], [], []
+    reasons = defaultdict(list, {index: [detail] for index, detail in table.dropped.items()})
 
     def problem(index, column, detail, kind="invalid_value"):
         findings.append(finding(kind, table.where(index, column), detail))
         bad.add(index)
+        reasons[index].append(f"{table.where(index, column)}. {detail}")
 
     textual = {rule.column - 1 for rule in rules.columns if rule.value_type == "text"}
     for rule in rules.columns:
@@ -267,15 +270,18 @@ def check_records(table, rules, source):
                 return row[unit_column].strip()
             return ""
 
-        explicit_units = {provided for index, value in values
-                          if (provided := declared_unit(index) or ((quantity(value) or ("",))[0]))}
-        normalized_units = {normalize_unit(value) for value in explicit_units}
-
-        if not unit and len(normalized_units) > 1 and rule.value_type == "number":
-            uncertain.append(f"Mixed units in {table.columns[column]}. The intended unit is unclear.")
-            for index, value in values:
-                if provided := declared_unit(index) or ((quantity(value) or ("",))[0]):
-                    problem(index, column, f"The row uses {provided} in a column with mixed units.")
+        explicit_units = [provided for index, value in values
+                          if (provided := declared_unit(index) or ((quantity(value) or ("",))[0]))]
+        counts = Counter(normalize_unit(value) for value in explicit_units)
+        if not unit and len(counts) > 1 and rule.value_type == "number":
+            common, count = counts.most_common(1)[0]
+            if count > len(explicit_units) / 2:
+                unit = next(value for value in explicit_units if normalize_unit(value) == common)
+                uncertain.append(f"The reading gave no unit for {table.columns[column]}. Most rows use {unit}.")
+            else:
+                uncertain.append(f"Mixed units in {table.columns[column]}. The intended unit is unclear.")
+                findings.append(finding("invalid_value", f"{table.name}, column {table.columns[column]}",
+                                        "The column has different units without a clear expected unit."))
         seen = {}
         for index, value in values:
             text = str(value).strip()
@@ -300,7 +306,9 @@ def check_records(table, rules, source):
             if rule.identifiers == "unique" and evidence:
                 if text in seen:
                     problem(index, column, f"Duplicate identifier. First used at {table.where(seen[text], column)}.")
-                    bad.add(seen[text])
+                    original = seen[text]
+                    bad.add(original)
+                    reasons[original].append(f"Duplicate identifier. Also used at {table.where(index, column)}.")
                 else:
                     seen[text] = index
 
@@ -308,11 +316,13 @@ def check_records(table, rules, source):
     for index, row in table.rows.items():
         for column, value in enumerate(row[:len(table.columns)]):
             actual = cell_type(value)
-            if column not in textual and actual in {"date", "time", "date and time"}:
+            if actual in {"date", "time", "date and time"}:
                 text = str(value).strip()
                 try:
                     temporal_value(text, actual)
                 except (ValueError, AttributeError):
+                    if column in textual:
+                        uncertain.append(f"The reading treated {table.where(index, column)} as text, but it has an impossible date or time.")
                     problem(index, column, f"{time_display(text)!r} is an impossible {actual}.", "impossible_time")
 
     for rule in rules.sums:
@@ -324,14 +334,15 @@ def check_records(table, rules, source):
         location = table.where(index, column)
         chosen = [table.rows.get(row, []) for row in [index, *rows]]
         values = [quantity(row[column]) if len(row) > column else None for row in chosen]
-        units = {value[0] for value in values if value and value[0]}
+        units = {normalize_unit(value[0]): value[0] for value in values if value and value[0]}
         if (not rows or index in rows or len(rule.addend_rows) != len(rows)
                 or any(row >= index for row in rows) or len(units) > 1 or not all(values)):
             uncertain.append(f"Could not verify the sum at {location} against rows {', '.join(map(str, rows)) or 'unspecified'}.")
             continue
-        unit = next(iter(units), "")
+        unit = next(iter(units.values()), "")
         stated, *parts = [amount[1] for amount in values]
         computed = sum(parts)
+        calculations.append(dict(stated=str(stated), computed=str(computed), currency=unit, location=location))
         prefix = unit if unit in "$£€¥" else ""
         suffix = f" {unit}" if unit and not prefix else ""
         calculation = (f"Stated {prefix}{stated}{suffix}. Rows {', '.join(map(str, rows))} add to "
@@ -342,6 +353,10 @@ def check_records(table, rules, source):
         else:
             verified_sums.append(calculation)
 
+    usable = sorted(set(table.rows) - bad - totals)
+    defective = [dict(row=index, location=table.where(index), reasons=list(dict.fromkeys(reasons[index])))
+                 for index in sorted(bad)]
     return findings, dict(table=table.name + (f", {table.path}" if table.path else ""),
-                          usable=sorted(set(table.rows) - bad - totals), dropped=sorted(bad),
-                          uncertainty=list(dict.fromkeys(uncertain)), verified_sums=verified_sums)
+                          usable=usable, dropped=sorted(bad), usable_rows=usable, defective_rows=defective,
+                          uncertainty=list(dict.fromkeys(uncertain)), verified_sums=verified_sums,
+                          calculations=calculations)

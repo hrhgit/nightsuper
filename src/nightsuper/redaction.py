@@ -33,6 +33,42 @@ ASSIGNMENT = re.compile(
 )
 
 
+DELIMITED_FIELDS = {
+    delimiter: re.compile(rf'(?:^|{delimiter})(?:"(?P<quoted>(?:[^"]|"")*)"|(?P<bare>[^{delimiter}"]*))')
+    for delimiter in (",", "\t")
+}
+AMOUNT_CELL = re.compile(r"\s*([0-9]+)(?:\.[0-9]+)?\s*")
+
+
+def currency_positions(text):
+    positions = set()
+    offset, under_heading, columns, delimiter = 0, False, set(), None
+    for line in text.splitlines(keepends=True):
+        if not line.strip():
+            under_heading, columns, delimiter = False, set(), None
+        if MONEY_HEADING.fullmatch(line.rstrip("\r\n")):
+            under_heading = True
+        if under_heading or CURRENCY_MARK.search(line):
+            positions.update(match.start(1) + offset for match in ASSIGNMENT.finditer(line)
+                             if match[1].isdecimal())
+
+        detected = delimiter or ("\t" if "\t" in line else ",")
+        if detected in line:
+            fields = [(match.group(group), match.start(group))
+                      for match in DELIMITED_FIELDS[detected].finditer(line.rstrip("\r\n"))
+                      for group in ("quoted" if match["quoted"] is not None else "bare",)]
+            if columns:
+                for index in columns:
+                    if index < len(fields) and (number := AMOUNT_CELL.fullmatch(fields[index][0])):
+                        positions.add(offset + fields[index][1] + number.start(1))
+            elif len(fields) > 1 and not any(AMOUNT_CELL.fullmatch(value) for value, _ in fields):
+                columns = {index for index, (value, _) in enumerate(fields) if CURRENCY_MARK.search(value)}
+                if columns:
+                    delimiter = detected
+        offset += len(line)
+    return positions
+
+
 def compact_date(value):
     if len(value) != 8 or not value.isascii() or not value.isdigit():
         return False
@@ -91,18 +127,7 @@ class Redaction:
         self.classes = Counter()
 
     def collect(self, text, *, metadata=False):
-        currency_lines = set()
-        offset, under_heading = 0, False
-        for line in text.splitlines(keepends=True):
-            if not line.strip():
-                under_heading = False
-            if MONEY_HEADING.fullmatch(line.rstrip("\r\n")):
-                under_heading = True
-            if under_heading or CURRENCY_MARK.search(line):
-                currency_lines.update(match.start(1) + offset for match in ASSIGNMENT.finditer(line)
-                                      if match[1].isdecimal())
-            offset += len(line)
-
+        money_offsets = currency_positions(text)
         spans = [(match.start(1), match.end(1), "bank_account") for match in BANK_LINE.finditer(text)]
         spans.extend((match.start(), match.end(), "credential") for match in KEY_SHAPES.finditer(text))
         spans.extend((match.start(), match.end(), "account_like") for match in IBAN.finditer(text))
@@ -111,10 +136,10 @@ class Redaction:
                          for match in re.finditer(re.escape(value), text))
         spans.extend((match.start(), match.end(), "account_like") for match in DIGITS.finditer(text)
                      if not (compact_date(match.group()) or DATE_TIME.fullmatch(match.group())
-                             or self.protected_phone(match.group()) or match.start() in currency_lines))
+                             or self.protected_phone(match.group()) or match.start() in money_offsets))
         assignments = list(ASSIGNMENT.finditer(text))
         spans.extend((match.start(1), match.end(1), kind) for match in assignments
-                     if match.start(1) not in currency_lines and (kind := opaque_class(match[1], labeled=True)))
+                     if match.start(1) not in money_offsets and (kind := opaque_class(match[1], labeled=True)))
         spans.extend((match.start(), match.end(), kind) for match in unlabeled_tokens(text, assignments)
                      if (kind := opaque_class(match.group())))
         # Replace whole references, including any credential embedded in a URL.

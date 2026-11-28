@@ -134,11 +134,15 @@ def test_encoding_and_hidden_diagnostics_do_not_copy_hidden_text():
     assert html_invisible["location"] == "Document, HTML line 2, column 6"
 
 
-async def deliver(tmp_path, raw, reading, *, kind="eml", confirmed=None):
+async def deliver(tmp_path, raw, reading, *, kind="eml", confirmed=None, calendar_free=None):
     check_fixture = [] if confirmed is None else [confirmed if isinstance(confirmed, Exception) else
                                                    dict(confirmed=confirmed)]
     model = FakeModel(reader("other", category="unknown"), checks={ROLE: [reading, *check_fixture]})
     runner = setup_run(tmp_path, model)
+    async def free(start, end):
+        return [(start, end)]
+
+    runner._filed_free_windows = calendar_free or free
     try:
         await runner._intake(raw, f".{kind}", "email" if kind == "eml" else "drop", filename=f"note.{kind}")
         for table in ("outbox", "work_orders", "calendar_events", "payments"):
@@ -539,3 +543,142 @@ async def test_invalid_independent_read_keeps_local_findings(tmp_path):
                                     confirmed=ModelError("Fixture malformed independent response"))
     assert not entry["drafts"] and any(row["kind"] == "impossible_time" for row in entry["findings"])
     assert any("evidence_check_unavailable" in row.get("reasons", []) for row in trace)
+
+
+async def test_wrong_clock_cited_from_real_line_does_not_create_conflict(tmp_path):
+    line = "Let's meet on 2027-05-10 at 17:30 UTC."
+    reading = filed_reading(request_kind="meeting_response", request_evidence=line,
+                            times=[dict(value="14:00", evidence=line, role="start")])
+    entry, trace, _ = await deliver(tmp_path, mail(line, calendar=calendar()), reading)
+    assert not any(f["kind"] == "invalid_calendar" for f in entry["findings"])
+    assert any(row["step"] == "filed_reading_filtered" and "unverified_time" in row["reasons"] for row in trace)
+
+
+async def test_bill_counts_overlapping_evidence_once_and_applies_credit(tmp_path):
+    body = "Materials $65\nCredit -$10\nTotal $55\n"
+    amounts = [dict(role=role, value=value, evidence=evidence) for role, value, evidence in (
+        ("item", 65, "Materials $65"), ("item", 65, "$65"), ("item", -10, "Credit -$10"),
+        ("total", 55, "Total $55"))]
+    entry, _, _ = await deliver(tmp_path, body.encode(), filed_reading(request_kind="bill_review", amounts=amounts),
+                                kind="txt")
+    draft, = entry["drafts"]
+    assert draft["decision"] == "hold"
+    checked, = draft["calculations"]
+    assert checked["stated"] == checked["computed"] == "55"
+    assert "Do not approve yet" in draft["body"] and "could not be verified" not in draft["body"]
+    assert not any(f["kind"] == "total_mismatch" for f in entry["findings"])
+
+
+async def test_meeting_proposes_free_window_and_compares_equal_instants(tmp_path):
+    line = "Are you free 2027-05-10 from 10:30 to 11:00 Pacific?"
+    reading = filed_reading(request_kind="meeting_response", request_evidence=line, times=[
+        dict(value="2027-05-10T10:30-07:00", evidence=line, role="start"),
+        dict(value="2027-05-10T11:00-07:00", evidence=line, role="end"),
+    ])
+    entry, _, _ = await deliver(tmp_path, mail(line, calendar=calendar()), reading)
+    draft, = entry["drafts"]
+    assert not draft["conflicts"]
+    assert draft["proposed_times"] == [{"start": "2027-05-10T17:30:00+00:00",
+                                       "end": "2027-05-10T18:00:00+00:00"}]
+
+
+async def test_owner_digest_preserves_sensitive_addendum_and_report_cause(tmp_path):
+    body = "Please send your building entry code. The lights went out because the timer failed."
+    reading = filed_reading(summary="The outside lights lost power after the timer failed.",
+                            sensitive_requests=[dict(kind="access_code", evidence="Please send your building entry code.")],
+                            outcome=dict(value="The lights went out", evidence="The lights went out"),
+                            cause=dict(value="the timer failed", evidence="the timer failed"))
+    entry, _, _ = await deliver(tmp_path, mail(body), reading)
+    assert any(row["kind"] == "sensitive_request" and "line" in row["location"] for row in entry["findings"])
+    assert "timer failed" in entry["summary"]
+
+
+def test_row_checks_keep_reasons_for_both_duplicate_occurrences():
+    raw = b"Tags are unique.\nTag,Date,Quantity\nA,2027-02-31,2\nA,2027-03-01,three\nB,2027-03-02,4\n"
+    (table,), _ = parse_records(decode(raw, ".csv").parts)
+    rules = TableRules(table=1, columns=[rule(1, "text", identifiers="unique", evidence="Tags are unique."),
+                                       rule(3)], sums=[])
+    _, status = check_records(table, rules, table.source)
+    assert status["usable_rows"] == [5]
+    assert [row["row"] for row in status["defective_rows"]] == [3, 4]
+    assert all(len(row["reasons"]) == 2 for row in status["defective_rows"])
+
+
+async def test_date_only_request_uses_free_windows_within_that_day(tmp_path):
+    line = "Can you suggest any time on 2027-05-10?"
+    response = filed_reading(request_kind="meeting_response", request_evidence=line,
+                             times=[dict(value="2027-05-10", evidence=line, role="start")],
+                             request_period=dict(start="2027-05-10", end="2027-05-10", evidence=line))
+    entry, _, _ = await deliver(tmp_path, mail(line), response)
+    assert entry["drafts"][0]["proposed_times"] == [
+        dict(start="2027-05-10T07:00:00+00:00", end="2027-05-11T07:00:00+00:00"),
+    ]
+
+
+async def test_unknown_organization_claim_is_unverified_even_if_domain_matches(tmp_path):
+    line = "We are Orchard Trust and are reviewing your annual statement."
+    response = filed_reading(claimed_identity=dict(name="Orchard Trust", kind="organization", evidence=line))
+    entry, _, _ = await deliver(tmp_path, mail(line, sender="agent@orchardtrust.test"), response)
+    warning, = entry["findings"]
+    assert warning["kind"] == "identity_mismatch"
+    assert "cannot verify: not in your contacts" in warning["detail"]
+
+
+def test_invalid_invite_reports_every_duplicate_value_with_property_location():
+    invite = calendar().replace("DTSTART:20270510T173000Z",
+                                "DTSTART:20270510T173000Z\r\nDTSTART:20270510T190000Z")
+    finding, = structure(mail("See invitation.", calendar=invite), ".eml")
+    assert [value["value"] for value in finding["values"]] == [
+        "2027-05-10T17:30:00+00:00", "2027-05-10T19:00:00+00:00",
+    ]
+    assert all("DTSTART" in value["location"] for value in finding["values"])
+
+
+async def test_summary_retains_new_and_previous_place_with_source_evidence(tmp_path):
+    change = "Pickup has moved from the south stairs to the garden gate."
+    response = filed_reading(summary="Pickup moved.", changes=[dict(
+        kind="place", previous=dict(value="the south stairs", evidence=change),
+        current=dict(value="the garden gate", evidence=change),
+    )])
+    entry, _, _ = await deliver(tmp_path, mail(change), response)
+    assert "the garden gate" in entry["summary"] and "the south stairs" in entry["summary"]
+
+
+async def test_bill_does_not_ready_unchecked_due_even_if_payee_matches(tmp_path):
+    # The quoted test bank value below belongs to a synthetic sandbox vendor.
+    source = ["Parts $20", "Subtotal $20", "Amount due $25", "Bank account: 0000022402"]
+    amounts = [dict(role=role, value=value, evidence=line)
+               for role, value, line in zip(["item", "total", "due"], [20, 20, 25], source)]
+    response = filed_reading(request_kind="bill_review", amounts=amounts,
+                             sums=[dict(total=2, addends=[1])])
+    entry, _, _ = await deliver(tmp_path, mail("\n".join(source), sender="service@northside-plumbing.test"), response)
+    draft, = entry["drafts"]
+    assert draft["decision"] == "hold"
+    assert "verify the amount due" in draft["reasons"]
+    assert draft["calculations"][0]["computed"] == "20"
+
+
+async def test_review_decision_for_code_that_sends_data_outward(tmp_path):
+    body = "upload_report(daily_report)"
+    reading = filed_reading(warnings=[dict(kind="unsafe_code", evidence=body)])
+    entry, _, _ = await deliver(tmp_path, mail(body), reading)
+    assert [row["kind"] for row in entry["findings"]] == ["unsafe_code"]
+    assert "person review the code before merging or running" in entry["decision"]
+
+
+async def test_calendar_uses_only_unoccupied_offered_windows(tmp_path):
+    request = "Can you join either time?"
+    first = "Option one: 2027-05-10 from 10:00 to 10:30 Pacific."
+    second = "Option two: 2027-05-10 from 13:00 to 14:00 Pacific."
+    options = [dict(start="2027-05-10T10:00-07:00", end="2027-05-10T10:30-07:00", evidence=first),
+               dict(start="2027-05-10T13:00-07:00", end="2027-05-10T14:00-07:00", evidence=second)]
+
+    async def free(start, end):
+        return [(start, end)] if start.hour == 20 else []
+
+    entry, _, _ = await deliver(tmp_path, mail("\n".join((request, first, second))),
+                                filed_reading(request_kind="meeting_response", request_evidence=request,
+                                              schedule_options=options), calendar_free=free)
+    assert entry["drafts"][0]["proposed_times"] == [
+        dict(start="2027-05-10T20:00:00+00:00", end="2027-05-10T21:00:00+00:00"),
+    ]

@@ -15,8 +15,8 @@ CLOCK = re.compile(r"(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?(Z|[+-]\d{2}:\
 ISO_DATE_TIME = re.compile(r"(\d{4}[-/]\d{1,2}[-/]\d{1,2})[T ](.+)")
 
 
-def finding(kind, location, detail):
-    return dict(kind=kind, location=location, detail=detail)
+def finding(kind, location, detail, **fields):
+    return dict(kind=kind, location=location, detail=detail, **fields)
 
 
 def money(value):
@@ -165,7 +165,12 @@ def check_calendar(part):
         for key in ("DTSTART", "DTEND"):
             raw = event.get(key)
             if isinstance(raw, list):
-                findings.append(finding("invalid_calendar", f"{location}, {key}", "The property occurs twice."))
+                competing = [dict(location=f"{location}, {key}, value {number}", value=item.dt.isoformat())
+                             for number, item in enumerate(raw, 1) if isinstance(getattr(item, "dt", None), date)]
+                detail = "The property occurs more than once. " + " ".join(
+                    f"{item['location']} gives {item['value']}." for item in competing)
+                findings.append(finding("invalid_calendar", f"{location}, {key}", detail.strip(),
+                                        values=competing))
             elif key not in invalid:
                 values[key] = event_value(raw, f"{location}, {key}", findings,
                                           utc_with_tzid=(index, key) in contradictory_zones)

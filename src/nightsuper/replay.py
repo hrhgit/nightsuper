@@ -10,7 +10,9 @@ from pydantic import ValidationError
 from .availability import AvailabilityReading
 from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .confirmation import Confirmation
-from .filed_mail import ROLE as FILED_ROLE, EvidenceCheck, record_reading, restore_reading
+from .filed_mail import ROLE as FILED_ROLE
+from .filed_mail import (CopyGuard, EvidenceCheck, evidence_source, pack_evidence, record_reading,
+                         restore_reading, unpack_evidence)
 from .llm import ModelResult, ToolCall
 from .redaction import BANK_LINE
 from .reader import account_fingerprint, hazard_hints, reading_issues, reading_schema
@@ -68,7 +70,9 @@ def record_response(record, role, result, content):
         try:
             facts = json.loads(content)
             if "candidates" in facts:
-                row["filed_evidence_check"] = EvidenceCheck.model_validate_json(result.text).model_dump()
+                source = evidence_source(facts)
+                fields = EvidenceCheck.model_validate_json(result.text).model_dump()
+                row["filed_evidence_check"] = pack_evidence(fields, source, CopyGuard(source, safe_text=record.safe_text))
             else:
                 row["filed_reading"] = record_reading(result.text, facts, record.safe_text)
         except ValidationError:
@@ -150,7 +154,8 @@ class RecordedClient:
             if verifying != ("filed_evidence_check" in row):
                 raise ReplayMismatch(f"Model call {self.calls} expected a different filed-mail step.")
             if verifying:
-                return ModelResult(text=json.dumps(row["filed_evidence_check"]))
+                fields = unpack_evidence(row["filed_evidence_check"], evidence_source(facts))
+                return ModelResult(text=json.dumps(fields))
             return ModelResult(text=json.dumps(restore_reading(row["filed_reading"], facts)))
         fields = dict(row["reading"], invoice_bank_account=None)
         if row.get("account_hash"):

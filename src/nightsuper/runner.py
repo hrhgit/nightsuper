@@ -9,6 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from caldav.lib.error import DAVError
 from pypdf.errors import PyPdfError
 
 from .adapters.bank import BankAdapter
@@ -609,7 +610,6 @@ class Runner:
             self._escalate(order_id, EscalationReason.UNREADABLE_INPUT,
                            "A tenant report could not be read.")
 
-
     def _queue_safety_notice(self, order_id, incoming, template):
         release = system_mail_release(self.db, self.orders.get(order_id),
                                       self.clock.now + self.outbox.hold, self.limits)
@@ -712,12 +712,24 @@ class Runner:
         """, (incoming.id,)).fetchone():
             return
         try:
-            digest = await build_digest(self._model, incoming, self.property.contacts, self.audit)
+            zone = ZoneInfo(self.limits.time_zone)
+            digest = await build_digest(self._model, incoming, self.property.contacts, self.audit,
+                                        now=self.clock.now.astimezone(zone), calendar_free=self._filed_free_windows)
         except ModelError as error:
             self.audit("filed_reader_unavailable", input_id=incoming.id, error=type(error).__name__)
             self._triage(incoming, None, category, "filed", "Not maintenance, filed.", embedded=embedded)
         else:
             self._triage(incoming, None, category, "filed", "Not maintenance, filed.", digest=digest)
+
+    async def _filed_free_windows(self, start, end):
+        def available():
+            self.calendar.prepare()
+            return self.calendar.free_windows(start, end)
+
+        try:
+            return await self.outbox.call(available)
+        except DAVError as error:
+            raise ValueError("Owner calendar is unavailable") from error
 
     def _triage(self, incoming, order_id, category, disposition, reason, *, embedded=0, digest=None):
         flags = list(incoming.flags)
@@ -1099,7 +1111,6 @@ class Runner:
         self._owner_mail(order_id, "Maintenance needs your review",
                          f"{order_id} requires your review. {reason}\n\n{self._summary(order)}")
         self._record_touches(order_id)
-
 
     def _refer_duplicate_reviews(self, order_id, reason):
         with self.db:

@@ -101,3 +101,12 @@ async def test_numeric_run_id_in_metadata_remains_a_workflow_identifier(tmp_path
         assert all(item["run_id"] == run_id for item in trace)
     finally:
         close(runner)
+
+
+def test_declared_currency_column_preserves_large_amount_but_scrubs_other_digits():
+    scope = Redaction()
+    source = 'Description,Amount (USD),Reference\n"Stairs, east",12345000,81700311759\n'
+    scope.collect(source)
+    safe = scope.replace_values(source)
+    assert "12345000" in safe
+    assert "81700311759" not in safe
