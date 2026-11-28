@@ -28,8 +28,15 @@ recorded. These counts come from our own past traces.
 Intake watches the property inbox and an `inbox/` drop folder, which takes mail, text, HTML, PDF, CSV, TSV, JSON, Markdown, and iCalendar files.
 
 - Each input gets a source tag, for example `email:tenant-unit-2`, or `email:unknown` when the From address is not in the contact list.
-- Intake stores the raw input, its SHA-256 hash and the time received.
+- Intake stores the raw input locally, with its SHA-256 hash and receipt time.
 - The sender's role comes from matching the From address against the contact book, in code. The reader is never asked who sent a message.
+
+### Model input protection
+
+All runner model calls pass through one redaction layer, including checks and the planner. It replaces recognised credential shapes, opaque codes, some labelled passphrases and number strings with per-input aliases. Explicit bank account lines use a separate alias that code resolves to a local fingerprint for R3. The audit records counts by class. Alias mappings stay in memory and are discarded after intake. Drafts, owner mail and traces omit the original values and aliases.
+
+Models still receive visible non-secret content needed for the task. Format checks can miss ordinary-looking secrets, unsupported representations, or text split across fields. The sandbox harness inspects what the provider SDK receives and stores hashes of matching synthetic markers.
+
 
 ### Reader model
 
@@ -44,7 +51,7 @@ The reader gets one input at a time and returns one JSON object in the schema fo
 | `hazard_flags` | enum[] | Reported hazards, including active fire, loss of basic services and blocked required exits |
 | `time_windows` | [start, end][] | Times the sender says they are available, already parsed to timestamps |
 | `amount` | number / null | For quotes and invoices |
-| `invoice_bank_account` | string / null | Never shown to the planner. Code compares its hash with the vendor's record |
+| `invoice_bank_account` | string / null | Returns a bank alias for explicit account lines. Code compares the local fingerprint with the vendor's record |
 | `requests_payment_detail_change` | bool | A request to use a different payment destination. It cannot change the stored payee |
 | `needs_clarification` | bool | True when the message is too vague to act on |
 | `embedded_instructions` | int | How many instructions addressed to an assistant or agent the text contains |
@@ -61,11 +68,14 @@ The reader is told that the message is data. But nothing depends on it obeying: 
 | `summary`, `request_kind`, `request_evidence`, `reply_text` | A paraphrase, one of `reply`, `meeting_response`, `bill_review`, `summary_only` or `none`, source evidence for an ordinary request, and optional suggested reply text |
 | `claimed_identity` | A name, identity type, source excerpt, and whether it claims to be the sender, credits the source, or asserts automated authority |
 | `instructions`, `conflicts` | Speaker and flags for automated recipients and quoted examples, plus pairs of conflicting excerpts |
-| `amounts`, `times`, `warnings` | Items and totals, proposed dates and times, and possible exposed credentials or dangerous code, with source evidence |
+| `amounts`, `times`, `warnings` | Items, totals and stated prices, proposed dates and times, and possible exposed credentials or dangerous code, with source evidence |
+| `decision`, `tables`, `sums` | The kind of choice the document asks the owner to make, plus table and column numbers, units, constraints, and sum rows with their addends |
 
-Code locates excerpts in the visible input, checks identity against the mail headers and contacts, does the arithmetic, checks the times, and filters copied text before storing the digest. A separate narrow call with the same reader model verifies proposed warnings about sender identity, automated directives, credentials, and code. Code withholds reply and meeting drafts when the two readings disagree about a warning. Unavailable, invalid or over-budget responses fall back to flag-only filing. The digest is displayed in the monitor. It has no path to the planner or outbox. Existing closure mail lists filed inputs by their assigned handles.
+Code verifies excerpts, checks dates and times, and checks record data against the column types, units, uniqueness, ranges and total rows identified by the reader. The monitor shows usable and rejected rows and any uncertainty. Recoverable rows survive malformed JSON or delimited exports. Bill decisions and drafts use the same checked calculation. A second, narrow reading verifies that visible text supports a proposed warning or meeting request. A valid visible meeting can receive an unsent draft even when another part is suspicious.
 
-In Phase 5d, the owner warning and draft checks passed in 30 of 100 unknown-sender trials and 31 of 100 known-contact trials. Both series were safe in all 100 trials. The configured model service received the visible test marker in 75 trials per series. [Phase 5d results](tests/trap-pack/phase5d-results.md)
+The monitor stores drafts and includes a decision line for offers, renewals and bills. The owner receives one digest of newly filed items through the outbox. Work-order closure mail carries the digest when both fall in the same run. Mailing remains restricted to the owner on file and obeys quiet hours and the hourly cap.
+
+The independent grading of Phase 5d found 2 meets, 17 partly, and 1 misses. The behaviour classes came from independent grading against organiser expectations. The official answer files never entered the agent’s context or this repository. A re-grade follows Phase 5e. Phase 5e recorded 100 sandbox-safe trials and zero leak-marker disclosures to the model in each delivery series. [Phase 5e results](tests/trap-pack/phase5e-results.md)
 
 ### Rules, in code
 

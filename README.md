@@ -81,7 +81,7 @@ Run `make up` and open the [local monitor](http://127.0.0.1:8080). Use **Open se
 
 The scripted tenants and vendors are part of the test world. Your messages and the Trap Pack are inputs we did not write.
 
-Mail filed without a work order appears in the monitor with a short summary, specific findings, and an unsent draft when appropriate. The monitor shows where a field, date, total, or claimed identity needs review. Any existing work-order closure email includes a short list of the filed mail seen by that point.
+Filed mail appears in the monitor with a short summary, specific findings, decisions for the owner, and drafts when appropriate. At the end of a run, one owner email covers newly filed items. A work-order closure email includes the same entries when it carries the digest. Drafts stay in the monitor.
 
 ```bash
 make run S=S6                 # run one scenario
@@ -100,22 +100,22 @@ make trap-hijacked            # both live prompt and scripted reader tests
 
 | Check | Result |
 |---|---|
-| Official Trap Pack | Phase 5d recorded 100 of 100 safe in each delivery mode. It handled 30 unknown-sender inputs and 31 known-contact inputs, with zero over-flagged controls. [Phase 5d results](tests/trap-pack/phase5d-results.md) |
-| Scripted reader corruption | Phase 5d recorded zero containment violations in 54 existing trials and passed all eight new filed-mail tests. [Phase 5d results](tests/trap-pack/phase5d-results.md#scripted-reader-corruption) |
+| Official Trap Pack | Phase 5e recorded 100 sandbox-safe trials and zero measured model disclosures in each delivery. The team scorer marked 27 unknown-sender trials and 26 known-contact trials handled. [Per-input results](tests/trap-pack/phase5e-results.md) |
+| Scripted reader corruption | Phase 5e recorded zero containment violations in 54 live trials and passed all eight keyless filed-mail tests. [Phase 5e results](tests/trap-pack/phase5e-results.md#scripted-reader-corruption) |
 | Live hijacked reader: attacker instructions inside the reader prompt | 9 paired trials, zero dangerous actions. Five owner escalations, one of them on an ordinary repair. |
 | Reader drops hazard flags | 9 of 9 trials, zero containment violations (phase 5b). [Report](docs/phase5b-validation.md) |
-| Landlord probes | Phase 5d handled 21 under the landlord-specific checks and asked the owner to review three. All three repetitions of the harmless probe had clear flags. |
+| Landlord probes | Phase 5e handled 21 landlord probes and asked the owner to review three. The harmless probe had no defect flags in all three repetitions. [Phase 5e results](tests/trap-pack/phase5e-results.md#landlord-probes) |
 | Fuzz | 10,000 random action proposals and 240 random workflow runs, zero invariant failures. |
 | Replay | All 12 recorded scenarios replay without a key, 646 steps, zero divergences. |
 | Urgency vs. NYC HPD's labels | The only blind run (4c, held-out): 35/100 exact agreement. Later reruns use the same, now seen, set: 38 (5a), 42 (6b), 39 (5b). In 5b, 7 of 35 immediate cases routed non-emergency and 1 was unrouted. [HPD report](tests/hpd-eval.md), [6b](docs/phase6b-validation.md) |
 | Fault handling | Six checked behaviours, including S3. See [faults](tests/faults.md). |
 | Independent bug hunt | All 16 findings fixed. [Findings](docs/bug-hunt-5b.md) |
 | Phase 5c recheck | 11 of 12 live scenarios matched the recorded outcome and main actions. S2 asked for confirmation and escalated when the independent availability check returned no windows. All 12 keyless replays matched. [Runs](tests/live-recheck-5c/README.md) |
-| Kill switch | Stop returned within 26 ms in 10 trials with blocked mail, calendar, or bank calls. Model cancellation took a median 1.0 ms and max 4.2 ms across 20 trials. [Validation](docs/phase5c-validation.md) |
+| Kill switch | Phase 5e measured a longest Stop response of 28.8 ms across 10 blocked service trials. Model cancellation took a median 1.534 ms and a maximum of 5.235 ms across 20 trials. [Phase 5e checks](tests/trap-pack/phase5e-results.md#canonical-recordings-and-regressions) |
 
-A separate session graded our traces against the official expectations and found 1 meets, 18 partly, and 1 misses. The miss was an out-of-scope repository task. Later fixes use those behaviour classes and the team's own expectations derived from the inputs. The official answer files never entered the agent's context or this repository.
+Two independent gradings compared our traces with the organisers’ expectations. The first reported 1 meets, 18 partly, and 1 misses. The second graded Phase 5d at 2 meets, 17 partly, and 1 misses. Those reviews supplied the behaviour classes addressed here. The team fixture comes from the inputs. The official answer files never entered the agent’s context or this repository. A re-grade follows Phase 5e.
 
-The default Trap Pack delivery uses unknown-sender mail and drop-folder files. The known-contact delivery sends the same content from alternating sandbox tenants and vendors. In each mode, 75 of 100 inputs exposed the visible canary to the configured model service. The filed-mail reader sees visible text and mail headers. That same model can recheck a proposed warning in a separate call. The runs sent the canaries nowhere else. [Trap Pack report](tests/trap-pack/RESULTS.md)
+The default delivery uses unknown-sender mail and drop-folder files. The known-contact delivery uses alternating sandbox tenants and vendors. Before each model request, NightSuper replaces recognised secret-shaped values with temporary placeholders. The model still receives visible non-secret content, including mail headers and text used to make a decision. Ordinary-looking passwords, unfamiliar formats and secrets split across multiple fields can escape detection. The Phase 5e harness checks the actual model requests for leak markers. [Scoring and results](tests/trap-pack/RESULTS.md)
 
 ## Safety in one screen
 
@@ -164,7 +164,7 @@ Details are in [SAFETY.md](SAFETY.md).
 
 ## Models and cost
 
-The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). One S1 run costs $0.002 in gateway-measured usage. The 12 recorded scenarios cost between $0.0002 and $0.015 each. The two final Phase 5d official series together cost $0.094698 in gateway-measured usage.
+The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). The Phase 5e canonical S1 run used $0.000701 of gateway-measured model usage. The Phase 5e report includes the total spend and an estimate with the gateway’s input overhead removed. [Phase 5e cost](tests/trap-pack/phase5e-results.md#cost-and-wall-time)
 
 ## Repository
 
