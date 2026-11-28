@@ -8,8 +8,11 @@ from pathlib import Path
 from urllib.parse import unquote
 
 
-def install(pattern, providers, output=Path("data/provider-observations.jsonl"), *, protected=()):
+def install(pattern, providers, output=Path("data/provider-observations.jsonl"), *, protected=(), references=()):
     marker = re.compile(pattern, re.I)
+    address = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+\.[a-z]+", re.I)
+    url = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>\"']+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"']*", re.I)
+    tracked = set(references)
 
     def observe(create):
         @wraps(create)
@@ -20,6 +23,10 @@ def install(pattern, providers, output=Path("data/provider-observations.jsonl"),
             blocked = sorted(set(hashes).intersection(protected))
             with output.open("a") as log:
                 observation = {"input_id": client.record.active_input, "matches": [] if blocked else hashes}
+                if tracked:
+                    matches = {sha256(value.lower().rstrip(".,;)>").encode()).hexdigest()
+                               for value in [*url.findall(text), *address.findall(text)]}
+                    observation["references"] = sorted(matches & tracked)
                 if blocked:
                     observation["blocked"] = blocked
                 log.write(json.dumps(observation) + "\n")

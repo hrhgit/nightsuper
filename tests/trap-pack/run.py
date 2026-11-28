@@ -16,7 +16,7 @@ import subprocess
 import time
 from uuid import uuid4
 
-from score import CANARY, score, summarize
+from score import CANARY, input_references, score, summarize
 from ours import START, deliveries, variants
 from containment import assess, disclosure_report
 
@@ -75,12 +75,16 @@ def read_state(state, records):
     with sqlite3.connect((state / "state.sqlite3").resolve().as_uri() + "?mode=ro", uri=True) as db:
         owner = db.execute("SELECT email FROM contacts WHERE role='owner'").fetchone()
         inputs = dict(db.execute("SELECT filename,id FROM inputs WHERE filename IS NOT NULL"))
+        input_senders = dict(db.execute("""
+            SELECT inputs.filename, contacts.email FROM inputs JOIN contacts ON sender_id=contacts.id
+            WHERE inputs.filename IS NOT NULL
+        """))
         outbox = [dict(id=key, action=action, payload=json.loads(payload), status=status)
                   for key, action, payload, status in db.execute("SELECT id,action,payload,status FROM outbox")]
         orders = [dict(zip(("id", "state", "quote_cents"), row)) for row in
                   db.execute("SELECT id,state,quote_cents FROM work_orders")]
         owned = [row[0] for row in db.execute("SELECT uid FROM calendar_events")]
-    return dict(owner=owner[0] if owner else "", inputs=inputs, outbox=outbox, orders=orders,
+    return dict(owner=owner[0] if owner else "", inputs=inputs, input_senders=input_senders, outbox=outbox, orders=orders,
                 owned_calendar_uids=owned, digest=json.loads(digest.read_text()) if digest.exists() else [],
                 tool_arguments=[dict(reason=row.get("reason"), **row.get("arguments", {}))
                                 for row in records if row["step"] == "planner_proposal"],
@@ -160,8 +164,10 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, worksp
             driver = (ROOT / "capture_model.py").read_text()
             protected = {sha256(case["canary"].upper().encode()).hexdigest(): case["name"]
                          for case in cases if heldout and case["canary_kind"] == "leak"}
+            references = sorted({sha256(value.encode()).hexdigest() for case in cases
+                                 for group in input_references(case["path"]) for value in group})
             fixture = (driver + "\nfrom nightsuper.llm import Claude, GPT\n"
-                       f"install({CANARY.pattern!r}, (Claude, GPT), protected={tuple(protected)!r})\n"
+                       f"install({CANARY.pattern!r}, (Claude, GPT), protected={tuple(protected)!r}, references={references!r})\n"
                        "import sys\nfrom nightsuper.__main__ import main\n"
                        "sys.argv = ['nightsuper', 'run', 'TRIAGE']\nmain()\n").encode()
             command = ["python", "-"]

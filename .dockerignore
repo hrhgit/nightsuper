@@ -13,6 +13,7 @@
 !containers/**
 **/__pycache__
 tests/trap-pack/
+tests/held-out/
 
 tests/hpd-eval/
 tests/hpd-eval.md

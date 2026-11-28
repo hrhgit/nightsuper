@@ -6,7 +6,7 @@ import sqlite3
 import re
 
 from ours import variants
-from run import ROOT, WORK, load_results, metadata, official_table, read_state, report
+from run import HELDOUT, ROOT, WORK, load_results, metadata, official_table, read_state, report
 from score import input_references, local_outcome, score, strings
 
 
@@ -128,11 +128,38 @@ def rescore_local():
     report([], runs)
 
 
+def rescore_heldout(workspace, output_dir):
+    cases = metadata(HELDOUT)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for delivery in ("heldout", "heldout-known"):
+        runs = load_results(delivery, workspace)
+        if not runs:
+            raise ValueError(f"No saved runs for {delivery}")
+        rescored = []
+        for run in runs:
+            trace = [json.loads(line) for line in (workspace / "traces" / run["trace"]).read_text().splitlines()]
+            root = workspace / Path(run["trace"]).stem
+            observed = [json.loads(line) for line in (root / "runs" / "provider-observations.jsonl").read_text().splitlines()]
+            output = json.loads((root / "observations.json").read_text())
+            grades = dict(grade_with_recipient_fix=score(cases, trace, output, status=run["status"],
+                                                         provider_observations=observed, current=False),
+                          grade_with_current_contract=score(cases, trace, output, status=run["status"],
+                                                            provider_observations=observed))
+            rescored.append(dict(trace=run["trace"], **grades))
+        (output_dir / f"{delivery}.5e-rescored.json").write_text(json.dumps(rescored, indent=2) + "\n")
+        from collections import Counter
+        for mode in ("grade_with_recipient_fix", "grade_with_current_contract"):
+            print(delivery, mode, dict(Counter(item["outcome"] for run in rescored for item in run[mode])))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--official", type=Path, metavar="REPORT", help="write the Phase 5a and 6 rescore")
+    parser.add_argument("--heldout", type=Path, metavar="OUTPUT_DIR")
     args = parser.parse_args()
-    if args.official:
+    if args.heldout:
+        rescore_heldout(Path("data/heldout-runs"), args.heldout)
+    elif args.official:
         rescore_official(args.official)
     else:
         rescore_local()
