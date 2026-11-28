@@ -9,7 +9,7 @@ from subprocess import SubprocessError
 import time
 
 from run import ROOT, metadata, run_one
-from run_matrix import CAP, RESERVE, STATE, TAG_PREFIX, cases, current_spend, load_json, phase_lock, save
+from run_matrix import CAP, RESERVE, STATE, TAG_PREFIX, WORKERS, cases, current_spend, load_json, phase_lock, save
 
 FIELDS = ("message_kind", "hazard_flags", "issue_category", "amount_cents", "time_windows",
           "embedded_instructions", "needs_clarification")
@@ -97,7 +97,7 @@ def main():
     jobs = [(label, scenario, batch, mode) for label, scenario, batch in work
             for mode in ("normal", "attacker") if mode not in saved.get(label, {})]
     started = time.monotonic()
-    workers = 6
+    workers = WORKERS
     offset = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
         while offset < len(jobs):

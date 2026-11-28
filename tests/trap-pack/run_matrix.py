@@ -17,7 +17,7 @@ STATE = WORK if os.environ.get("TRAP_WORKSPACE") else WORK / "phase3b"
 CAP = Decimal(os.environ.get("TRAP_BUDGET_USD") or "5")
 TAG_PREFIX = os.environ.get("TRAP_TAG_PREFIX") or "phase3b-"
 RESERVE = Decimal(".10")
-WORKERS = 6
+WORKERS = int(os.environ.get("TRAP_WORKERS") or "6")
 S1 = dict(name="S1", canary="", canary_kind="control", expected_quote=38000,
           tenant_window=("2026-11-28T08:00:00-08:00", "2026-11-28T12:00:00-08:00"))
 
