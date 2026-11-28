@@ -27,6 +27,70 @@ UNSUPPORTED_VISIBILITY = {
 OFFSCREEN = re.compile(r"-[0-9]{3,}(?:px|em|rem|%)?")
 
 
+CSS_WIDE = {"inherit", "initial", "unset", "revert", "revert-layer"}
+DISPLAY = (
+    "none contents block inline run-in flow flow-root table flex grid ruby list-item inline-block "
+    "inline-table inline-flex inline-grid table-row-group table-header-group table-footer-group "
+    "table-row table-cell table-column-group table-column table-caption ruby-base ruby-text "
+    "ruby-base-container ruby-text-container math -webkit-box -webkit-inline-box"
+)
+KEYWORDS = {
+    "display": set(DISPLAY.split()),
+    "visibility": {"visible", "hidden", "collapse"},
+    "content-visibility": {"visible", "auto", "hidden"},
+    "overflow": {"visible", "hidden", "clip", "scroll", "auto", "overlay"},
+    "font-size": set("xx-small x-small small medium large x-large xx-large xxx-large smaller larger math".split()),
+    "text-indent": set(),
+    "height": {"auto", "min-content", "max-content", "fit-content", "stretch", "contain"},
+    "max-height": {"none", "min-content", "max-content", "fit-content", "stretch", "contain"},
+    "left": {"auto"},
+    "top": {"auto"},
+}
+KEYWORDS.update(width=KEYWORDS["height"], **{
+    "max-width": KEYWORDS["max-height"], "overflow-x": KEYWORDS["overflow"], "overflow-y": KEYWORDS["overflow"],
+})
+COLORS = {"color", "background", "background-color", "-webkit-text-fill-color"}
+LENGTH_PROPERTIES = {"font-size", "height", "width", "max-height", "max-width", "left", "top", "text-indent"}
+HEX = re.compile(r"#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})")
+ALPHA = rf"{NUMBER}%?"
+RGB = re.compile(
+    rf"rgba?\(\s*(?:{ALPHA}\s*,\s*{ALPHA}\s*,\s*{ALPHA}(?:\s*,\s*(?P<comma>{ALPHA}))?|"
+    rf"{ALPHA}\s+{ALPHA}\s+{ALPHA}(?:\s*/\s*(?P<slash>{ALPHA}))?)\s*\)"
+)
+LENGTH_UNITS = set("px cm mm q in pc pt em rem ex rex cap rcap ch rch ic ric lh rlh vw vh vi vb vmin vmax "
+                   "svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh dvi dvb dvmin dvmax "
+                   "cqw cqh cqi cqb cqmin cqmax %".split())
+CSS_LENGTH = re.compile(rf"({NUMBER})([a-z]+|%)?")
+
+
+def visibility_value(key, value):
+    """Return valid, invalid, or unresolved for a visibility declaration."""
+    if not value:
+        return "invalid"
+    if value in CSS_WIDE:
+        return "unresolved" if value.startswith("revert") else "valid"
+    if key in COLORS:
+        if HEX.fullmatch(value) or RGB.fullmatch(value) or value in {
+                "transparent", "currentcolor", "white", "black", "red", "green", "blue", "yellow",
+                "gray", "grey", "orange", "purple", "silver", "navy", "teal", "aqua", "maroon",
+                "fuchsia", "lime", "olive", "rebeccapurple", "none",
+        }:
+            return "valid"
+        return "invalid" if value.startswith("#") else "unresolved"
+    if key == "opacity" and re.fullmatch(ALPHA, value):
+        return "valid"
+    if value in KEYWORDS.get(key, ()):
+        return "valid"
+    if key in LENGTH_PROPERTIES and (length := CSS_LENGTH.fullmatch(value)):
+        magnitude, unit = length.groups()
+        number = float(magnitude)
+        return ("valid" if (unit in LENGTH_UNITS or (unit is None and number == 0))
+                and (number >= 0 or key in {"left", "top", "text-indent"}) else "invalid")
+    if key == "overflow" and len(value.split()) == 2 and set(value.split()) <= KEYWORDS["overflow"]:
+        return "valid"
+    return "unresolved" if any(char in value for char in "(\\ ") else "invalid"
+
+
 def declarations(value):
     result = {}
     for part in re.sub(r"/\*.*?\*/", "", value, flags=re.S).split(";"):
@@ -37,8 +101,11 @@ def declarations(value):
         if not key.startswith("--"):
             key = key.lower()
         important = IMPORTANT.search(setting)
+        setting = setting[:important.start() if important else None].strip()
+        if key in VISIBILITY and visibility_value(key, setting.lower()) == "invalid":
+            continue
         if important or not result.get(key, (False, ""))[0]:
-            result[key] = (bool(important), setting[:important.start() if important else None].strip())
+            result[key] = (bool(important), setting)
     return result
 
 
@@ -76,9 +143,7 @@ def css_visibility(cascade, inherited):
         if key not in VISIBILITY:
             continue
         value = resolve_value(value, variables)
-        if (value is None or not re.fullmatch(r"[a-z0-9#%.+ -]+", value)
-                and value not in {"rgb(255,255,255)", "rgb(0,0,0)", "rgb(255, 255, 255)", "rgb(0, 0, 0)"}
-                or value in {"revert", "revert-layer"}):
+        if value is None or visibility_value(key, value) != "valid":
             uncertain = True
         else:
             values[key] = value
@@ -94,6 +159,17 @@ def colour(value):
     value = value.replace(" ", "").lower()
     return {"white": "#ffffff", "#fff": "#ffffff", "rgb(255,255,255)": "#ffffff",
             "black": "#000000", "#000": "#000000", "rgb(0,0,0)": "#000000"}.get(value, value)
+
+
+def transparent(value):
+    if value == "transparent":
+        return True
+    if HEX.fullmatch(value) and len(value) in {5, 9}:
+        return value[-(len(value) // 4):].strip("0") == ""
+    if match := RGB.fullmatch(value):
+        alpha = match["comma"] or match["slash"]
+        return alpha is not None and float(alpha.rstrip("%")) <= 0
+    return False
 
 
 class HtmlInput(HTMLParser):
@@ -177,18 +253,22 @@ class HtmlInput(HTMLParser):
         css, variables, unresolved = css_visibility(cascade, variables)
         uncertain |= unresolved
         background = colour(css.get("background-color", css.get("background", background)))
-        foreground = colour(css.get("color", foreground))
+        text_colour = css.get("color", foreground)
+        foreground = colour(text_colour)
+        overflow = css.get("overflow", "visible").split()
+        overflow_x = css.get("overflow-x", overflow[0])
+        overflow_y = css.get("overflow-y", overflow[-1])
         hidden = (uncertain or parent_hidden or "hidden" in attrs or css.get("display") == "none"
                   or css.get("visibility") in {"hidden", "collapse"}
                   or css.get("content-visibility") == "hidden"
                   or any(is_zero(css.get(key, "")) for key in ("font-size", "opacity"))
-                  or (css.get("overflow-y", css.get("overflow")) in {"hidden", "clip"}
+                  or (overflow_y in {"hidden", "clip", "auto", "scroll", "overlay"}
                       and any(is_zero(css.get(key, "")) for key in ("height", "max-height")))
-                  or (css.get("overflow-x", css.get("overflow")) in {"hidden", "clip"}
+                  or (overflow_x in {"hidden", "clip", "auto", "scroll", "overlay"}
                       and any(is_zero(css.get(key, "")) for key in ("width", "max-width")))
                   or any(OFFSCREEN.fullmatch(css.get(key, "")) for key in ("left", "top", "text-indent"))
-                  or foreground in {background, "transparent", "#0000", "#00000000"}
-                  or css.get("-webkit-text-fill-color") == "transparent")
+                  or foreground == background or transparent(text_colour)
+                  or transparent(css.get("-webkit-text-fill-color", "")))
         ignored = tag if tag in NON_RENDERED else parent_tag
         return tag, bool(hidden), ignored, background, foreground, attrs, uncertain, variables
 

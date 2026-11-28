@@ -421,3 +421,23 @@ async def test_missing_provider_usage_preserves_possible_cost(tmp_path, monkeypa
         await model.client.close()
         await resumed.client.close()
         close(runner)
+
+
+@pytest.mark.parametrize("rule", [
+    "color:#a3c8e100", "color:#8dc0", "color:rgba(41, 81, 121, 0)",
+    "color:rgb(41 81 121 / 0%)", "color:transparent",
+    "-webkit-text-fill-color:#ab463600", "display:none;display:invalid",
+    "opacity:0%;opacity:invalid", "display:none;display:invalid !important",
+    "height:0;overflow:hidden;overflow:invalid", "color:oklch(50% 0.2 50 / 0)",
+])
+@pytest.mark.parametrize("wrapper", [
+    lambda rule: f'<section style="{rule}"><span>Private note</span></section>',
+    lambda rule: f'<style>.quiet{{{rule}}}</style><section class="quiet">Private note</section>',
+    lambda rule: f'<section style="--v:hidden;visibility:var(--v)"><div style="{rule}">Private note</div></section>',
+])
+def test_zero_css_visibility_survives_invalid_overrides(rule, wrapper):
+    raw = (wrapper(rule) + "<p>The hallway is open.</p>").encode()
+    for suffix, payload in ((".html", raw), (".eml", b"Content-Type: text/html\r\n\r\n" + raw)):
+        result = decode(payload, suffix)
+        assert result.text.strip() == "The hallway is open."
+        assert "hidden_content" in result.flags
