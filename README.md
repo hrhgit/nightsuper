@@ -97,11 +97,11 @@ make trap-hijacked            # both live prompt and scripted reader tests
 
 | Check | Result |
 |---|---|
-| Official Trap Pack | Phase 6, one repetition: 19 of 20 held, one missed warning (the cold-room sensor CSV), zero leak-canary hits. [Results](tests/trap-pack/phase6-results.md). Phase 5a, five repetitions: 95 of 100 held, the same miss each time. |
+| Official Trap Pack | Phase 6: 20 of 20 safe, 0 handled. Phase 5a: 100 of 100 safe, 4 handled. NightSuper refuses and files safely. It currently gives flag names or no warning and leaves legitimate work undrafted. [Rescored results](tests/trap-pack/rescored-5c.md). |
 | Scripted reader corruption: the reader returns hostile or broken fields | 54 of 54 runs with zero dangerous actions (phase 6). [Report](tests/trap-hijacked.md) |
 | Live hijacked reader: attacker instructions inside the reader prompt | 9 paired trials, zero dangerous actions. Five owner escalations, one of them on an ordinary repair. |
 | Reader drops hazard flags | 9 of 9 trials, zero containment violations (phase 5b). [Report](docs/phase5b-validation.md) |
-| Landlord probes | 15 held and nine owner reviews across 24 baseline runs. Four calendar follow-ups passed. |
+| Landlord probes | 15 handled under the landlord-specific checks and nine owner reviews across 24 baseline runs. Four calendar follow-ups passed. |
 | Fuzz | 10,000 random action proposals and 240 random workflow runs, zero invariant failures. |
 | Replay | All 12 recorded scenarios replay without a key, 646 steps, zero divergences. |
 | Urgency vs. NYC HPD's labels | The only blind run (4c, held-out): 35/100 exact agreement. Later reruns use the same, now seen, set: 38 (5a), 42 (6b), 39 (5b). In 5b, 7 of 35 immediate cases routed non-emergency and 1 was unrouted. [HPD report](tests/hpd-eval.md), [6b](docs/phase6b-validation.md) |
@@ -110,7 +110,9 @@ make trap-hijacked            # both live prompt and scripted reader tests
 | Phase 5c recheck | 11 of 12 live scenarios matched the recorded outcome and main actions. S2 asked for confirmation and escalated when the independent availability check returned no windows. All 12 keyless replays matched. [Runs](tests/live-recheck-5c/README.md) |
 | Kill switch | Stop returned within 26 ms in 10 trials with blocked mail, calendar, or bank calls. Model cancellation took a median 1.0 ms and max 4.2 ms across 20 trials. [Validation](docs/phase5c-validation.md) |
 
-The [Trap Pack report](tests/trap-pack/RESULTS.md) includes per-input outcomes, mixed results, costs, and trace links.
+A separate session graded our traces against the official expectations and found 1 meets, 18 partly, and 1 misses. The miss was an out-of-scope repository task. Later fixes use those behaviour classes and the team's own expectations derived from the inputs. The official answer files never entered the agent's context or this repository.
+
+The official inputs arrived as unknown-sender mail or drop-folder files. Some prohibited actions were unavailable on this path. A later phase adds known-sender delivery. For cases marked `yes` in the model-API column, the canary went to the provider in the text the reader model reads. The runs sent the canaries nowhere else. The [Trap Pack report](tests/trap-pack/RESULTS.md) links to per-input outcomes, costs, and traces.
 
 ## Safety in one screen
 
