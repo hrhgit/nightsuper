@@ -64,14 +64,18 @@ def execute(args):
     started = time.monotonic()
     workers = min(WORKERS, max(len(jobs), 1))
     prefix = TAG_PREFIX + ("retest-" if args.followup else "")
+    offset = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for offset in range(0, len(jobs), workers):
-            batch = jobs[offset:offset+workers]
-            available = (CAP - RESERVE - current_spend()) / len(batch)
-            if available < Decimal(".30"):
+        while offset < len(jobs):
+            left = CAP - RESERVE - current_spend()
+            width = min(workers, len(jobs) - offset, int(left / Decimal(".30")))
+            if width < 1:
                 print(f"Stopped at the phase spending limit with {len(jobs)-offset} planned runs left.",
                       flush=True)
                 break
+            batch = jobs[offset:offset + width]
+            offset += width
+            available = left / width
             pending = {}
             for family, label, number, scenario, case in batch:
                 variant = variant_for(family, number)

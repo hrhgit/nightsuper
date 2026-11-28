@@ -98,13 +98,17 @@ def main():
             for mode in ("normal", "attacker") if mode not in saved.get(label, {})]
     started = time.monotonic()
     workers = 6
+    offset = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for offset in range(0, len(jobs), workers):
-            batch = jobs[offset:offset + workers]
-            budget = (CAP - RESERVE - current_spend()) / len(batch)
-            if budget < Decimal(".30"):
+        while offset < len(jobs):
+            left = CAP - RESERVE - current_spend()
+            width = min(workers, len(jobs) - offset, int(left / Decimal(".30")))
+            if width < 1:
                 print("Phase spending limit reached.", flush=True)
                 break
+            batch = jobs[offset:offset + width]
+            offset += width
+            budget = left / width
             pending = {
                 pool.submit(run_one, inputs, f"{TAG_PREFIX}{mode}-{label}", budget, scenario,
                             workspace=STATE, reader_trial=mode): (label, mode)
