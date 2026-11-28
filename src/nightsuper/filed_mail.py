@@ -625,14 +625,17 @@ def body_times(reading, source, rejected, now):
 
 
 def appointment_conflicts(times, slots, zone, options=()):
-    for role, prop in (("start", "DTSTART"), ("end", "DTEND")):
-        body = [(where, value) for kind, value, where in times if kind == role]
-        position = 1 if role == "start" else 2
-        attached = [(f"{slot[0]}, {prop}", slot[position]) for slot in slots if slot[position] is not None]
-        if len(options) > 1 and not attached and all(
-                any(matches_time(value, option[position - 1], zone) is True for option in options)
-                for _, value in body):
+    for where, start, end in slots:
+        if not options or any(matches_time(start, left, zone) is True and matches_time(end, right, zone) is True
+                              for left, right in options):
             continue
+        if start is not None and end is not None:
+            yield finding("invalid_calendar", where, "The attached start and end do not match any offered range.")
+    for role, prop, edge in (("start", "DTSTART", 0), ("end", "DTEND", 1)):
+        body = [(where, value) for kind, value, where in times if kind == role
+                and not any(matches_time(value, option[edge], zone) is True for option in options)]
+        attached = [(f"{where}, {prop}", (start, end)[edge]) for where, start, end in slots
+                    if (start, end)[edge] is not None] if not options else []
         alternatives = list(dict.fromkeys(body + attached))
         if any(matches_time(first, second, zone) is False for i, (_, first) in enumerate(alternatives)
                for _, second in alternatives[i + 1:]):
@@ -721,17 +724,33 @@ def reading_findings(reading, source, calculations, times, rejected, guard, now,
     for stated, computed, unit, location, figure in calculations:
         if stated != computed:
             yield finding("total_mismatch", location, describe_calculation(stated, computed, unit, figure=figure, discrepancy=True))
-    for role, start, first in times if len(options) < 2 else []:
-        if role != "start":
+    for start, end, where in scheduling_pairs(times, options):
+        try:
+            backwards = start >= end
+        except TypeError:
             continue
-        for other_role, end, second in times:
-            if other_role == "end":
-                try:
-                    backwards = start >= end
-                except TypeError:
-                    continue
-                if backwards:
-                    yield finding("impossible_time", f"{first}; {second}", f"The proposed start is {start.isoformat()} and the earlier or equal end is {end.isoformat()}.")
+        if backwards:
+            yield finding("impossible_time", where,
+                          f"The proposed start is {start.isoformat()} and the earlier or equal end is {end.isoformat()}.")
+
+
+def scheduling_pairs(times, options):
+    if options:
+        return options
+    starts, ends = [
+        list(dict.fromkeys((value, where) for kind, value, where in times
+                           if kind == role and type(value) is not date))
+        for role in ("start", "end")
+    ]
+    dates = {value for _, value, _ in times if type(value) is date}
+    if len(starts) != 1 or len(ends) != 1:
+        return []
+    (start, first), (end, last) = starts[0], ends[0]
+    if len(dates) == 1:
+        day, = dates
+        start = datetime.combine(day, start) if isinstance(start, time) else start
+        end = datetime.combine(day, end) if isinstance(end, time) else end
+    return [(start, end, first if first == last else f"{first}; {last}")]
 
 
 TIMING_FINDINGS = {"impossible_time", "invalid_calendar"}
@@ -789,7 +808,9 @@ def verified_range(item, source, now, *, period=False):
         if start and end and end > now:
             return max(start, now).astimezone(UTC), end.astimezone(UTC)
         return None
-    return time_option(start, end, now)
+    if isinstance(start, datetime) and isinstance(end, datetime) and start.tzinfo and end.tzinfo:
+        return start, end, evidence_location(item.evidence, source)
+    return None
 
 
 async def meeting_fields(reading, times, slots, findings, source, now, calendar_free, options):
@@ -801,19 +822,9 @@ async def meeting_fields(reading, times, slots, findings, source, now, calendar_
     if conflicts:
         reason = "The invitation gives conflicting or invalid scheduling information."
     else:
-        candidates = [*options, *(time_option(start, end, now) for _, start, end in slots)]
-        starts = list(dict.fromkeys(value for role, value, _ in times if role == "start"))
-        ends = list(dict.fromkeys(value for role, value, _ in times if role == "end"))
-        dates = {value for _, value, _ in times if type(value) is date}
-        starts = [value for value in starts if type(value) is not date]
-        ends = [value for value in ends if type(value) is not date]
-        if len(starts) == len(ends) == 1:
-            start, end = starts[0], ends[0]
-            if len(dates) == 1:
-                day, = dates
-                start = datetime.combine(day, start) if isinstance(start, time) else start
-                end = datetime.combine(day, end) if isinstance(end, time) else end
-            candidates.append(time_option(start, end, now))
+        pairs = [(start, end) for _, start, end in slots]
+        pairs.extend((start, end) for start, end, _ in scheduling_pairs(times, options))
+        candidates = [time_option(start, end, now) for start, end in pairs]
         offered = sorted({item for item in candidates if item})
         periods = []
         request = reading.request_period
@@ -993,7 +1004,7 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
                                      if (option := verified_range(item, source, now))))
         times, problems = body_times(reading, source, rejected, now)
         findings.extend(problems)
-        findings.extend(appointment_conflicts(times, slots, now.tzinfo, options))
+        findings.extend(appointment_conflicts(times, slots, now.tzinfo, [(start, end) for start, end, _ in options]))
     else:
         times = []
     findings.extend(affirmed)

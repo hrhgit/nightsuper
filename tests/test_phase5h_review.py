@@ -88,3 +88,25 @@ def test_amount_verification_requires_the_whole_signed_token(token, value):
         for end in range(start + 1, len(token) + 1):
             if (start, end) != (0, len(token)):
                 assert not verify(token[start:end], abs(value))
+
+
+@pytest.mark.parametrize("future", [1, 2, 3])
+@pytest.mark.parametrize("expired", [1, 2])
+async def test_expired_ranges_do_not_unpair_remaining_options(tmp_path, future, expired):
+    ranges = [(f"2026-11-{day:02}", "09:00", "10:00") for day in range(20, 20 + expired)]
+    ranges += [(f"2027-05-{day:02}", "14:00", "15:00") for day in range(19, 19 + future)]
+    options, times, lines = [], [], []
+    for day, start, end in reversed(ranges):
+        line = f"Could we meet on {day} from {start} to {end}?"
+        lines.append(line)
+        options.append(dict(start=f"{day}T{start}", end=f"{day}T{end}", evidence=line))
+        times.extend(dict(role=role, value=f"{day}T{value}", evidence=line)
+                     for role, value in (("start", start), ("end", end)))
+    async def free(start, end):
+        return [(start, end)]
+    entry, _, _ = await deliver(tmp_path, mail("\n".join(lines)),
+        filed_reading(request_kind="meeting_response", request_evidence=lines[0],
+                      times=times, schedule_options=options), confirmed=[0], calendar_free=free)
+    draft, = entry["drafts"]
+    assert not draft["conflicts"]
+    assert len(draft["proposed_times"]) == future
