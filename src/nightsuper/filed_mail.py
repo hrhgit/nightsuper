@@ -960,7 +960,7 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
     rules = {item.table: item for item in reading.tables}
     for index, table in enumerate(tables, 1):
         problems, status = check_records(table, rules.get(index, TableRules(table=index, columns=[], sums=[])),
-                                         sanitize(table.source))
+                                         sanitize(table.source), sanitize=sanitize)
         findings.extend(problems)
         statuses.append(status)
     amounts, repeated, due = verified_amounts(reading, source)

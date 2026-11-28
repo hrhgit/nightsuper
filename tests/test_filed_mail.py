@@ -901,3 +901,20 @@ async def test_budget_refusal_in_filing_stops_later_model_work(tmp_path, monkeyp
         assert sum(role == "reader" for role, _ in model.requests) == 1
     finally:
         close(runner)
+
+
+async def test_masked_record_addend_cannot_enter_bill_arithmetic(tmp_path):
+    reading = filed_reading(
+        request_kind="bill_review",
+        tables=[dict(table=1, columns=[], sums=[dict(row=4, column=2, addend_rows=[2, 3])])],
+    )
+    runner = setup_run(tmp_path, FakeModel(reader("other"), checks={"filed_reader": [reading]}))
+    try:
+        await runner._intake(b"Label,Value\nReference,761934825\nFee,$10\nTotal,$35\n", ".csv", "drop")
+        (entry,) = runner._digest_entries()
+        (records,) = entry["records"]
+        assert not records["calculations"] and records["uncertainty"]
+        assert "761934825" not in (tmp_path / "trace.jsonl").read_text()
+        assert "761934835" not in json.dumps(entry)
+    finally:
+        close(runner)

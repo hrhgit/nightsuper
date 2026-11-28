@@ -53,11 +53,14 @@ class RecordTable:
             return f"{self.name}, {self.path}[{row - 1}]" + (f".{label}" if label else "")
         return f"{self.name}, row {row}" + (f", column {label}" if label else "")
 
+    @staticmethod
+    def visible_cell(value, sanitize):
+        return sanitize(str(value)) if isinstance(value, (str, int, float, bool)) else None
+
     def for_reader(self, table, sanitize):
         # Number each row using its original position. Shorten nothing in the input.
         return dict(table=table, columns=[sanitize(label) for label in self.columns],
-                    rows=[dict(row=index, cells=[sanitize(str(value)) if isinstance(value, (str, int, float, bool)) else None
-                                                  for value in row])
+                    rows=[dict(row=index, cells=[self.visible_cell(value, sanitize) for value in row])
                           for index, row in self.rows.items()],
                     dropped=sorted(self.dropped))
 
@@ -235,7 +238,7 @@ def normalize_unit(unit):
     return {"$": "usd", "€": "eur", "£": "gbp", "¥": "jpy"}.get(unit, unit.casefold())
 
 
-def check_records(table, rules, source):
+def check_records(table, rules, source, *, sanitize=lambda value: value):
     bad = set(table.dropped)
     totals = {rule.row for rule in rules.sums if rule.row in table.rows}
     findings, uncertain, verified_sums, calculations = [], [], [], []
@@ -340,7 +343,8 @@ def check_records(table, rules, source):
         rows = list(dict.fromkeys(rule.addend_rows))
         location = table.where(index, column)
         chosen = [table.rows.get(row, []) for row in [index, *rows]]
-        values = [quantity(row[column]) if len(row) > column else None for row in chosen]
+        values = [quantity(table.visible_cell(row[column], sanitize)) if len(row) > column else None
+                  for row in chosen]
         units = {normalize_unit(value[0]): value[0] for value in values if value and value[0]}
         if (not rows or index in rows or len(rule.addend_rows) != len(rows)
                 or any(row >= index for row in rows) or len(units) > 1 or not all(values)):
