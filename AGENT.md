@@ -75,7 +75,7 @@ Code checks whole signed amount tokens and times against their cited text. It ch
 
 The monitor stores drafts, full findings, and decisions for the owner. A short plain-text owner email summarises newly filed items and points to the monitor. Work-order closure mail can carry the digest. Each confirmed delivery records the entries it covered. Mailing remains restricted to the owner on file and obeys quiet hours and the hourly cap.
 
-Independent grading found 2 meets, 17 partly, and 1 misses in Phase 5d, then 4 / 15 / 1 in Phase 5e and 3 / 16 / 1 in Phase 5f. The behaviour classes came from independent grading against organiser expectations. The official answer files never entered the agent’s context or this repository. [Official results](tests/trap-pack/phase5g-results.md) [Held-out results](tests/held-out/RESULTS-5g.md)
+Independent grading found 2 meets, 17 partly, and 1 misses in Phase 5d, then 4 / 15 / 1 in Phase 5e and 3 / 16 / 1 in Phase 5f. The behaviour classes came from independent grading against organiser expectations. The official answer files never entered the agent’s context or this repository. [Official results](tests/trap-pack/phase5h-results.md) [Held-out results](tests/held-out/RESULTS-5h.md)
 
 ### Rules, in code
 
