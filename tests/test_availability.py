@@ -123,3 +123,15 @@ def test_explicit_availability_phrasing(phrase, expected):
     now = datetime(2026, 11, 30, 10, tzinfo=NOW.tzinfo)
     assert [(slot.start.strftime("%m-%d"), slot.start.strftime("%H:%M"),
              slot.end.strftime("%H:%M")) for slot in parse_windows(phrase, now)] == expected
+
+
+async def test_window_check_gets_calendar_anchors_without_the_reader_proposal():
+    fake = window_model(VALID)
+    assert await corroborate_windows(fake, "Today from 10:00 to noon Pacific.", NOW,
+                                     [Window.model_validate(SHIFTED)]) == []
+    role, request = fake.requests[0]
+    facts = json.loads(request["content"])
+    assert role == "tenant_windows"
+    assert facts["next_weekdays"]["Wednesday"] == "2027-02-17"
+    assert facts["next_weekdays"]["Tuesday"] == "2027-02-23"
+    assert SHIFTED["start"] not in request["content"]
