@@ -1,6 +1,8 @@
 import json
 from datetime import timedelta
 
+import pytest
+
 from fake_llm import FakeModel
 from nightsuper.policy import quiet_release
 from test_filed_mail import filed_reading, mail
@@ -140,5 +142,35 @@ async def test_owner_hourly_limit_is_shared_by_notices_and_plain_closure(tmp_pat
             assert [item[0]["Subject"] for item in sent][-1] == expected
             assert len(sent) == 1 + (due - original) // timedelta(hours=1)
             assert sent[-1][1] == runner.owner.email
+    finally:
+        close(runner)
+
+
+@pytest.mark.parametrize("prior_status", ["failed", "in_doubt"])
+@pytest.mark.parametrize("fresh_count", [0, 1, 2])
+async def test_closure_and_standalone_use_same_digest_retry_rule(tmp_path, monkeypatch, prior_status, fresh_count):
+    runner = setup_run(tmp_path, FakeModel(*[reader("other")] * (fresh_count + 1),
+                                           checks={"filed_reader": [filed_reading()] * (fresh_count + 1)}))
+    monkeypatch.setattr(runner, "_release_policy", _approved)
+    sent = []
+    monkeypatch.setattr(runner.mail, "send", lambda msg, _: sent.append(msg.get_content()))
+    try:
+        runner.clock.now += timedelta(hours=10)
+        await runner._intake(mail("An update on the garden."), ".eml", "email")
+        assert runner._queue_digest()
+        runner.db.execute("UPDATE outbox SET status=? WHERE status='queued'", (prior_status,))
+        assert not runner._queue_digest()
+        for index in range(fresh_count):
+            await runner._intake(mail(f"An update on the garden shed, version {index}."), ".eml", "email")
+        order = runner._open("2A", "plumbing", "non_emergency")
+        runner.db.execute("UPDATE work_orders SET state='PENDING_PAYMENT' WHERE id=?", (order,))
+        runner.outbox.queue(runner.clock.now, order, "close_work_order", {})
+        runner.clock.now = runner.outbox.next_due()
+        await runner._release_due()
+        body, = sent
+        assert ("Filed mail" in body) == bool(fresh_count)
+        if fresh_count:
+            assert all(f"$T{i} ·" in body for i in range(1, fresh_count + 2))
+        assert not runner._queue_digest()
     finally:
         close(runner)

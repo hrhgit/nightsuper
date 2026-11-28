@@ -813,7 +813,7 @@ class Runner:
             WHERE events.kind='triage' AND json_extract(events.data, '$.disposition')='filed'
               AND NOT EXISTS (
                 SELECT 1 FROM outbox
-                WHERE status='sent' AND action IN ('system_mail', 'close_work_order') AND (
+                WHERE status IN ('sent','queued','sending') AND action IN ('system_mail', 'close_work_order') AND (
                     EXISTS (SELECT 1 FROM json_each(outbox.payload, '$.digest_ids') WHERE value=events.id)
                     OR events.id <= json_extract(outbox.payload, '$.digest_through')
                 )
@@ -821,6 +821,14 @@ class Runner:
             ORDER BY events.id
         """).fetchall()
         if not rows:
+            return [], ""
+        # Retry missing entries when new mail arrives, rather than looping on a failed delivery.
+        attempted = self.db.execute("""
+            SELECT coalesce(max(max(coalesce(json_extract(payload, '$.digest_through'), 0),
+                                    coalesce((SELECT max(value) FROM json_each(payload, '$.digest_ids')), 0))), 0)
+            FROM outbox WHERE status IN ('failed','in_doubt') AND action IN ('system_mail','close_work_order')
+        """).fetchone()[0]
+        if rows[-1]["id"] <= attempted:
             return [], ""
         guard = CopyGuard("", safe_text=self.audit.safe_text)
         entries = []
@@ -844,14 +852,6 @@ class Runner:
             return False
         identifiers, body = self._pending_digest()
         if not identifiers:
-            return False
-        # Retry missing entries when new mail arrives, rather than looping on a failed delivery.
-        attempted = self.db.execute("""
-            SELECT coalesce(max(max(coalesce(json_extract(payload, '$.digest_through'), 0),
-                                    coalesce((SELECT max(value) FROM json_each(payload, '$.digest_ids')), 0))), 0)
-            FROM outbox WHERE status IN ('failed','in_doubt') AND action IN ('system_mail','close_work_order')
-        """).fetchone()[0]
-        if identifiers[-1] <= attempted:
             return False
         release = owner_mail_release(self.db, self.owner.id, self.clock.now + self.outbox.hold, self.limits, quiet=True)
         self.outbox.queue(self.clock.now, None, "system_mail",
