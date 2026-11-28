@@ -13,6 +13,11 @@ class Outbound:
     payload: dict
 
 
+@dataclass(frozen=True)
+class DeferredRelease:
+    until: datetime
+
+
 class Outbox:
     def __init__(self, db: sqlite3.Connection, hold_seconds: int, record):
         if hold_seconds < 0:
@@ -62,6 +67,14 @@ class Outbox:
                             idempotency_key=item.id, error=type(error).__name__)
                 yield item, None
             else:
+                if isinstance(result, DeferredRelease):
+                    with self.db:
+                        self.db.execute("UPDATE outbox SET status='queued',release_at=? WHERE id=?",
+                                        (result.until.isoformat(), item.id))
+                    self.record("outbox_held", work_order=item.work_order, action=item.action,
+                                rule_ids=["R5"], idempotency_key=item.id,
+                                release_at=result.until.isoformat())
+                    continue
                 with self.db:
                     self.db.execute("UPDATE outbox SET status='sent' WHERE id = ?", (item.id,))
                 self.record("outbox_sent", work_order=item.work_order, action=item.action,

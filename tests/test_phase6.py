@@ -313,3 +313,30 @@ async def test_budget_safety_notice_survives_stop_and_resume(make_runner):
     assert {address for address, _ in runner.mail.sent} == {
         "tenant-2a@maple-street.test", "owner@maple-street.test",
     }
+
+
+@pytest.mark.parametrize("action", ["message", "system_mail"])
+def test_tenant_mail_released_late_waits_through_quiet_hours(make_runner, action):
+    from datetime import UTC, datetime
+
+    runner = make_runner()
+    identifier = open_order(runner)
+    runner.clock.now = datetime.fromisoformat("2026-11-28T20:59:30-08:00").astimezone(UTC)
+    payload = dict(recipient_id="tenant-2a")
+    if action == "message":
+        payload.update(recipient_role="tenant", template="acknowledgement",
+                       body=None, handles=[], slot=None)
+    else:
+        payload.update(template="duplicate_notice", subject="Repair update", text="We received your report.")
+    key = runner.outbox.queue(runner.clock.now, identifier, action, payload)
+
+    runner.clock.now += timedelta(seconds=31)
+    list(runner.outbox.release(runner.clock.now, runner._execute))
+    assert not runner.mail.sent
+    morning = datetime.fromisoformat("2026-11-29T08:00:00-08:00").astimezone(UTC)
+    assert runner.outbox.next_due() == morning
+
+    runner.clock.now = morning
+    list(runner.outbox.release(runner.clock.now, runner._execute))
+    assert [address for address, _ in runner.mail.sent] == ["tenant-2a@maple-street.test"]
+    assert runner.db.execute("SELECT status FROM outbox WHERE id=?", (key,)).fetchone()[0] == "sent"

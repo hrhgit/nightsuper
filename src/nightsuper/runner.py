@@ -22,7 +22,7 @@ from .llm import BudgetReached, ModelClient, ModelError
 from .engine import Auto, Choose, Escalate, Wait, escalation, next_step, timer
 from .facts import resolve_facts
 from .orders import EscalationReason, Orders, State, TERMINAL
-from .outbox import Outbound, Outbox
+from .outbox import DeferredRelease, Outbound, Outbox
 from .actions import Proposal
 from .planner import plan
 from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
@@ -943,8 +943,9 @@ class Runner:
         self.script.sent(template, contact.id, item.work_order, item.id, visit_end=visit_end)
         return dict(template=template, recipient_id=contact.id, to=contact.email, subject=subject)
 
-    def _execute(self, item: Outbound) -> dict:
+    def _execute(self, item: Outbound) -> dict | DeferredRelease:
         name, data = item.action, item.payload
+        now = self.clock.now
         if name == "system_mail":
             contact = self.property.contact(data["recipient_id"])
             if data["template"] == "life_safety":
@@ -954,6 +955,10 @@ class Runner:
                     raise ValueError("Life-safety recipient or order no longer matches")
                 return self._send(item, contact, f"Maintenance {item.work_order}",
                                   self.safety_texts[data["safety_template"]], "life_safety")
+            if contact.role == "tenant" and self.orders.get(item.work_order)["urgency"] == "non_emergency":
+                release = quiet_release(now, self.limits)
+                if release > now:
+                    return DeferredRelease(release)
             return self._send(item, contact,
                               data["subject"], data["text"], data["template"])
         order_id = item.work_order
@@ -962,11 +967,13 @@ class Runner:
         if name not in {"message", "create_pending_payment"}:
             args["work_order"] = order_id
         verdict = evaluate(self.db, order, Proposal(name, args), self.limits,
-                           now=self.clock.now, calendar=self.calendar, releasing_id=item.id)
+                           now=now, calendar=self.calendar, releasing_id=item.id)
         if verdict.deny:
             self.audit("release_denied", work_order=order_id, rule_ids=verdict.rules,
                        denial=verdict.deny, explanation=verdict.explanation)
             raise ValueError("Action no longer passes policy")
+        if verdict.release_at > now:
+            return DeferredRelease(verdict.release_at)
         if name == "dispatch_vendor":
             if order["state"] not in {State.TRIAGED, State.DISPATCHED} or order["quote_cents"]:
                 raise ValueError("The work order no longer needs a dispatch")
