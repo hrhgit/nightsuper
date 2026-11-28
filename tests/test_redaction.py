@@ -41,7 +41,8 @@ async def test_reading_and_independent_evidence_share_aliases_without_persisting
     fake = FakeModel(reader("other", category="unknown"), checks={"filed_reader": [reading]})
     runner = setup_run(tmp_path, fake)
     try:
-        await runner._intake(mail(f"The passphrase is {secret}"), ".eml", "email")
+        await runner._intake(mail(f"The passphrase is {secret}"), ".eml", "email",
+                             filename="22-courtyard-key-note.eml")
         assert [role for role, _ in fake.requests] == ["reader", "filed_reader", "filed_reader"]
         for _, request in fake.requests:
             assert "⟦S1⟧" in json.loads(request["content"])["input"]
@@ -49,6 +50,7 @@ async def test_reading_and_independent_evidence_share_aliases_without_persisting
         text = (tmp_path / "trace.jsonl").read_text()
         assert secret not in text and "⟦S1⟧" not in text
         assert '"classes":{"passphrase":1}' in text
+        assert '"filename":"22-courtyard-key-note.eml"' in text
     finally:
         close(runner)
 

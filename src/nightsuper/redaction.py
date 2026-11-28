@@ -157,7 +157,7 @@ class RedactedModel:
     def intake(self, incoming, *, protected=()):
         scope = Redaction((*self.protected, *protected), getattr(self.audit, "redactions", ()))
         decoded = incoming.decoded
-        for text in (incoming.text, decoded.name, decoded.address, incoming.filename or "", *decoded.reply_to):
+        for text in (incoming.text, decoded.name, decoded.address, *decoded.reply_to):
             scope.collect(text)
         self.active = self.audit.active_redaction = scope
         self.audit.active_input = incoming.id
