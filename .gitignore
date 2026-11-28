@@ -29,3 +29,8 @@ var/
 !/traces/live-S[1-9].jsonl
 !/traces/live-S8s.jsonl
 !/traces/live-S11*.jsonl
+
+# Public aggregate evaluation inputs
+!/tests/hpd-eval/data/
+!/tests/hpd-eval/data/combos.csv
+!/tests/hpd-eval/data/SOURCE.md
