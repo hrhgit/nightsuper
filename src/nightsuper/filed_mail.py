@@ -631,16 +631,19 @@ def appointment_conflicts(times, slots, zone, options=()):
             continue
         if start is not None and end is not None:
             yield finding("invalid_calendar", where, "The attached start and end do not match any offered range.")
-    for role, prop, edge in (("start", "DTSTART", 0), ("end", "DTEND", 1)):
+    for role, prop, edges in (("start", "DTSTART", (0,)), ("end", "DTEND", (1,)),
+                              ("alternative", None, (0, 1))):
+        if prop is None and not options:
+            continue
         body = [(where, value) for kind, value, where in times if kind == role]
-        offered = [(option[2], option[edge]) for option in options]
+        offered = [(option[2], option[edge]) for option in options for edge in edges]
         if options:
             body = [(where, value) for where, value in body
                     if all(matches_time(value, option, zone) is False for _, option in offered)]
             if body:
                 body += offered
-        attached = [(f"{where}, {prop}", (start, end)[edge]) for where, start, end in slots
-                    if (start, end)[edge] is not None] if not options else []
+        attached = [(f"{where}, {prop}", (start, end)[edges[0]]) for where, start, end in slots
+                    if (start, end)[edges[0]] is not None] if not options else []
         alternatives = list(dict.fromkeys(body + attached))
         if any(matches_time(first, second, zone) is False for i, (_, first) in enumerate(alternatives)
                for _, second in alternatives[i + 1:]):

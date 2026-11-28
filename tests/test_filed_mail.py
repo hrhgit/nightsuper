@@ -920,16 +920,20 @@ async def test_masked_record_addend_cannot_enter_bill_arithmetic(tmp_path):
         close(runner)
 
 
-def test_standalone_start_cannot_disagree_with_verified_options():
+@pytest.mark.parametrize("role", ["start", "alternative"])
+def test_standalone_start_cannot_disagree_with_verified_options(role):
     from datetime import time
     from zoneinfo import ZoneInfo
 
     from nightsuper.filed_mail import appointment_conflicts
 
     findings = list(appointment_conflicts(
-        [("start", time(11), "Body line 3")], [], ZoneInfo("America/Los_Angeles"),
+        [(role, time(11), "Body line 3")], [], ZoneInfo("America/Los_Angeles"),
         [(time(9), time(10), "Body line 2")],
     ))
     (conflict,) = findings
     assert conflict["kind"] == "invalid_calendar"
-    assert {item["value"] for item in conflict["values"]} == {"09:00:00", "11:00:00"}
+    expected = {"09:00:00", "11:00:00"}
+    if role == "alternative":
+        expected.add("10:00:00")
+    assert {item["value"] for item in conflict["values"]} == expected
