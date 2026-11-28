@@ -368,3 +368,18 @@ async def test_booking_withdrawal_voids_an_unsent_booking_confirmation(make_runn
     await ingest(runner, identifier, "I am no longer available.")
     assert runner.db.execute("SELECT status FROM outbox WHERE id=?", (key,)).fetchone()[0] == "voided"
     assert identifier in runner.dirty
+
+
+async def test_invoiced_order_rechecks_payment_after_a_lower_quote(make_runner):
+    runner = make_runner(reader("invoice", amount=98, account="0000011201"), reader("quote", amount=70))
+    identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
+    await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
+    key = runner.outbox.queue(runner.clock.now, identifier, "create_pending_payment",
+                              dict(invoice_id=runner.db.execute("SELECT id FROM invoices").fetchone()[0]))
+    await ingest(runner, identifier, "The revised estimate is $70.", vendor=True)
+    assert runner.db.execute("SELECT status FROM outbox WHERE id=?", (key,)).fetchone()[0] == "voided"
+    assert tuple(runner.db.execute("SELECT status,hold_reason FROM invoices").fetchone()) == (
+        "held", "amount_exceeds_quote_or_unverified")
+    await runner._plan_order(identifier)
+    assert events(runner, "owner_action_required")[0]["reason_code"] == "conflicting_facts"

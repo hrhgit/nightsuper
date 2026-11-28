@@ -515,6 +515,8 @@ class Runner:
                     self.db.execute("UPDATE work_orders SET quote_cents=? WHERE id=?", (price, order_id))
                     self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? "
                                     "AND reason='vendor_response'", (order_id,))
+                if order["state"] == State.INVOICED:
+                    self._recheck_unpaid_invoice(order_id)
         elif (sender["role"] == "tenant" and (reading.message_kind == "availability" or
                    reading.message_kind == "slot_reply" and reading.time_windows)
               and not needs_details(self.db, self.orders.get(order_id))):
@@ -746,6 +748,25 @@ class Runner:
             finally:
                 self.audit.active_order = None
         return amount, bank_hash, last4, reason
+
+    def _recheck_unpaid_invoice(self, order_id):
+        order = self.orders.get(order_id)
+        invoices = self.db.execute("SELECT * FROM invoices WHERE work_order=? AND status='verified'",
+                                   (order_id,)).fetchall()
+        held = set()
+        for invoice in invoices:
+            reason = invoice_hold_reason(self.db, order, invoice, self.limits)
+            if reason:
+                with self.db:
+                    self.db.execute("UPDATE invoices SET status='held',hold_reason=? WHERE id=?",
+                                    (reason, invoice["id"]))
+                held.add(invoice["id"])
+                self.audit("invoice_held", work_order=order_id, rule="R3",
+                           invoice_id=invoice["id"], amount_cents=invoice["amount_cents"],
+                           reason_code=reason, note="revised quote; held for owner")
+        if held:
+            self._void_queued(order_id, {"create_pending_payment": lambda payload: payload["invoice_id"] in held})
+            self.orders.transition(order_id, State.HELD)
 
     def _register_invoice(self, order, incoming, reading, facts):
         order_id = order["id"]
