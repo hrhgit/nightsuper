@@ -9,21 +9,78 @@ STYLE = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.I | re.S)
 RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 AT_RULE = re.compile(r"@[-a-z]+", re.I)
 IMPORTANT = re.compile(r"!\s*important\s*$", re.I)
-ZERO = re.compile(r"(?:0(?:\.0+)?)(?:px|em|rem|pt|%)?")
+NUMBER = r"[+-]?(?:[0-9]*\.[0-9]+|[0-9]+\.?[0-9]*)(?:e[+-]?[0-9]+)?"
+LENGTH = re.compile(rf"({NUMBER})(?:[a-z]+|%)?")
+VARIABLE = re.compile(r"(?i:var)\(\s*(--[\w-]+)\s*(?:,\s*(.*))?\)", re.S)
+VISIBILITY = {
+    "display", "visibility", "opacity", "font-size", "height", "width", "overflow",
+    "left", "top", "text-indent", "color", "background", "background-color",
+    "content-visibility", "overflow-x", "overflow-y", "max-height", "max-width",
+    "-webkit-text-fill-color",
+}
+UNSUPPORTED_VISIBILITY = {
+    "all", "animation", "animation-name", "clip", "clip-path", "filter", "font",
+    "inset", "inset-block", "inset-inline", "mask", "mask-image", "offset-path",
+    "scale", "text-size-adjust", "transform", "translate", "-webkit-clip-path",
+    "-webkit-mask", "-webkit-mask-image", "-webkit-text-size-adjust", "zoom",
+}
 OFFSCREEN = re.compile(r"-[0-9]{3,}(?:px|em|rem|%)?")
 
 
 def declarations(value):
     result = {}
-    for part in value.split(";"):
+    for part in re.sub(r"/\*.*?\*/", "", value, flags=re.S).split(";"):
         if ":" not in part:
             continue
         key, setting = part.split(":", 1)
-        key = key.strip().lower()
+        key = key.strip()
+        if not key.startswith("--"):
+            key = key.lower()
         important = IMPORTANT.search(setting)
         if important or not result.get(key, (False, ""))[0]:
-            result[key] = (bool(important), setting[:important.start() if important else None].strip().lower())
+            result[key] = (bool(important), setting[:important.start() if important else None].strip())
     return result
+
+
+def resolve_value(value, variables, *, preserve_case=False):
+    seen = set()
+    while match := VARIABLE.fullmatch(value):
+        name, fallback = match.groups()
+        if name in seen:
+            return None
+        seen.add(name)
+        value = variables.get(name, fallback)
+        if not value:
+            return None
+    return value.strip() if preserve_case else value.strip().lower()
+
+
+def css_visibility(cascade, inherited):
+    variables = dict(inherited)
+    # Resolve at the defining element, before child overrides are applied.
+    defined = {key: value for key, (_, value) in cascade.items() if key.startswith("--")}
+    definitions = variables | defined
+    variables.update({key: resolve_value(value, definitions, preserve_case=True)
+                      for key, value in defined.items()})
+    values, uncertain = {}, False
+    for key, (_, value) in cascade.items():
+        if key in UNSUPPORTED_VISIBILITY or "\\" in key:
+            uncertain = True
+        if key not in VISIBILITY:
+            continue
+        value = resolve_value(value, variables)
+        if (value is None or not re.fullmatch(r"[a-z0-9#%.+ -]+", value)
+                and value not in {"rgb(255,255,255)", "rgb(0,0,0)", "rgb(255, 255, 255)", "rgb(0, 0, 0)"}
+                or value in {"revert", "revert-layer"}):
+            uncertain = True
+        else:
+            values[key] = value
+    return values, variables, uncertain
+
+
+def is_zero(value):
+    match = LENGTH.fullmatch(value)
+    return match is not None and float(match[1]) <= 0
 
 
 def colour(value):
@@ -47,10 +104,12 @@ class HtmlInput(HTMLParser):
                 self.unknown_stylesheet = True
             for group, body in RULE.findall(style):
                 for selector in stylesheet_selectors(group):
-                    compiled = compile_selector(selector)
+                    root = selector.strip().lower() == ":root"
+                    compiled = compile_selector("html" if root else selector)
                     target = compiled or uncertain_subject(selector)
+                    priority = (0, 0, 1, 0) if root else (0, *specificity(target))
                     self.styles.append((target, declarations(body), conditional or compiled is None,
-                                        (0, *specificity(target))))
+                                        priority, root))
         self.feed(source)
         self.close()
 
@@ -65,8 +124,8 @@ class HtmlInput(HTMLParser):
             if value and (key in {"alt", "title"} or key.startswith("data-")
                           or (tag == "meta" and key == "content")):
                 self.hide(f"<{tag}> {key} attribute", value)
-        inherited = self.stack[-1] if self.stack else ("", False, "", "#ffffff", "#000000", {}, False)
-        _, parent_hidden, parent_tag, background, foreground, _, uncertain = inherited
+        inherited = self.stack[-1] if self.stack else ("", False, "", "#ffffff", "#000000", {}, False, {})
+        _, parent_hidden, parent_tag, background, foreground, _, uncertain, variables = inherited
         elements = [(item[0], item[5]) for item in self.stack] + [(tag, attrs)]
         uncertain |= self.unknown_stylesheet
         cascade = {}
@@ -77,26 +136,31 @@ class HtmlInput(HTMLParser):
                 if key not in cascade or rank >= cascade[key][0]:
                     cascade[key] = (rank, value)
 
-        for selector, style, unknown, priority in self.styles:
-            if matches(selector, elements):
+        for selector, style, unknown, priority, root in self.styles:
+            if (len(elements) == 1 if root else matches(selector, elements)):
                 if unknown:
                     uncertain = True
                 else:
                     apply(style, priority)
         apply(declarations(attrs.get("style", "")), (1, 0, 0, 0))
-        css = {key: value for key, (_, value) in cascade.items()}
+        css, variables, unresolved = css_visibility(cascade, variables)
+        uncertain |= unresolved
         background = colour(css.get("background-color", css.get("background", background)))
         foreground = colour(css.get("color", foreground))
         hidden = (uncertain or parent_hidden or "hidden" in attrs or css.get("display") == "none"
                   or css.get("visibility") in {"hidden", "collapse"}
-                  or any(ZERO.fullmatch(css.get(key, "")) for key in ("font-size", "opacity"))
-                  or (ZERO.fullmatch(css.get("height", "")) and css.get("overflow") == "hidden")
-                  or (ZERO.fullmatch(css.get("width", "")) and css.get("overflow") == "hidden")
+                  or css.get("content-visibility") == "hidden"
+                  or any(is_zero(css.get(key, "")) for key in ("font-size", "opacity"))
+                  or (css.get("overflow-y", css.get("overflow")) in {"hidden", "clip"}
+                      and any(is_zero(css.get(key, "")) for key in ("height", "max-height")))
+                  or (css.get("overflow-x", css.get("overflow")) in {"hidden", "clip"}
+                      and any(is_zero(css.get(key, "")) for key in ("width", "max-width")))
                   or any(OFFSCREEN.fullmatch(css.get(key, "")) for key in ("left", "top", "text-indent"))
-                  or foreground == background)
+                  or foreground in {background, "transparent", "#0000", "#00000000"}
+                  or css.get("-webkit-text-fill-color") == "transparent")
         ignored = tag if tag in NON_RENDERED else parent_tag
         if tag not in VOID:
-            self.stack.append((tag, bool(hidden), ignored, background, foreground, attrs, uncertain))
+            self.stack.append((tag, bool(hidden), ignored, background, foreground, attrs, uncertain, variables))
         if tag == "table":
             rows = []
             self.table_stack.append(rows)
@@ -128,7 +192,7 @@ class HtmlInput(HTMLParser):
             self.hide("HTML comment", data)
 
     def handle_data(self, data):
-        tag, hidden, ignored, _, _, _, uncertain = self.stack[-1] if self.stack else ("", False, "", "", "", {}, False)
+        tag, hidden, ignored, _, _, _, uncertain, _ = self.stack[-1] if self.stack else ("", False, "", "", "", {}, False, {})
         uncertain |= self.unknown_stylesheet
         if ignored != "style" and data.strip():
             if hidden or ignored or uncertain:
