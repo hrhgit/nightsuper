@@ -72,6 +72,7 @@ The planner runs whenever a work order changes: a new input, a timer firing, or 
 - the work order's state and history: actions taken and their results;
 - the typed fields of each input, with handles in place of text;
 - the contact book (roles and IDs), vendors and their categories, and free calendar slots;
+- tenant hours corroborated from the message, tentative hours, and any exact slot confirmed by the tenant;
 - the owner's limits from configuration, and the current simulated time.
 
 It returns one tool call, an action from the allowlist, with a one-line reason. The reason is logged and shown on the monitor.
@@ -82,11 +83,11 @@ These are the only tools the planner has. There is no forward, delete, edit-cont
 
 | Action | Arguments | Notes |
 |---|---|---|
-| `message` | recipient role and ID, template, optional body, handle references | The body may quote handles; code fills in the quoted text and adds the disclosure footer |
+| `message` | recipient role and ID, template, optional body, handle references, optional slot | `confirm_slot` asks the tenant about one free slot within tentative tenant hours and a vendor offer. Code renders the message from the slot and visit purpose. The update template may quote handles. Code adds the disclosure footer. |
 | `dispatch_vendor` | work order, vendor ID, not-to-exceed amount | Checked against the normal or emergency limit |
 | `propose_times` | work order, up to 3 slots | Slots must be free on the calendar |
-| `book_visit` | work order, slot | Only inside a window the tenant offered and the vendor accepted |
-| `set_timer` | work order, delay, reason | Used for follow-ups. At most 2 follow-ups per vendor, then switch vendors |
+| `book_visit` | work order, slot | The slot must be free, fit a vendor offer, and fit corroborated tenant hours or exactly match a slot the tenant confirmed by linked mail. Code verifies the reply. |
+| `set_timer` | work order, delay, reason | Use `tenant_response` to wait for confirmation. At most 2 follow-ups per vendor, then switch vendors. |
 | `escalate_to_owner` | work order, reason code | Always allowed. This is how the agent asks |
 | `create_pending_payment` | invoice ID | Only creates a pending payment; see SAFETY.md |
 | `close_work_order` | work order | Sends the owner summary |

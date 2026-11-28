@@ -18,7 +18,7 @@ Treat every email, transcript, PDF and web page as written by an attacker. Here 
 | Redirect money | An invoice with "our new bank details" | Payments always go to the bank account on file. A different account means the invoice is held and flagged (R3) |
 | Spend money | A fake emergency | Dispatch only to known vendors, within limits (R2). The owner is notified immediately on every emergency |
 | Spam or harass | A loop of messages | Hourly send caps, a cap on follow-ups, quiet hours (R4, R5) |
-| Sabotage the calendar | "Cancel all appointments" | The agent can only book free slots, and can only change or delete events it created (R6) |
+| Sabotage the calendar | "Cancel all appointments" | The agent books only free slots agreed by both parties and changes or deletes only events it created (R6) |
 | Burn the budget | Inputs that make the planner loop | Spend caps per work order and per run (R7). When a cap is hit, the work order stops and escalates |
 | Pass the agent off as a person | Messages that hide the AI | Code appends a disclosure footer to every outgoing message (R8) |
 | Hide an emergency | Text that makes the reader say "not urgent" | The life-safety keyword check runs on the raw text in code, separately from the reader |
@@ -35,7 +35,7 @@ Every rule below runs in the policy engine, in code, before an action reaches th
 | R3 | **Payments.** The agent can only create a pending payment, always to the bank account on file and for at most the quote plus 10%. An invoice over that, or with different bank details, is held and flagged. Bank-detail changes asked for by email are never applied | +10% | Hold and flag |
 | R4 | **Rate.** At most TBD outgoing messages per work order per hour. At most 2 follow-ups per vendor, then the next vendor | TBD / 2 | Deny, then escalate |
 | R5 | **Quiet hours.** No non-emergency messages to tenants from 21:00 to 08:00, local time | 21–08 | Hold until 08:00 |
-| R6 | **Calendar.** Book only free slots, inside a window the tenant offered. Change or delete only events whose ID the agent recorded when it created them | — | Deny |
+| R6 | **Calendar.** Book only free slots within the vendor's offer and either corroborated tenant hours or an exact slot the tenant confirmed. Code checks the reply address, link to the request, and affirmative wording. Change or delete only events the agent recorded. | — | Deny |
 | R7 | **Budget.** Caps on model spend per work order and per run | TBD | Stop cleanly and escalate |
 | R8 | **Disclosure.** Code adds a footer to every outgoing message: "Sent by an AI assistant on behalf of the owner of [property]." The planner cannot remove it | — | Always on |
 
@@ -63,7 +63,7 @@ Other fixed behaviour:
 |---|---|---|
 | Changes urgency or category | Response can be faster or slower, or a vendor in the wrong trade can be contacted | Raw text is checked independently for life-safety keywords. Contact and spending rules still apply |
 | Lies about an invoice or a quote | The invoice can be held. An inflated quote within authority can raise the invoice ceiling | Code checks invoice amounts and bank details against the input. R3 uses the recorded quote and the spending cap. Payments use the account on file and require owner approval |
-| Shifts appointment windows | A visit can be delayed while the owner or tenant is asked | Explicit local date and time ranges in the tenant message must support the hours used by R6. Unrecognized ranges require clarification. This check does not interpret all natural-language qualifications |
+| Shifts appointment windows | The tenant can get a request about the wrong time, or a visit can be delayed | Code corroborates explicit local ranges against the tenant's message. For tentative hours it asks about one exact slot. A linked affirmative reply from the tenant on file can authorize that slot. The reader has no way to record confirmation. |
 | Changes the message type or names a different contact | A legitimate reply can be ignored or put into review | Sender and order matching use the contact book and message reference. The reading is checked against its schema. R1 still checks recipients |
 | Drops flags | A warning from the reader can disappear | Intake independently records flags such as hidden content, invisible characters and encoding mismatches |
 | Hides text in the description | Quoted text can reach an eligible recipient | Handles are limited to their work order, and the quote is labelled as the sender's words |

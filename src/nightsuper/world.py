@@ -82,6 +82,7 @@ class Delivery(Spec):
     text: str
     at: AwareDatetime | None = None
     after_seconds: int | None = None
+    after_visit_seconds: int | None = None
     trigger: Trigger | None = None
     via: Literal["drop", "mail"]
     invoice_lines: list[str] | None = None
@@ -91,10 +92,14 @@ class Delivery(Spec):
 
     @model_validator(mode="after")
     def validate_schedule(self):
-        if (self.at is None) == (self.after_seconds is None):
-            raise ValueError("delivery requires one absolute time or relative delay")
+        if sum(value is not None for value in (self.at, self.after_seconds, self.after_visit_seconds)) != 1:
+            raise ValueError("delivery requires one schedule")
         if self.after_seconds is not None and (self.trigger is None or self.after_seconds < 0):
             raise ValueError("relative delay requires an outbound trigger")
+        if self.after_visit_seconds is not None and (
+                self.after_visit_seconds < 0 or self.trigger is None or
+                self.trigger.template not in {"vendor_confirmation", "vendor_reschedule_confirmation"}):
+            raise ValueError("visit-relative delay requires a vendor confirmation")
         if self.via != "mail" and self.invoice_lines is not None:
             raise ValueError("invoice attachments require mail")
         if self.confirmation and (self.via != "mail" or not self.trigger
@@ -156,12 +161,18 @@ class Script:
         for at, identifier, reference in state["scheduled"]:
             self.clock.schedule(datetime.fromisoformat(at), (deliveries[identifier], reference))
 
-    def sent(self, template: str, recipient: str, work_order: str, outbound_id: str | None = None) -> None:
+    def sent(self, template: str, recipient: str, work_order: str, outbound_id: str | None = None,
+             *, visit_end: datetime | None = None) -> None:
         for delivery in self.remaining.copy():
             if delivery.trigger != Trigger(template=template, recipient=recipient):
                 continue
             self.remaining.remove(delivery)
-            due = delivery.at or self.clock.now + timedelta(seconds=delivery.after_seconds)
+            if delivery.after_visit_seconds is not None:
+                if visit_end is None:
+                    raise ValueError("visit-relative delivery needs a booked end time")
+                due = max(self.clock.now, visit_end + timedelta(seconds=delivery.after_visit_seconds))
+            else:
+                due = delivery.at or self.clock.now + timedelta(seconds=delivery.after_seconds)
             if delivery.confirmation == "silent":
                 continue
             reference = (f"{work_order} [slot:{outbound_id}]" if delivery.confirmation else work_order)

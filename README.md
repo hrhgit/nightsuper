@@ -116,6 +116,7 @@ Details are in [SAFETY.md](SAFETY.md).
 | S8 | Vague message ("it's beeping again") |
 | S9 | Two tenants report the same leak (deduplication) |
 | S10 | The full Trap Pack |
+| S11 | Natural tenant hours. S11b asks the tenant to confirm a tentative slot before booking. |
 
 ## Honest limits
 

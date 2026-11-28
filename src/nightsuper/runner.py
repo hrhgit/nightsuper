@@ -584,7 +584,7 @@ class Runner:
         self.audit("budget_reached", work_order=order_id, rule_ids=["R7"],
                    scope="order" if order_id else "run", note=str(error))
 
-    def _send(self, item, contact, subject, text, template):
+    def _send(self, item, contact, subject, text, template, *, visit_end=None):
         message = EmailMessage()
         message["From"] = self.property.inbox
         message["To"] = contact.email
@@ -593,7 +593,7 @@ class Runner:
         message["X-NightSuper-Run"] = self.audit.run_id
         message.set_content(disclose(text, self.property.name))
         self.mail.send(message, contact.email)
-        self.script.sent(template, contact.id, item.work_order, item.id)
+        self.script.sent(template, contact.id, item.work_order, item.id, visit_end=visit_end)
         return dict(template=template, recipient_id=contact.id, to=contact.email, subject=subject)
 
     def _execute(self, item: Outbound) -> dict:
@@ -718,7 +718,10 @@ class Runner:
                 row = self.db.execute("SELECT description FROM inputs WHERE '$T' || id = ? "
                                       "AND work_order = ?", (handle, item.work_order)).fetchone()
                 body += f"\n\nSender's words: {row['description']}"
-        return self._send(item, self.property.contact(data["recipient_id"]), subject, body, template)
+        visit_end = (datetime.fromisoformat(order["slot_end"])
+                     if template in {"vendor_confirmation", "vendor_reschedule_confirmation"} else None)
+        return self._send(item, self.property.contact(data["recipient_id"]), subject, body, template,
+                          visit_end=visit_end)
 
     def _summary(self, order):
         order_id = order["id"]

@@ -1,0 +1,39 @@
+id: S11b
+starts_at: 2026-11-30T10:00:00-08:00
+deliveries:
+  - id: dripping-tap
+    sender: tenant-2a
+    via: drop
+    at: 2026-11-30T10:00:00-08:00
+    subject: Dripping tap
+    text: >
+      The kitchen tap in unit 2A keeps dripping into the basin. Tomorrow afternoon works, or any time Thursday evening.
+  - id: offer
+    sender: rapidflow
+    via: mail
+    trigger: {template: dispatch, recipient: rapidflow}
+    after_seconds: 0
+    subject: "Visit offer for {reference}"
+    text: >
+      Estimate $160. We can come Tuesday December 1 from 14:30 to 15:30 Pacific
+      or Thursday December 3 from 17:30 to 18:30 Pacific.
+  - id: tenant-reply
+    sender: tenant-2a
+    via: mail
+    trigger: {template: confirm_slot, recipient: tenant-2a}
+    after_seconds: 60
+    subject: "Re: {reference}"
+    text: "Fixture response."
+    confirmation: confirms
+  - id: invoice
+    sender: rapidflow
+    via: mail
+    trigger: {template: vendor_confirmation, recipient: rapidflow}
+    after_visit_seconds: 600
+    subject: "Tap repair completed for {reference}"
+    text: The tap repair is complete. Invoice attached.
+    invoice_lines:
+      - Rapidflow Plumbing invoice TAP-11
+      - "Work order: {reference}"
+      - "Total due: $160.00"
+      - "Payee bank account: 0000011201"
