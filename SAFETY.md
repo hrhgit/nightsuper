@@ -81,7 +81,7 @@ The web monitor at `http://localhost:8080` updates as events happen:
 - cost so far per work order and for the run, against the budget;
 - the **Stop** and **Resume** buttons, and the **Send as tenant / vendor** box.
 
-`make watch` shows the same event stream in a terminal.
+`make watch` shows the same event stream in a terminal. The monitor has no approval or state-edit endpoint. It can start, stop, resume, skip, or send a sandbox message. Pending payments display a bank command for the owner. The page inserts every message, field and reason as text. The event stream escapes markup characters, and raw bodies are fetched into collapsed text blocks.
 
 ## Kill switch
 

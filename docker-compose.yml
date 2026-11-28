@@ -47,7 +47,9 @@ services:
 
   agent:
     <<: *app
-    command: ["python", "-m", "nightsuper", "idle"]
+    command: ["uvicorn", "nightsuper.monitor:app", "--host", "0.0.0.0", "--port", "8080"]
+    ports:
+      - "127.0.0.1:8080:8080"
     depends_on:
       mailpit:
         condition: service_healthy
@@ -71,6 +73,7 @@ services:
       - ./inbox:/app/inbox
       - ./traces:/app/traces
       - ./data/runs:/app/data
+      - ./data/replays:/app/replays:ro
       - bank-agent-token:/run/bank-agent:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import os; os.kill(1, 0)"]

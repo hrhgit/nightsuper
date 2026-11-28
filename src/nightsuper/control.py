@@ -22,7 +22,10 @@ async def serve_run(runner, port=CONTROL_PORT, *, ready=None):
             first = request_line.split()[:2]
             while await reader.readline() not in {b"", b"\r\n", b"\n"}:
                 pass
-            if first != [b"POST", b"/stop"]:
+            if first == [b"POST", b"/skip"] and not requested and not run_task.done():
+                jumped = getattr(runner, "skip", lambda: False)()
+                status, result = "200 OK", {"jumped": jumped}
+            elif first != [b"POST", b"/stop"]:
                 status, result = "404 Not Found", {"error": "Use POST /stop"}
             elif requested or run_task.done():
                 status, result = "409 Conflict", {"error": "Run is already stopping or finished"}

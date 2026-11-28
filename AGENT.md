@@ -100,6 +100,12 @@ Every proposal is checked in code before anything happens. There are eight rule 
 
 Allowed actions that touch the outside world (mail, calendar, bank) go into the outbox. Each item has an idempotency key and a release time of now plus `HOLD_SECONDS`. A worker sends items at their release time. The kill switch voids everything not yet sent; see SAFETY.md.
 
+### Monitor, open sessions and replay
+
+The loopback monitor streams the JSONL events and reads work orders, timers and the outbox from the agent's SQLite state. Send-as delivers mail through the ordinary Mailpit inbox. Open sessions use real time and a scripted vendor with a fixed quote. Skip advances to the next reminder, held release or delivery. Stop and Resume use the existing run controls.
+
+Replay runs a recorded provider in fresh sandbox services with no model network access. It compares actions, policy decisions, sends, holds, state changes and owner actions. Replay prints the first difference and exits nonzero. Paced replay appears in the same monitor.
+
 ### Work-order states
 
 ```

@@ -4,6 +4,8 @@ services:
   radicale:
     ports: !reset []
   agent:
+    command: ["python", "-m", "nightsuper", "idle"]
+    ports: !reset []
     image: ${TRAP_AGENT_IMAGE:-nightsuper:local}
     volumes: !override
       - ${TRAP_SANDBOX:?}/inbox:/app/inbox

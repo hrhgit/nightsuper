@@ -44,7 +44,7 @@ class Runner:
     def __init__(self, *, db, clock: SimClock, script: Script, property_: Property,
                  mail: MailAdapter, calendar: CalendarAdapter, bank: BankAdapter,
                  model: ModelClient, audit, limits, hold_seconds: int, drop: Path, raw: Path,
-                 hold_wall_seconds: float = 0):
+                 hold_wall_seconds: float = 0, realtime: bool = False):
         self.db, self.clock, self.script, self.property = db, clock, script, property_
         self.mail, self.calendar, self.bank, self.model = mail, calendar, bank, model
         self.audit, self.limits, self.drop, self.raw = audit, limits, drop, raw
@@ -59,6 +59,7 @@ class Runner:
         self.budget_stop = False
         self.hold_wall_seconds = hold_wall_seconds
         self.resuming = False
+        self.realtime = realtime
         with self.db:
             if "filename" not in {row["name"] for row in self.db.execute("PRAGMA table_info(inputs)")}:
                 self.db.execute("ALTER TABLE inputs ADD COLUMN filename TEXT")
@@ -129,6 +130,9 @@ class Runner:
             if self.hold_wall_seconds and outbox_due and outbox_due > self.clock.now and all(
                     due is None or outbox_due <= due for due in (timer_due, self.clock.next_due)):
                 await asyncio.sleep(self.hold_wall_seconds)
+            if self.realtime:
+                await asyncio.sleep(0.5)
+                continue
             if not self.clock.jump(outbox_due, timer_due):
                 break
 
@@ -136,6 +140,15 @@ class Runner:
         if (any(state not in {State.CLOSED, State.ESCALATED} for state in states)
                 or self.db.execute("SELECT 1 FROM outbox WHERE status='failed'").fetchone()):
             raise RunIncomplete(f"Work did not finish successfully ({', '.join(states) or 'no work order'})")
+
+    def skip(self):
+        if not self.realtime:
+            return False
+        jumped = self.clock.jump(self.orders.next_timer(), self.outbox.next_due())
+        if jumped:
+            self.checkpoint()
+            self.audit("clock_skipped")
+        return jumped
 
     def checkpoint(self, status="running"):
         save_runtime(self.db, self.script.scenario.id, self.clock.now, self.script.save(), status=status)

@@ -62,4 +62,13 @@ replay:
 	sh containers/replay.sh "$(TRACE)"
 
 demo-replay:
-	REPLAY_PACE=1.5 $(MAKE) replay TRACE=traces/live-S1.jsonl
+	docker compose --env-file /dev/null build agent
+	docker compose up -d --no-recreate --wait
+	REPLAY_PACE=1.5 sh containers/replay.sh traces/live-S1.jsonl
+
+.PHONY: sandbox watch
+sandbox:
+	docker compose exec -T agent python -m nightsuper run OPEN
+
+watch:
+	docker compose exec -T agent python -m nightsuper.monitor

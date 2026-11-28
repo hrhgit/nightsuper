@@ -102,6 +102,14 @@ Details are in [SAFETY.md](SAFETY.md).
 - **Kill switch.** It cancels in-flight model and tool calls, voids everything still in the outbox, and freezes timers. Resuming does not repeat anything.
 - **Audit trail.** Every step goes into a JSONL trace. `make replay` re-runs a trace with the recorded model outputs and checks that the actions come out the same.
 
+## Try it yourself
+
+Run `make up` and open the [local monitor](http://127.0.0.1:8080). Use **Open session** or run `make sandbox`, then use **Send as** to send a tenant report or a vendor reply through Mailpit. The vendor script offers a slot on the next business morning and sends an invoice after the visit. **Skip to next timer** advances to the next reminder, release, or delivery. Send-as uses the live model and consumes API credit. `make watch` reads the same event stream in the terminal.
+
+## No API key?
+
+Run `make replay TRACE=traces/live-S1.jsonl` to check a recording in a fresh sandbox. Run `make demo-replay` for a paced S1 replay in the [monitor](http://127.0.0.1:8080). Replay has no model network access and costs $0.00.
+
 ## Scenarios
 
 | ID | What happens |

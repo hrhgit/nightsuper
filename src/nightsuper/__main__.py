@@ -5,6 +5,7 @@ import os
 import re
 import sys
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -62,9 +63,15 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
             raise ValueError("Only a stopped run can be resumed.")
         scenario_id = saved["scenario"] if saved else selection
         property_ = Property.model_validate(read_yaml(Path("config/property.yml")))
-        scenario = load_scenario(Path(os.getenv("NIGHTSUPER_SCENARIO_DIR", "scenarios")), scenario_id, property_)
-        clock = SimClock(scenario.starts_at)
-        script = Script(scenario, clock)
+        realtime = scenario_id == "OPEN"
+        if realtime:
+            from .open_session import OpenScript, RealClock
+            clock = RealClock(datetime.now(UTC))
+            script = OpenScript(clock, limits.time_zone)
+        else:
+            scenario = load_scenario(Path(os.getenv("NIGHTSUPER_SCENARIO_DIR", "scenarios")), scenario_id, property_)
+            clock = SimClock(scenario.starts_at)
+            script = Script(scenario, clock)
         audit = Audit(db, clock, trace, run_id, api_key, resume=resume)
         calendar = CalendarAdapter(db, f"run-{run_id}")
         model = runner = None
@@ -79,7 +86,7 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
                             mail=Mailpit(), calendar=calendar, bank=BankAdapter(), model=model,
                             audit=audit, limits=limits, hold_seconds=hold_seconds,
                             hold_wall_seconds=float(os.getenv("HOLD_WALL_SECONDS") or "0"),
-                            drop=Path("inbox"), raw=state / "raw")
+                            drop=Path("inbox"), raw=state / "raw", realtime=realtime)
             if tape:
                 runner.outbox.key_factory = tape.key
             latest.write_text(run_id)
@@ -89,7 +96,7 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
             else:
                 audit("run_started", scenario=scenario_id, hold_seconds=hold_seconds,
                       run_budget_usd=float(model.budget.run_cap),
-                      mode="replay" if tape else "scripted", note=f"{scenario_id} {run_id}")
+                      mode="replay" if tape else "open" if realtime else "scripted", note=f"{scenario_id} {run_id}")
             status = await serve_run(runner)
             if status == "complete":
                 if db.execute("SELECT 1 FROM work_orders WHERE state='ESCALATED'").fetchone():
