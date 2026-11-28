@@ -1234,13 +1234,14 @@ class Runner:
         elif self.db.execute("SELECT 1 FROM invoices WHERE work_order=?", (order_id,)).fetchone():
             lines.append("The vendor sent an invoice.")
         for row in self.db.execute("""
-            SELECT invoices.*, payments.id AS payment_id FROM invoices
+            SELECT invoices.*, payments.id AS payment_id, payments.status AS payment_status FROM invoices
             LEFT JOIN payments ON payments.invoice_id = invoices.id
             WHERE work_order=? ORDER BY input_id
         """, (order_id,)):
             if row["status"] == "pending":
+                status = "was approved" if row["payment_status"] == "approved" else "is pending your approval"
                 lines.append(f"Repair cost: ${row['amount_cents'] / 100:,.2f}. "
-                             f"Payment {row['payment_id']} is pending your approval.")
+                             f"Payment {row['payment_id']} {status}.")
             elif row["status"] == "held":
                 reason = row["hold_reason"].replace("_", " ")
                 flag = " as suspected fraud" if row["hold_reason"] == "bank_details_changed_or_unverified" else ""

@@ -192,8 +192,10 @@ class BlockedEffect:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("service", ["mail", "calendar", "bank"])
-@pytest.mark.parametrize("outcome", ["accepted", "absent", "unavailable"])
+@pytest.mark.parametrize(("service", "outcome"), [
+    (service, outcome) for service in ("mail", "calendar", "bank")
+    for outcome in ("accepted", "absent", "unavailable")
+] + [("bank", "approved")])
 async def test_blocked_release_stop_latency_and_settlement(tmp_path, service, outcome, monkeypatch):
     from datetime import timedelta
     from time import perf_counter
@@ -204,7 +206,7 @@ async def test_blocked_release_stop_latency_and_settlement(tmp_path, service, ou
     import nightsuper.runner as runner_module
 
     runner = setup_run(tmp_path, object())
-    effect = BlockedEffect(asyncio.get_running_loop(), outcome == "accepted")
+    effect = BlockedEffect(asyncio.get_running_loop(), outcome in {"accepted", "approved"})
     effect.lookup_fails = outcome == "unavailable"
     runner.clock._scheduled.clear()
     runner.script.sent = lambda *args, **kwargs: None
@@ -242,7 +244,8 @@ async def test_blocked_release_stop_latency_and_settlement(tmp_path, service, ou
                        bank_hash=runner.property.contact("rapidflow").bank_hash)
         runner.bank.create_pending = lambda *args, **kwargs: effect.write(
             kwargs.get("idempotency_key", args[1]), receipt)
-        runner.bank.find_payment = lambda key: effect.lookup(key, receipt)
+        settled_receipt = dict(receipt, status="approved") if outcome == "approved" else receipt
+        runner.bank.find_payment = lambda key: effect.lookup(key, settled_receipt)
 
     key = runner.outbox.queue(runner.clock.now, order, action, payload)
     runner.clock.now += runner.outbox.hold
@@ -264,7 +267,9 @@ async def test_blocked_release_stop_latency_and_settlement(tmp_path, service, ou
         await effect.started.wait()
         async with httpx.AsyncClient(trust_env=False) as client:
             await stop(client, port)
-        assert perf_counter() - began < 1
+        elapsed = perf_counter() - began
+        print(f"Blocked {service} ({outcome}): Stop returned in {elapsed * 1000:.1f} ms")
+        assert elapsed < 1
         assert await task == "stopped"
         assert status() == "in_doubt"
         assert not effect.calls
@@ -283,17 +288,20 @@ async def test_blocked_release_stop_latency_and_settlement(tmp_path, service, ou
 
             with pytest.raises(RunIncomplete):
                 await runner.run()
-            assert status() == ("sent" if outcome == "accepted" else "voided")
+            assert status() == ("voided" if outcome == "absent" else "sent")
             assert decisions
         assert len(set(effect.calls)) == len(effect.calls) == (2 if outcome == "absent" else 1)
         if service == "mail":
             assert effect.calls[0] == message_id(key)
-        if outcome == "accepted":
+        if outcome in {"accepted", "approved"}:
             assert runner.orders.get(order)["state"] == {
                 "mail": "DISPATCHED", "calendar": "SCHEDULED", "bank": "PENDING_PAYMENT",
             }[service]
         settled = runner.db.execute("SELECT data FROM events WHERE kind='outbox_settled'").fetchone()
-        assert json.loads(settled[0])["outcome"] == outcome
+        assert json.loads(settled[0])["outcome"] == ("accepted" if outcome == "approved" else outcome)
+        if outcome == "approved":
+            assert runner.db.execute("SELECT status FROM payments").fetchone()[0] == "approved"
+            assert "was approved" in runner._summary(runner.orders.get(order))
     finally:
         effect.unblock.set()
         close(runner)

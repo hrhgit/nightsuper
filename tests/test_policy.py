@@ -222,3 +222,14 @@ def test_tenant_updates_quote_only_the_recipient(order_context):
     update = {**MESSAGE, "template": "update"}
     assert check(db, "message", {**update, "handles": ["$T1"]}).deny is None
     assert check(db, "message", {**update, "handles": ["$T2"]}).deny == "R1"
+
+
+def test_payment_already_approved_before_resume_can_close(order_context):
+    db = order_context
+    state(db, "PENDING_PAYMENT")
+    db.execute("INSERT INTO payments VALUES ('p','invoice',38000,'approved')")
+    add_outbound(db, "create_pending_payment", PAY,
+                 when=NOW - timedelta(seconds=Limits.load().invoice_review_seconds))
+    for template, recipient in (("vendor_confirmation", "v"), ("tenant_confirmation", "t")):
+        add_outbound(db, "message", {"template": template, "recipient_id": recipient})
+    assert check(db, "close_work_order", {"work_order": "wo"}).deny is None

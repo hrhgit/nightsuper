@@ -239,7 +239,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
     if name == "close_work_order":
         has_payment = db.execute("""
             SELECT 1 FROM payments JOIN invoices ON invoices.id=payments.invoice_id
-            WHERE invoices.work_order=? AND payments.status='pending'
+            WHERE invoices.work_order=? AND payments.status IN ('pending','approved')
         """, (order_id,)).fetchone()
         confirmed = confirmation_templates(order)
         confirmation_history = since_booking(sent)
