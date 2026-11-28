@@ -179,7 +179,7 @@ class Redaction:
     def protected_phone(self, value):
         return PHONE.fullmatch(value) or value in self.protected
 
-    def replace_values(self, text, replacement=None):
+    def replace_values(self, text, replacement=None, *, metadata=False):
         if not self.aliases:
             return text
         if not hasattr(self, "_pattern") or self._pattern_size != len(self.aliases):
@@ -197,16 +197,16 @@ class Redaction:
             value = match.group()
             alias = self.aliases[value]
             kind = self.values[alias][1]
-            if kind in {"short_code", "account_like"} and match.start() in money_offsets:
+            if not metadata and kind in {"short_code", "account_like"} and match.start() in money_offsets:
                 return value
-            if replacement and kind in {"url", "address"}:
+            if replacement and not metadata and kind in {"url", "address"}:
                 return value  # The local draft may retain an exact sandbox From address.
             return replacement or alias
 
         return self._pattern.sub(substitute, text)
 
-    def scrub(self, text):
-        return PLACEHOLDER.sub("[redacted]", self.replace_values(text, "[redacted]"))
+    def scrub(self, text, *, metadata=False):
+        return PLACEHOLDER.sub("[redacted]", self.replace_values(text, "[redacted]", metadata=metadata))
 
     def account(self, value):
         original, kind = self.values.get(value, (None, None)) if isinstance(value, str) else (None, None)

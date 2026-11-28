@@ -131,3 +131,24 @@ def test_same_number_in_a_price_and_a_code_is_redacted_by_position():
     result = redaction.replace_values(source)
     assert "$12345678.00" in result
     assert "Entry code: 12345678" not in result
+
+
+@pytest.mark.parametrize("filename", [
+    "case-for-fern@porch.test.txt",
+    "register billing@juniper.test.csv",
+    "handover scan@willow.test.tar.txt",
+])
+async def test_drop_filenames_use_the_same_redaction_in_digest_and_trace(tmp_path, filename):
+    from nightsuper.redaction import ADDRESS
+
+    model = FakeModel(reader("other"), checks={"filed_reader": [filed_reading()]})
+    runner = setup_run(tmp_path, model)
+    try:
+        await runner._intake(b"The courtyard gate was painted.", ".txt", "drop", filename=filename)
+        address = ADDRESS.search(filename).group()
+        (entry,) = runner._digest_entries()
+        assert address not in entry["filename"]
+        assert "[redacted]" in entry["filename"]
+        assert address not in (tmp_path / "trace.jsonl").read_text()
+    finally:
+        close(runner)

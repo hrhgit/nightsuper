@@ -793,7 +793,8 @@ class Runner:
         if embedded:
             flags.append("embedded_instruction")
         self.audit("triage", work_order=order_id, input_id=incoming.id, handle=f"$T{incoming.id}",
-                   sender=incoming.source.partition(":")[2], filename=incoming.filename,
+                   sender=incoming.source.partition(":")[2],
+                   filename=self._model.active.scrub(incoming.filename, metadata=True),
                    category=category, flags=flags, disposition=disposition, reason=reason, **(digest or {}))
 
     def _digest_entries(self):
