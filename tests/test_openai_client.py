@@ -174,14 +174,15 @@ async def test_provider_sdk_does_not_submit_unmetered_retries():
             await model.client.close()
 
 
-async def test_transient_gateway_failure_retries_with_a_separate_reservation(monkeypatch):
+@pytest.mark.parametrize("status", [408, 503])
+async def test_transient_gateway_failure_retries_with_a_separate_reservation(monkeypatch, status):
     import httpx
-    from openai import InternalServerError
+    from openai import APIStatusError
 
     monkeypatch.delenv("READER_MODEL", raising=False)
     monkeypatch.delenv("PLANNER_MODEL", raising=False)
     request = httpx.Request("POST", "https://model-fixture.test/responses")
-    error = InternalServerError("fixture", response=httpx.Response(503, request=request), body=None)
+    error = APIStatusError("fixture", response=httpx.Response(status, request=request), body=None)
     success = SimpleNamespace(status="completed", model="gpt-6-luna", usage=None, output=[], output_text="ok")
     model = GPT("test-placeholder", Mock())
     reserve = Mock(wraps=model.budget.reserve)
@@ -192,6 +193,7 @@ async def test_transient_gateway_failure_retries_with_a_separate_reservation(mon
         result = await model.request("reader", system="Read", content="input", max_tokens=100, effort="low")
         assert result.text == "ok"
         assert create.await_count == model.calls == reserve.call_count == 2
-        assert [call.args[0] for call in model.record.call_args_list].count("model_request") == 2
+        steps = [call.args[0] for call in model.record.call_args_list]
+        assert steps.count("model_request") == steps.count("model_usage_unreported") == 2
     finally:
         await model.client.close()

@@ -141,7 +141,7 @@ class MeteredClient:
                             note=f"{role} HTTP {status}" + (f": {message}" if message else "")
                             if status else f"{role} {type(error).__name__}")
                 failure = f"{self.provider} {role} call failed ({status or type(error).__name__})"
-                unavailable = status is None or status == 429 or status >= 500
+                unavailable = status is None or status in {408, 429} or status >= 500
                 retry_error = dict(role=role, failure=None, model_error=failure, unavailable=unavailable)
                 if unavailable:
                     self._retain_unreported(role, reservation, order_id)
@@ -156,21 +156,25 @@ class MeteredClient:
         result, details = self._result(response, usage)
         if result.failure:
             self.record("model_stop", role=role, stop_reason=result.failure, stop_details=details)
-        try:
-            cost = self._cost(response) if response.usage else Decimal(0)
-        except (KeyError, ValueError):
-            self.record("model_error", role=role, model=response.model, usage=usage,
-                        error="unpriced_usage", note=f"No price for all models in {role} usage")
-            raise BudgetReached("Model returned usage without a configured price.") from None
-        self.budget.add(cost, order_id)
-        self.record("model_usage", role=role, model=response.model, requested_model=model,
-                    usage=usage, cost_usd=float(cost),
-                    run_cost_usd=float(self.cost), stop_reason=result.failure, provider=self.provider,
-                    latency_seconds=round(monotonic() - started, 3))
-        if cost > reservation:
-            self.record("reservation_exceeded", rule_ids=["R7"], reserved_usd=float(reservation),
-                        reported_usd=float(cost))
-            raise BudgetReached("Provider usage exceeded the reserved spend.")
+        if response.usage is None:
+            self._retain_unreported(role, reservation, order_id)
+        else:
+            try:
+                cost = self._cost(response)
+            except (KeyError, ValueError):
+                self._retain_unreported(role, reservation, order_id)
+                self.record("model_error", role=role, model=response.model, usage=usage,
+                            error="unpriced_usage", note=f"No price for all models in {role} usage")
+                raise BudgetReached("Model returned usage without a configured price.") from None
+            self.budget.add(cost, order_id)
+            self.record("model_usage", role=role, model=response.model, requested_model=model,
+                        usage=usage, cost_usd=float(cost),
+                        run_cost_usd=float(self.cost), stop_reason=result.failure, provider=self.provider,
+                        latency_seconds=round(monotonic() - started, 3))
+            if cost > reservation:
+                self.record("reservation_exceeded", rule_ids=["R7"], reserved_usd=float(reservation),
+                            reported_usd=float(cost))
+                raise BudgetReached("Provider usage exceeded the reserved spend.")
         self.budget.check(order_id)
         if isinstance(self.record, Audit):
             from .replay import record_response

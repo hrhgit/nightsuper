@@ -396,3 +396,28 @@ def test_hidden_implicit_html_root_hides_child_and_unwrapped_text(selector):
     result = decode(raw, ".html")
     assert not result.text.strip()
     assert result.hidden_count == 2
+
+
+async def test_missing_provider_usage_preserves_possible_cost(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    runner = setup_run(tmp_path, FakeModel())
+    model = GPT("test-placeholder", runner.audit)
+    resumed = GPT("test-placeholder", runner.audit)
+
+    async def provider(**kwargs):
+        return SimpleNamespace(status="completed", model="gpt-6-luna", usage=None,
+                               output=[], output_text="Fixture reply")
+
+    monkeypatch.setattr(model, "_create", provider)
+    try:
+        await model.request("reader", system="Read", content="A gate needs paint",
+                            max_tokens=1000, effort="low")
+        assert model.cost == 0
+        assert model.budget.unreported > 0
+        resumed.restore_cost(runner.db)
+        assert resumed.budget.unreported == model.budget.unreported
+    finally:
+        await model.client.close()
+        await resumed.client.close()
+        close(runner)
