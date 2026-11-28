@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import ValidationError
 
-from .llm import ModelClient, ModelError
+from .llm import ModelClient, ModelError, strict_schema
 from .reader import Window
 from .world import Spec
 
@@ -65,7 +65,7 @@ TOOLS = {
 }
 TOOL_SPECS = [
     {"name": name, "description": description, "strict": True,
-     "input_schema": model.model_json_schema()}
+     "input_schema": strict_schema(model)}
     for name, (model, description) in TOOLS.items()
 ]
 
@@ -93,16 +93,14 @@ async def plan(client: ModelClient, snapshot: dict, *, before_call=lambda: None)
         reminder = "\nYour previous reply omitted a tool call. Call exactly one tool now." if attempt else ""
         response = await client.request(
             "planner", max_tokens=16000, system=SYSTEM + reminder,
-            messages=[{"role": "user", "content": json.dumps(snapshot)}],
-            output_config={"effort": "medium"}, tools=TOOL_SPECS,
-            tool_choice={"type": "auto", "disable_parallel_tool_use": True},
+            content=json.dumps(snapshot), effort="medium", tools=TOOL_SPECS,
         )
-        if response.stop_reason in {"refusal", "max_tokens"}:
-            raise ModelError(f"Planner failed: {response.stop_reason}")
-        calls = [block for block in response.content if block.type == "tool_use"]
-        if len(calls) == 1:
-            return Proposal(calls[0].name, calls[0].input)
-        if len(calls) > 1:
+        if response.failure:
+            raise ModelError(f"Planner failed: {response.failure}")
+        if len(response.calls) == 1:
+            call, = response.calls
+            return Proposal(call.name, call.arguments)
+        if len(response.calls) > 1:
             raise ModelError("Planner returned multiple tools")
     raise ModelError("Planner did not call a tool after one reminder")
 

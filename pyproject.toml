@@ -9,6 +9,7 @@ dependencies = [
     "fastapi",
     "httpx",
     "icalendar",
+    "openai>=3.60.0",
     "pydantic>=2,<3",
     "pypdf",
     "PyYAML",

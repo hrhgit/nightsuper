@@ -1,11 +1,13 @@
 import asyncio
 import json
 import os
+from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
-from anthropic import APIError, AsyncAnthropic
+from anthropic import APIError as AnthropicError, AsyncAnthropic
+from openai import APIError as OpenAIError, AsyncOpenAI
 
 from .budget import BudgetLedger, BudgetReached, ModelError
 from .world import read_yaml
@@ -14,13 +16,52 @@ DEFAULT_MODEL = "claude-opus-5-5"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
+@dataclass(frozen=True)
+class ToolCall:
+    name: str
+    arguments: dict
+
+
+@dataclass(frozen=True)
+class ModelResult:
+    text: str = ""
+    calls: tuple[ToolCall, ...] = ()
+    failure: str | None = None
+    usage: dict | None = None
+
+
 class ModelClient(Protocol):
-    async def request(self, role: str, **params): ...
+    async def request(self, role: str, *, system: str, content: str, max_tokens: int,
+                      effort: str, schema: dict | None = None,
+                      tools: list[dict] | None = None) -> ModelResult: ...
 
 
-class Claude:
-    def __init__(self, api_key: str, record):
-        self.client = AsyncAnthropic(api_key=api_key, timeout=90, max_retries=2)
+def strict_schema(model):
+    def normalize(node):
+        if isinstance(node, list):
+            return [normalize(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+        schema = {key: normalize(value) for key, value in node.items()}
+        choices = schema.get("anyOf", [])
+        if len(choices) == 2 and {"type": "null"} in choices:
+            nonnull = next(item for item in choices if item != {"type": "null"})
+            if "type" in nonnull:
+                del schema["anyOf"]
+                schema.update(nonnull, type=[nonnull["type"], "null"])
+                if "enum" in schema:
+                    schema["enum"].append(None)
+        return schema
+
+    return normalize(model.model_json_schema())
+
+
+def model_name(model: str) -> str:
+    return model.rsplit("/", 1)[-1]
+
+
+class MeteredClient:
+    def __init__(self, record):
         self.record = record
         self.prices = read_yaml(Path("config/prices.yml"))
         from .policy import Limits
@@ -29,9 +70,9 @@ class Claude:
         self.budget = BudgetLedger(
             Decimal(os.getenv("RUN_BUDGET_USD") or limits.run_budget_usd), limits.order_budget_usd
         )
-        self.models = {role: os.getenv(f"{role.upper()}_MODEL") or DEFAULT_MODEL
+        self.models = {role: os.getenv(f"{role.upper()}_MODEL") or self.defaults[role]
                        for role in ("reader", "planner")}
-        if set(self.models.values()) - self.prices.keys():
+        if {model_name(model) for model in self.models.values()} - self.prices.keys():
             raise ValueError("Configured model is missing a price in config/prices.yml")
         self.calls = 0
 
@@ -39,26 +80,25 @@ class Claude:
     def cost(self):
         return self.budget.total
 
-    def _reservation(self, params, model):
-        # Reserve against UTF-8 request size plus the provider's message framing
-        # and a second attempt for the Opus fallback. This is a conservative
-        # estimate, since the provider returns the authoritative counts later.
-        rates = self.prices.values() if model.startswith("claude-opus-") else [self.prices[model]]
+    def _reservation(self, params, model, max_tokens):
+        name = model_name(model)
+        fallback = self.provider == "anthropic" and name.startswith("claude-opus-")
+        rates = ([rate for key, rate in self.prices.items() if key.startswith("claude-")]
+                 if fallback else [self.prices[name]])
         input_rate = max(Decimal(str(rate["input"])) for rate in rates)
         output_rate = max(Decimal(str(rate["output"])) for rate in rates)
-        input_bound = len(json.dumps(params).encode()) + 4096
-        attempts = 2 if model.startswith("claude-opus-") else 1
-        return attempts * (input_bound * input_rate
-                           + params["max_tokens"] * output_rate) / 1_000_000
+        input_bound = len(json.dumps(params).encode()) + self.input_allowance
+        attempts = 2 if fallback else 1
+        return attempts * (input_bound * input_rate + max_tokens * output_rate) / 1_000_000
 
-    async def request(self, role: str, **params):
+    async def request(self, role: str, *, system: str, content: str, max_tokens: int,
+                      effort: str, schema=None, tools=None):
         order_id = getattr(self.record, "active_order", None)
         if not isinstance(order_id, str):
             order_id = None
         model = self.models[role]
-        if model.startswith("claude-opus-"):
-            params.update(betas=[FALLBACK_BETA], fallbacks="default")
-        reservation = self._reservation(params, model)
+        params = self._parameters(model, role, system, content, max_tokens, effort, schema, tools)
+        reservation = self._reservation(params, model, max_tokens)
         try:
             self.budget.reserve(reservation, order_id)
         except BudgetReached as error:
@@ -66,12 +106,12 @@ class Claude:
                         reservation_usd=float(reservation), note=str(error))
             raise
         self.calls += 1
-        self.record("model_request", role=role, model=model)
+        self.record("model_request", role=role, model=model, provider=self.provider)
         try:
             response = await asyncio.create_task(
-                self.client.beta.messages.create(model=model, **params), name=f"nightsuper:claude:{role}"
+                self._create(**params), name=f"nightsuper:{self.provider}:{role}"
             )
-        except APIError as error:
+        except (AnthropicError, OpenAIError) as error:
             status = getattr(error, "status_code", None)
             body = getattr(error, "body", None)
             detail = body.get("error", body) if status == 400 and isinstance(body, dict) else {}
@@ -82,29 +122,28 @@ class Claude:
                         error=type(error).__name__, request_id=getattr(error, "request_id", None),
                         note=f"{role} HTTP {status}" + (f": {message}" if message else "")
                         if status else f"{role} {type(error).__name__}")
-            raise ModelError(f"Claude {role} call failed ({status or type(error).__name__})") from None
+            raise ModelError(f"{self.provider} {role} call failed ({status or type(error).__name__})") from None
 
-        usage = response.usage.model_dump(exclude_none=True)
-        if response.stop_reason in {"refusal", "max_tokens"}:
-            details = getattr(response, "stop_details", None)
-            self.record("model_stop", role=role, stop_reason=response.stop_reason,
-                        stop_details=details.model_dump(exclude_none=True) if details else None)
+        usage = response.usage.model_dump(exclude_none=True) if response.usage else {}
+        result, details = self._result(response, usage)
+        if result.failure:
+            self.record("model_stop", role=role, stop_reason=result.failure, stop_details=details)
         try:
-            cost = self._cost(response)
+            cost = self._cost(response) if response.usage else Decimal(0)
         except (KeyError, ValueError):
             self.record("model_error", role=role, model=response.model, usage=usage,
                         error="unpriced_usage", note=f"No price for all models in {role} usage")
-            raise BudgetReached("Claude returned usage without a configured price.") from None
+            raise BudgetReached("Model returned usage without a configured price.") from None
         self.budget.add(cost, order_id)
         self.record("model_usage", role=role, model=response.model, requested_model=model,
                     usage=usage, cost_usd=float(cost),
-                    run_cost_usd=float(self.cost), stop_reason=response.stop_reason)
+                    run_cost_usd=float(self.cost), stop_reason=result.failure, provider=self.provider)
         if cost > reservation:
             self.record("reservation_exceeded", rule_ids=["R7"], reserved_usd=float(reservation),
                         reported_usd=float(cost))
             raise BudgetReached("Provider usage exceeded the reserved spend.")
         self.budget.check(order_id)
-        return response
+        return result
 
     def restore_cost(self, db):
         for row in db.execute("""
@@ -120,9 +159,47 @@ class Claude:
             else:
                 self.budget.attribute(cost, row["work_order"])
 
+
+
+class Claude(MeteredClient):
+    provider = "anthropic"
+    defaults = {"reader": DEFAULT_MODEL, "planner": DEFAULT_MODEL}
+    input_allowance = 4096
+
+    def __init__(self, api_key, record):
+        super().__init__(record)
+        self.client = AsyncAnthropic(api_key=api_key, timeout=90, max_retries=2)
+
+    def _parameters(self, model, role, system, content, max_tokens, effort, schema, tools):
+        output = {"effort": effort}
+        params = dict(model=model, max_tokens=max_tokens, system=system, output_config=output,
+                      messages=[{"role": "user", "content": content}])
+        if schema is not None:
+            output["format"] = {"type": "json_schema", "schema": schema}
+        if tools is not None:
+            params.update(tools=tools, tool_choice={"type": "auto", "disable_parallel_tool_use": True})
+        if model.startswith("claude-opus-"):
+            params.update(betas=[FALLBACK_BETA], fallbacks="default")
+        return params
+
+    async def _create(self, **params):
+        return await self.client.beta.messages.create(**params)
+
+    @staticmethod
+    def _result(response, usage):
+        if response.stop_reason in {"refusal", "max_tokens"}:
+            details = getattr(response, "stop_details", None)
+            return ModelResult(failure=response.stop_reason, usage=usage), (
+                details.model_dump(exclude_none=True) if details else None
+            )
+        text = next((item.text for item in response.content if item.type == "text"), "")
+        calls = tuple(ToolCall(item.name, item.input) for item in response.content
+                      if item.type == "tool_use")
+        return ModelResult(text=text, calls=calls, usage=usage), None
+
     def _cost(self, response) -> Decimal:
         def usage_cost(model, usage):
-            price = self.prices[model]
+            price = self.prices[model_name(model)]
             input_tokens = Decimal(usage.input_tokens)
             input_tokens += Decimal(getattr(usage, "cache_creation_input_tokens", None) or 0)
             input_tokens += Decimal(getattr(usage, "cache_read_input_tokens", None) or 0)
@@ -136,3 +213,71 @@ class Claude:
             return sum((usage_cost(item.model, item) for item in attempts
                         if item.type in {"message", "fallback_message"}), Decimal(0))
         return usage_cost(response.model, response.usage)
+
+class GPT(MeteredClient):
+    provider = "openai"
+    defaults = {"reader": "gpt-6-luna", "planner": "gpt-6.2-sol"}
+
+    def __init__(self, api_key, record):
+        super().__init__(record)
+        base_url = os.getenv("OPENAI_BASE_URL") or None
+        self.input_allowance = 8192 if base_url else 4096
+        self.client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=90, max_retries=2)
+
+    def _parameters(self, model, role, system, content, max_tokens, effort, schema, tools):
+        params = dict(model=model, instructions=system, input=content, max_output_tokens=max_tokens,
+                      reasoning={"effort": effort}, store=False)
+        if schema is not None:
+            params["text"] = {"format": {"type": "json_schema", "name": "maintenance_reading",
+                                         "strict": True, "schema": schema}}
+        if tools is not None:
+            params.update(tools=[dict(type="function", name=tool["name"], strict=True,
+                                      description=tool["description"], parameters=tool["input_schema"])
+                                 for tool in tools],
+                          tool_choice="auto", parallel_tool_calls=False)
+        return params
+
+    async def _create(self, **params):
+        return await self.client.responses.create(**params)
+
+    @staticmethod
+    def _result(response, usage):
+        if response.status != "completed":
+            details = getattr(response.incomplete_details, "reason", None)
+            return ModelResult(failure=response.status or "missing_status", usage=usage), details
+        calls = []
+        for item in response.output:
+            if item.type == "message" and any(part.type == "refusal" for part in item.content):
+                return ModelResult(failure="refusal", usage=usage), None
+            if item.type == "function_call":
+                try:
+                    arguments = json.loads(item.arguments)
+                except ValueError:
+                    return ModelResult(failure="invalid_tool_arguments", usage=usage), None
+                if not isinstance(arguments, dict):
+                    return ModelResult(failure="invalid_tool_arguments", usage=usage), None
+                calls.append(ToolCall(item.name, arguments))
+        return ModelResult(text=response.output_text, calls=tuple(calls), usage=usage), None
+
+    def _cost(self, response):
+        rate = self.prices[model_name(response.model)]
+        usage = response.usage
+        cached = usage.input_tokens_details.cached_tokens
+        return ((usage.input_tokens - cached) * Decimal(str(rate["input"]))
+                + cached * Decimal(str(rate["cached_input"]))
+                + usage.output_tokens * Decimal(str(rate["output"]))) / 1_000_000
+
+
+PROVIDERS = {"openai": (GPT, "OPENAI_API_KEY"), "anthropic": (Claude, "ANTHROPIC_API_KEY")}
+
+
+def provider_config():
+    provider = os.getenv("LLM_PROVIDER") or "openai"
+    if provider not in PROVIDERS:
+        raise ValueError("LLM_PROVIDER must be openai or anthropic.")
+    client, key_name = PROVIDERS[provider]
+    key = (os.getenv(key_name) or "").strip()
+    if not key:
+        raise ValueError(f"{key_name} is missing for LLM_PROVIDER={provider}. Set it in .env "
+                         "and run docker compose up -d.")
+    return client, key

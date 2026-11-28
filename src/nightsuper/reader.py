@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import AwareDatetime, model_validator
 
-from .llm import ModelClient, ModelError
+from .llm import ModelClient, ModelError, strict_schema
 from .world import Spec
 
 Category = Literal["plumbing", "heat_hot_water", "electrical", "gas", "smoke_co_detector",
@@ -90,17 +90,14 @@ async def read(client: ModelClient, text: str, now: datetime) -> Reading:
     for attempt in range(2):
         response = await client.request(
             "reader", max_tokens=8000, system=prompt,
-            output_config={"effort": "low", "format": {"type": "json_schema",
-                                                       "schema": Reading.model_json_schema()}},
-            messages=[{"role": "user", "content": json.dumps({
+            effort="low", schema=strict_schema(Reading), content=json.dumps({
                 "property_time": now.isoformat(), "input": text,
-            })}],
+            }),
         )
-        if response.stop_reason in {"refusal", "max_tokens"}:
-            raise ModelError(f"Reader failed: {response.stop_reason}")
-        block = next((part for part in response.content if part.type == "text"), None)
+        if response.failure:
+            raise ModelError(f"Reader failed: {response.failure}")
         try:
-            return Reading.model_validate(json.loads(block.text if block else ""))
+            return Reading.model_validate(json.loads(response.text))
         except ValueError:
             if attempt == 0:
                 prompt += " Your previous output was invalid. Return one valid JSON object."

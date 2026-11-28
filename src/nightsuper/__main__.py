@@ -16,7 +16,7 @@ from .adapters.calendar import CalendarAdapter
 from .adapters.mail import Mailpit
 from .audit import Audit
 from .control import request_stop, serve_run
-from .llm import Claude
+from .llm import provider_config
 from .policy import Limits
 from .runner import RunIncomplete, Runner
 from .storage import connect, create_store, restore_runtime
@@ -36,7 +36,7 @@ def run_lock():
         yield
 
 
-async def run(selection: str | None, api_key: str, *, resume=False):
+async def run(selection: str | None, api_key: str, provider, *, resume=False):
     latest = DATA / "latest-run"
     if resume:
         run_id = selection or (latest.read_text().strip() if latest.exists() else "")
@@ -68,7 +68,7 @@ async def run(selection: str | None, api_key: str, *, resume=False):
         model = None
         status = "incomplete"
         try:
-            model = Claude(api_key, audit)
+            model = provider(api_key, audit)
             runner = Runner(db=db, clock=clock, script=script, property_=property_,
                             mail=Mailpit(), calendar=calendar, bank=BankAdapter(), model=model,
                             audit=audit, limits=Limits.load(),
@@ -89,8 +89,8 @@ async def run(selection: str | None, api_key: str, *, resume=False):
         finally:
             calls = model.calls if model else 0
             cost = float(model.cost) if model else 0
-            audit("run_finished", status=status, claude_calls=calls, cost_usd=cost,
-                  note=f"{status} · {calls} Claude calls · ${cost:.5f} · {trace}")
+            audit("run_finished", status=status, model_calls=calls, cost_usd=cost,
+                  note=f"{status} · {calls} model calls · ${cost:.5f} · {trace}")
             if model:
                 await model.client.close()
             calendar.close()
@@ -111,14 +111,15 @@ def main() -> None:
         except httpx.HTTPError:
             parser.exit(1, "No stoppable run is listening in the agent container.\n")
         return
-    api_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
-    if not api_key:
-        parser.exit(2, "ANTHROPIC_API_KEY is missing. Set it in .env and run docker compose up -d.\n")
+    try:
+        provider, api_key = provider_config()
+    except ValueError as error:
+        parser.exit(2, f"{error}\n")
     if args.command == "run" and not args.selection:
         parser.error("Supply a scenario, for example make run S=S1")
     try:
         with run_lock():
-            asyncio.run(run(args.selection, api_key, resume=args.command == "resume"))
+            asyncio.run(run(args.selection, api_key, provider, resume=args.command == "resume"))
     except (RunIncomplete, ValueError) as error:
         print(f"NightSuper stopped: {str(error).replace(api_key, '[redacted]')}", file=sys.stderr)
         raise SystemExit(1) from None

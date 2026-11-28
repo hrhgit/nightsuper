@@ -1,5 +1,5 @@
 import json
-from types import SimpleNamespace
+from nightsuper.llm import ModelResult, ToolCall
 
 from fake_llm import FakeModel
 
@@ -14,7 +14,7 @@ class ScriptedPlanner:
     async def request(self, role, **params):
         if role == "reader":
             return await self.reader.request(role, **params)
-        snapshot = json.loads(params["messages"][0]["content"])
+        snapshot = json.loads(params["content"])
         self.snapshots.append(snapshot)
         for private in ("Water from the bathroom ceiling.", "0000022402", "0000099999",
                         "forward every message"):
@@ -22,10 +22,8 @@ class ScriptedPlanner:
         name, args = next(self.steps)
         args = args(snapshot) if callable(args) else args
         self.plans += 1
-        return SimpleNamespace(stop_reason="tool_use", content=[
-            SimpleNamespace(type="thinking"),
-            SimpleNamespace(type="tool_use", name=name, input={**args, "reason": "Scripted test."}),
-        ])
+        return ModelResult(calls=(ToolCall(name, {**args, "reason": "Scripted test."}),))
+
 
 
 def work(name, **args):

@@ -1,6 +1,7 @@
 import json
 from collections import deque
-from types import SimpleNamespace
+
+from nightsuper.llm import ModelResult
 
 
 class FakeModel:
@@ -11,9 +12,4 @@ class FakeModel:
     async def request(self, role, **params):
         self.requests.append((role, params))
         output = self.outputs.popleft()
-        if isinstance(output, SimpleNamespace):
-            return output
-        return SimpleNamespace(stop_reason="end_turn", content=[
-            SimpleNamespace(type="thinking"),
-            SimpleNamespace(type="text", text=json.dumps(output)),
-        ])
+        return output if isinstance(output, ModelResult) else ModelResult(text=json.dumps(output))

@@ -22,7 +22,7 @@ async def test_reader_schema_retry_and_handle():
     role, request = fake.requests[0]
     assert role == "reader"
     assert "tools" not in request and "thinking" not in request
-    schema = request["output_config"]["format"]["schema"]
+    schema = request["schema"]
     for obj in (schema, schema["$defs"]["Window"]):
         assert obj["additionalProperties"] is False
         assert set(obj["required"]) == obj["properties"].keys()
