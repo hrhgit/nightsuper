@@ -728,9 +728,11 @@ class Runner:
             zone = ZoneInfo(self.limits.time_zone)
             digest = await build_digest(self._model, incoming, self.property.contacts, self.audit,
                                         now=self.clock.now.astimezone(zone), calendar_free=self._filed_free_windows)
-        except ModelError as error:
+        except Exception as error:
             self.audit("filed_reader_unavailable", input_id=incoming.id, error=type(error).__name__)
-            self._triage(incoming, None, category, "filed", "Not maintenance, filed.", embedded=embedded)
+            self._triage(incoming, None, category, "filed",
+                         "Automatic filing details are unavailable. Please review the original in the monitor.",
+                         embedded=embedded)
         else:
             self._triage(incoming, None, category, "filed", "Not maintenance, filed.", digest=digest)
 
@@ -785,7 +787,7 @@ class Runner:
         entries = []
         for row in rows:
             item = json.loads(row["data"])
-            summary = guard.clean(item.get("summary", ""), "summary", "Open the original in the monitor.")
+            summary = guard.clean(item.get("summary", item["reason"]), "summary", "Open the original in the monitor.")
             findings = item.get("findings", [])
             count = (f"{len(findings)} finding(s) in the monitor." if findings else "")
             decision = guard.clean(item.get("decision", ""), "decision") if not findings else ""

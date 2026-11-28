@@ -843,7 +843,11 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
         for alias, (value, kind) in scope.values.items():
             if kind != "url" or value not in decoded.body:
                 continue
-            host = urlsplit(value if "://" in value else "//" + value).hostname
+            try:
+                host = urlsplit(value if "://" in value else "//" + value).hostname
+            except ValueError:
+                url_domains[alias] = "invalid link destination"
+                continue
             if host:
                 url_domains[alias] = "same domain as sender" if host.casefold() == sender_host else "different domain than sender"
     visible["link_domains"] = url_domains

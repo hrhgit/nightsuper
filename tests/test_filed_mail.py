@@ -723,3 +723,39 @@ def test_html_styles_match_ancestry_and_quarantine_unknown_selectors():
     assert all(value in decoded.body for value in ("nested visible", "outer visible"))
     findings, _ = inspect(decoded)
     assert any(item["kind"] == "hidden_content" and "stylesheet" in item["location"] for item in findings)
+
+
+async def test_malformed_link_does_not_prevent_filing(tmp_path):
+    raw = mail("The door inspection is complete. Details: https://[courtyard.test/status")
+    result, _, _ = await deliver(tmp_path, raw, filed_reading(summary="The inspection finished."))
+    assert result["disposition"] == "filed"
+
+
+async def test_filing_failure_leaves_owner_note_and_allows_next_input(tmp_path, monkeypatch):
+    from nightsuper import runner as runner_module
+
+    build_digest = runner_module.build_digest
+
+    async def file_digest(*args, **kwargs):
+        if args[1].decoded.subject == "Damaged export":
+            raise RuntimeError("private internal details")
+        return await build_digest(*args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "build_digest", file_digest)
+    model = FakeModel(reader("other"), reader("other"),
+                      checks={ROLE: [filed_reading(summary="The gate inspection finished.")]})
+    runner = setup_run(tmp_path, model)
+    try:
+        broken = b"Subject: Damaged export\n" + mail("The damaged document can be reviewed locally.")
+        assert b"Subject: Damaged export" in broken
+        await runner._intake(broken, ".eml", "email")
+        await runner._intake(mail("The service gate is working."), ".eml", "email")
+        failed, successful = [json.loads(row[0]) for row in runner.db.execute(
+            "SELECT data FROM events WHERE kind='triage' ORDER BY id"
+        )]
+        assert failed["disposition"] == successful["disposition"] == "filed"
+        assert "review" in failed["reason"]
+        assert "private internal details" not in json.dumps(failed)
+        assert successful["summary"] == "The gate inspection finished."
+    finally:
+        close(runner)
