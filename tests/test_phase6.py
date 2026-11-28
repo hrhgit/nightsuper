@@ -281,3 +281,13 @@ async def test_availability_for_closed_order_does_not_attach_to_a_new_order(make
     incoming, = runner.db.execute("SELECT work_order FROM inputs").fetchall()
     assert incoming["work_order"] is None
 
+
+
+async def test_unreadable_vendor_reply_on_escalated_order_notifies_owner(make_runner):
+    from nightsuper.budget import ModelUnavailable
+
+    runner = make_runner(ModelUnavailable("Reader unavailable"))
+    identifier = open_order(runner, "ESCALATED")
+    await ingest(runner, identifier, "I have more information about this repair.", vendor=True)
+    await runner.run()
+    assert [address for address, _ in runner.mail.sent] == ["owner@maple-street.test"]

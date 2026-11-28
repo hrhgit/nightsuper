@@ -307,6 +307,9 @@ class Runner:
                 if order_id and sender["role"] == "vendor":
                     if order["state"] == State.CLOSED:
                         self._vendor_review(order_id, False)
+                    elif order["state"] == State.ESCALATED:
+                        self._owner_fact(order_id, ("unreadable_vendor_input", incoming.digest),
+                                         "A vendor reply needs your review because it could not be read.")
                     elif order["state"] not in TERMINAL:
                         self._escalate(order_id, EscalationReason.UNREADABLE_INPUT,
                                        "An input on this order could not be read.")
