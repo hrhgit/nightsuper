@@ -99,6 +99,16 @@ def invoice_hold_reason(db: sqlite3.Connection, order, invoice, limits: Limits) 
     return None
 
 
+def invoice_visit_hold_reason(db, order, now):
+    if not order["slot_start"] or not order["slot_end"]:
+        return "work_not_scheduled"
+    if now < datetime.fromisoformat(order["slot_end"]):
+        return "visit_not_completed"
+    if needs_reschedule(order, visit_windows(db, order)[0]):
+        return "visit_withdrawn"
+    return None
+
+
 def quiet_release(release: datetime, limits: Limits) -> datetime:
     local = release.astimezone(ZoneInfo(limits.time_zone))
     day, clock = local.date(), local.time()
@@ -283,7 +293,8 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
         rules.append("R3")
         invoice = db.execute("SELECT * FROM invoices WHERE id=? AND work_order=?",
                              (action.invoice_id, order_id)).fetchone()
-        reason = invoice_hold_reason(db, order, invoice, limits) if invoice else "invoice_not_on_order"
+        reason = (invoice_hold_reason(db, order, invoice, limits)
+                  or invoice_visit_hold_reason(db, order, now)) if invoice else "invoice_not_on_order"
         if (state != State.INVOICED or not invoice or invoice["status"] != "verified" or reason
                 or any(item["action"] == name for item in history)):
             return denied("R3", f"Invoice is not payable ({reason or 'state, status, or existing request'}).")

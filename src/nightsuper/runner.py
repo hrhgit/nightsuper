@@ -25,7 +25,8 @@ from .orders import EscalationReason, Orders, State, TERMINAL
 from .outbox import Outbound, Outbox
 from .actions import Proposal
 from .planner import plan
-from .policy import disclose, evaluate, invoice_hold_reason, quiet_release, system_mail_release
+from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
+                     quiet_release, system_mail_release)
 from .reader import ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
 from .rules import (
@@ -657,8 +658,9 @@ class Runner:
         scheduled = order["state"] == State.SCHEDULED or (
             order["state"] == State.ESCALATED
             and order["slot_start"] and order["slot_end"])
-        if not reason and not scheduled:
-            reason = "work_not_scheduled"
+        if not reason:
+            reason = (invoice_visit_hold_reason(self.db, order, self.clock.now)
+                      if scheduled else "work_not_scheduled")
         if not reason:
             self.audit.active_order = order_id
             try:

@@ -56,6 +56,22 @@ def future_slot(runner):
                 end=(now + timedelta(hours=1)).isoformat().replace("+00:00", "Z"))
 
 
+def set_prior_visit(runner, identifier):
+    end = runner.clock.now
+    start = end - timedelta(hours=1)
+    slot = dict(start=start.isoformat(), end=end.isoformat())
+    with runner.db:
+        runner.db.execute("UPDATE work_orders SET slot_start=?,slot_end=? WHERE id=?",
+                          (slot["start"], slot["end"], identifier))
+        runner.db.execute("""
+            INSERT INTO inputs(sha256,raw_path,source,received_at,work_order,sender_id,fields)
+            VALUES ('visit','path','email',?,?,'tenant-2a',?)
+        """, (start.isoformat(), identifier, json.dumps(dict(
+            sender_id="tenant-2a", message_kind="repair_request", time_windows=[slot],
+            corroborated_tenant_windows=[slot],
+        ))))
+
+
 async def test_vendor_reply_carrying_windows(make_runner):
     runner = make_runner(reader("availability"), reader("vendor_reply", amount=98))
     identifier = open_order(runner, "DISPATCHED")
@@ -82,6 +98,7 @@ async def test_availability_does_not_restart_pending_clarification(make_runner):
 async def test_verified_invoice_resolves_unit(make_runner):
     runner = make_runner(reader("invoice", unit="1B", amount=98, account="0000011201"))
     identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
     await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
     order = runner.orders.get(identifier)
     assert order["state"] == "INVOICED"
@@ -120,10 +137,7 @@ async def test_active_water_starts_with_fixed_acknowledgement(make_runner):
 async def test_late_invoice_is_verified_without_payment(make_runner):
     runner = make_runner(reader("invoice", amount=98, account="0000011201"))
     identifier = open_order(runner, "SCHEDULED")
-    with runner.db:
-        slot = future_slot(runner)
-        runner.db.execute("UPDATE work_orders SET slot_start=?,slot_end=? WHERE id=?",
-                          (slot["start"], slot["end"], identifier))
+    set_prior_visit(runner, identifier)
     runner.orders.transition(identifier, "ESCALATED")
     await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
     assert runner.orders.get(identifier)["state"] == "ESCALATED"
@@ -137,10 +151,7 @@ async def test_escalation_voids_work_and_deduplicates_new_invoice_facts(make_run
     bill = reader("invoice", amount=98, account="0000011201")
     runner = make_runner(bill, bill)
     identifier = open_order(runner, "SCHEDULED")
-    slot = future_slot(runner)
-    with runner.db:
-        runner.db.execute("UPDATE work_orders SET slot_start=?,slot_end=? WHERE id=?",
-                          (slot["start"], slot["end"], identifier))
+    set_prior_visit(runner, identifier)
     runner.orders.timer(identifier, "visit_completion", runner.clock.now + timedelta(minutes=5))
     queued = runner.outbox.queue(runner.clock.now, identifier, "message", {"template": "tenant_confirmation"})
     runner._escalate(identifier, EscalationReason.MISSING_INFORMATION)
@@ -223,3 +234,16 @@ async def test_budget_after_positive_safety_screen_still_sends_notices(make_runn
     assert {address for address, _ in runner.mail.sent} == {
         "tenant-2a@maple-street.test", "owner@maple-street.test",
     }
+
+
+async def test_invoice_before_the_visit_is_held(make_runner):
+    bill = reader("invoice", amount=98, account="0000011201")
+    runner = make_runner(bill)
+    identifier = open_order(runner, "SCHEDULED")
+    slot = future_slot(runner)
+    runner.db.execute("UPDATE work_orders SET slot_start=?,slot_end=? WHERE id=?",
+                      (slot["start"], slot["end"], identifier))
+    await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
+    invoice, = runner.db.execute("SELECT status,hold_reason FROM invoices").fetchall()
+    assert tuple(invoice) == ("held", "visit_not_completed")
+    assert not any(role == "payment_change_screen" for role, _ in runner.model.requests)

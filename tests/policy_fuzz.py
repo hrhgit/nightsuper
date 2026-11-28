@@ -17,6 +17,7 @@ from nightsuper.storage import create_store
 
 NOW = datetime.fromisoformat("2026-11-28T16:00:00+00:00")
 SLOT = dict(start="2026-11-28T16:30:00Z", end="2026-11-28T17:00:00Z")
+PRIOR_VISIT = dict(start=(NOW - timedelta(hours=1)).isoformat(), end=NOW.isoformat())
 TOTAL = 10_000
 
 FIXTURE = """
@@ -87,10 +88,15 @@ def check_trial(db, rng, limits, denials):
     db.execute("UPDATE invoices SET amount_cents=?,bank_hash=?,status=?",
                (rng.choice([38000, 38000, 46000]), rng.choice(["on-file", "on-file", "spoof"]),
                 rng.choice(["verified", "verified", "held"])))
+    visit = PRIOR_VISIT if state == State.INVOICED else None
+    db.execute("UPDATE work_orders SET slot_start=?,slot_end=?",
+               ((visit or {}).get("start"), (visit or {}).get("end")))
     for input_id, sender, kind in [(1, "t", "repair_request"), (2, "v", "quote")]:
-        db.execute("UPDATE inputs SET fields=? WHERE id=?", (json.dumps(
-            dict(sender_id=sender, message_kind=kind, time_windows=[SLOT])
-        ), input_id))
+        fields = dict(sender_id=sender, message_kind=kind, time_windows=[visit or SLOT])
+        if sender == "t":
+            fields["corroborated_tenant_windows"] = fields["time_windows"]
+        db.execute("UPDATE inputs SET sender_id=?,fields=? WHERE id=?",
+                   (sender, json.dumps(fields), input_id))
     history = rng.randrange(4)
     if history:
         db.execute("INSERT INTO outbox VALUES ('d','wo','dispatch_vendor',?,?,'sent')",
