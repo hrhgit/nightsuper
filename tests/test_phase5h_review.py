@@ -315,3 +315,37 @@ async def test_owned_withdrawal_survives_crossing_visit_start(tmp_path, seconds_
                    if dest == runner.property.contact("rapidflow").email)
     finally:
         close(runner)
+
+
+@pytest.mark.parametrize("phase", ["lookup", "prepare"])
+async def test_booking_clock_is_checked_after_service_reads(tmp_path, phase):
+    from test_faults import install_fixtures
+    from test_phase6 import open_order
+
+    runner = setup_run(tmp_path, FakeModel())
+    install_fixtures(runner)
+    try:
+        order = open_order(runner, "DISPATCHED")
+        start = runner.clock.now + timedelta(seconds=1)
+        slot = dict(start=start.isoformat(), end=(start + timedelta(hours=1)).isoformat())
+        add_tenant_windows(runner, order, [slot])
+        fields = dict(message_kind="quote", time_windows=[slot], verified_vendor_windows=[slot])
+        runner.db.execute("""
+            INSERT INTO inputs(sha256,raw_path,source,received_at,sender_id,work_order,fields,processed)
+            VALUES ('supplier','unused','email',?,'rapidflow',?,?,1)
+        """, (runner.clock.now.isoformat(), order, json.dumps(fields)))
+
+        def advance():
+            runner.clock.now = start
+            return True
+
+        if phase == "lookup":
+            runner.calendar.is_free = lambda *_: advance()
+        else:
+            runner.calendar.prepare = advance
+        with pytest.raises(ValueError):
+            await runner._execute(Outbound("pending", order, "book_visit", dict(slot=slot)))
+        assert not runner.calendar.created
+        assert runner.orders.get(order)["state"] == "DISPATCHED"
+    finally:
+        close(runner)

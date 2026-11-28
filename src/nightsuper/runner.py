@@ -1352,10 +1352,14 @@ class Runner:
             summary = f"{self.property.name} {order['unit']} · {order['category']}"
             replacing = order["state"] == State.SCHEDULED
             uid = owned_event_uid(self.db, order_id) if replacing else message_id(item.id)[1:-1]
-            await self._effect(
+            written = await self._effect(
                 lambda: self._put_calendar_event(uid, start, end, summary, new=not replacing),
                 lambda: self.calendar.matches_event(uid, start, end), settling,
             )
+            if written is False:
+                self.audit("release_denied", work_order=order_id, rule_ids=["R6"],
+                           denial="R6", explanation="The slot started before the calendar write.")
+                raise ValueError("Action no longer passes policy")
             self.calendar.record_event(uid, order_id, start, end)
             with self.db:
                 self.db.execute("UPDATE work_orders SET slot_start=?,slot_end=?,"
@@ -1430,6 +1434,8 @@ class Runner:
             raise ReleaseUnconfirmed from None
         if not free:
             denial, explanation = "R6", "The slot overlaps an existing calendar event."
+        if not denial and any(start <= self.clock.now for start, _, _ in checks):
+            denial, explanation = "R6", "The slot started during the calendar check."
         if denial:
             rules = verdict.rules[:verdict.rules.index(denial) + 1] if denial in verdict.rules else verdict.rules
             self.audit("release_denied", work_order=item.work_order, rule_ids=rules,
@@ -1552,4 +1558,7 @@ class Runner:
 
     def _put_calendar_event(self, uid, start, end, summary, *, new):
         self.calendar.prepare()
+        if start <= self.clock.now:
+            return False
         self.calendar.put_event(uid, start, end, summary, new=new)
+        return True
