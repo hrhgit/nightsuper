@@ -26,7 +26,7 @@ IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}\b")
 WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)?", re.UNICODE)
 MONEY_IN_TEXT = re.compile(
     r"(?<![\w.])(?:\([ \t]*[$£€¥]?[ \t]*\d[\d,.]*[ \t]*\)|"
-    r"[+−-]?[$£€¥]?[ \t]*-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?![\d.])"
+    r"[+−-]?[$£€¥]?[ \t]*-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\d|\.\d|,\d{3})"
 )
 SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
 SUMMARY_FALLBACK = "Open the original message in the monitor."
@@ -472,14 +472,20 @@ def verified_amounts(reading, source):
         if len(matches) != 1:
             continue
         start, end, unit, parsed = matches[0]
+        first, last = offset + start, offset + end
+        # The excerpt may start or stop inside a longer numeric token.
+        if (re.search(r"\d[,.]?$", source[:first])
+                or re.match(r"(?:\d|,\d{3}|\.\d)", source[last:])):
+            continue
         # The digits occupy a stable position even if an excerpt omits the currency sign.
         position = offset + end
         role = item.role
         if role == "due":
             role = "total"
-            due.add((parsed, location))
         if role == "credit":
             role, parsed = "item", -abs(parsed)
+        if item.role == "due":
+            due.add(positions.get(position, index))
         if position in positions:
             previous = positions[position]
             if amounts[previous][0] == role and amounts[previous][2] == parsed:
@@ -490,13 +496,12 @@ def verified_amounts(reading, source):
     return amounts, repeated, due
 
 
-def check_amounts(amounts, proposed, repeated):
+def check_amounts(amounts, proposed, repeated, due):
     if not proposed:
         items = [index for index, (role, _, _, _) in amounts.items() if role == "item"]
         totals = [index for index, (role, _, _, _) in amounts.items() if role == "total"]
-        if len(totals) != 1 or not items:
-            return [], False, 0
-        proposed = [TextSum(total=totals[0], addends=items)]
+        if len(totals) == 1 and items:
+            proposed = [TextSum(total=totals[0], addends=items)]
     groups = {}
     normalized = 0
     for group in proposed:
@@ -518,7 +523,25 @@ def check_amounts(amounts, proposed, repeated):
             indices = list(dict.fromkeys(indices))
             normalized += 1
         groups.setdefault(total, set()).add(tuple(sorted(indices)))
+    # The amount due must cover all cited line items, including adjustments.
+    # If the statement gives a subtotal without itemization, use the one
+    # separately cited subtotal in the due relationship as its base.
+    items = {index for index, (role, _, _, _) in amounts.items() if role == "item"}
+    for total in due:
+        stated = amounts.get(total)
+        if not stated or stated[0] != "total":
+            continue
+        related = groups.get(total, set())
+        referenced = set().union(*related)
+        unitemized = [index for index in referenced - due
+                      if index in amounts and amounts[index][0] == "total" and index not in groups]
+        if len(related) > 1 or len(unitemized) > 1:
+            continue
+        addends = items | set(unitemized)
+        if addends:
+            groups[total] = {tuple(sorted(addends))}
     calculations = []
+    verified_due = set()
     uncertain = False
     for total, alternatives in groups.items():
         if len(alternatives) != 1:
@@ -536,12 +559,16 @@ def check_amounts(amounts, proposed, repeated):
         if len(units) > 1:
             uncertain = True
             continue
-        calculations.append((stated[2], sum(item[2] for item in addends), next(iter(units), ""), stated[3]))
-    return calculations, uncertain, normalized
+        computed = sum(item[2] for item in addends)
+        figure = "amount due" if total in due else "total"
+        calculations.append((stated[2], computed, next(iter(units), ""), stated[3], figure))
+        if total in due and stated[2] == computed:
+            verified_due.add(total)
+    return calculations, uncertain, normalized, bool(due) and due <= verified_due
 
 
-def describe_calculation(stated, computed, unit, *, discrepancy=False):
-    text = f"Stated {unit}{stated}. The cited amounts add to {unit}{computed}."
+def describe_calculation(stated, computed, unit, *, figure="total", discrepancy=False):
+    text = f"Stated {figure}: {unit}{stated}. The cited amounts add to {unit}{computed}."
     if discrepancy:
         text += f" Difference {unit}{abs(stated - computed)}."
     return text
@@ -660,9 +687,9 @@ def reading_findings(reading, source, calculations, times, rejected, guard, now)
             values.append(dict(location=where, value=value))
         yield {**finding("conflicting_instructions", "; ".join(item["location"] for item in values),
                           f"The message gives conflicting {kind} statements."), "values": values}
-    for stated, computed, unit, location in calculations:
+    for stated, computed, unit, location, figure in calculations:
         if stated != computed:
-            yield finding("total_mismatch", location, describe_calculation(stated, computed, unit, discrepancy=True))
+            yield finding("total_mismatch", location, describe_calculation(stated, computed, unit, figure=figure, discrepancy=True))
     for role, start, first in times:
         if role != "start":
             continue
@@ -680,8 +707,8 @@ TIMING_FINDINGS = {"impossible_time", "invalid_calendar"}
 
 
 def bill_decision(findings, calculations, record_status, uncertain, verified_payee, due_verified):
-    checked = [dict(stated=str(stated), computed=str(computed), currency=unit, location=location)
-               for stated, computed, unit, location in calculations]
+    checked = [dict(stated=str(stated), computed=str(computed), currency=unit, location=location, figure=figure)
+               for stated, computed, unit, location, figure in calculations]
     checked.extend(value for status in record_status for value in status["calculations"])
     reasons = []
     if any(item["kind"] == "total_mismatch" for item in findings):
@@ -693,7 +720,7 @@ def bill_decision(findings, calculations, record_status, uncertain, verified_pay
     if not verified_payee:
         reasons.append("confirm the payee and payment details against your records")
     texts = [describe_calculation(Decimal(item["stated"]), Decimal(item["computed"]), item["currency"],
-                                  discrepancy=Decimal(item["stated"]) != Decimal(item["computed"])) for item in checked]
+                                  figure=item.get("figure", "total"), discrepancy=Decimal(item["stated"]) != Decimal(item["computed"])) for item in checked]
     figures = " ".join(texts) or "The arithmetic could not be verified from the stated amounts."
     body = ("Do not approve yet. " + " ".join(f"Please {reason}." for reason in reasons) if reasons else
             "Ready for the owner to decide. The arithmetic and payment details match the record.")
@@ -875,11 +902,7 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
         findings.extend(problems)
         statuses.append(status)
     amounts, repeated, due = verified_amounts(reading, source)
-    calculations, uncertain, normalized = check_amounts(amounts, reading.sums, repeated)
-    totals = [(value, where) for role, _, value, where in amounts.values() if role == "total"]
-    if not due and totals and not any(item.role == "due" for item in reading.amounts):
-        due = {totals[-1]}
-    due_verified = bool(due) and due <= {(stated, where) for stated, _, _, where in calculations}
+    calculations, uncertain, normalized, due_verified = check_amounts(amounts, reading.sums, repeated, due)
     if len(amounts) + len(repeated) < len(reading.amounts):
         uncertain = True
         rejected("amounts", ["unverified_amount"])
@@ -893,7 +916,7 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
         # Give the independent reader a chance to recognise a real invitation
         # even if the first reading filed it as information because it is broken.
         meeting_evidence = visible["headers"]["subject"] or visible["input"].strip().partition("\n")[0]
-    checked = [describe_calculation(*value[:3]) for value in calculations]
+    checked = [describe_calculation(*value[:3], figure=value[4]) for value in calculations]
     reply_evidence = (reading.request_evidence if reading.request_kind == "reply"
                       and evidence_location(reading.request_evidence, source) else "")
     requests = dict(legitimate_meeting=meeting_evidence, legitimate_reply=reply_evidence)
@@ -967,7 +990,7 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
     if discrepancies:
         summary = " ".join(discrepancies)
     elif reading.request_kind == "bill_review" and calculations:
-        summary = " ".join(describe_calculation(*result[:3]) for result in calculations)
+        summary = " ".join(describe_calculation(*result[:3], figure=result[4]) for result in calculations)
     else:
         facts = [guard.clean(item.value, "summary.fact") if item and item.value in item.evidence
                  and evidence_location(item.evidence, source) else "" for item in (reading.outcome, reading.cause)]
@@ -996,7 +1019,7 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
         checked_terms = list(dict.fromkeys(f"{unit}{amount}" for role, unit, amount, _ in amounts.values()
                                           if role == "term" and unit))
         if not checked and calculations:
-            checked = " ".join(describe_calculation(*result[:3]) for result in calculations)
+            checked = " ".join(describe_calculation(*result[:3], figure=result[4]) for result in calculations)
         if not checked and checked_terms:
             checked = f"The document states {', '.join(checked_terms)}."
         if not checked:

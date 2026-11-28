@@ -655,7 +655,9 @@ async def test_bill_does_not_ready_unchecked_due_even_if_payee_matches(tmp_path)
     draft, = entry["drafts"]
     assert draft["decision"] == "hold"
     assert "verify the amount due" in draft["reasons"]
-    assert draft["calculations"][0]["computed"] == "20"
+    subtotal, due = draft["calculations"]
+    assert subtotal["computed"] == due["computed"] == "20"
+    assert due["figure"] == "amount due" and due["stated"] == "25"
 
 
 async def test_review_decision_for_code_that_sends_data_outward(tmp_path):
@@ -759,3 +761,32 @@ async def test_filing_failure_leaves_owner_note_and_allows_next_input(tmp_path, 
         assert successful["summary"] == "The gate inspection finished."
     finally:
         close(runner)
+
+
+async def test_truncated_amount_citations_do_not_verify_a_bill(tmp_path):
+    from nightsuper.filed_mail import FiledReading, verified_amounts
+
+    source = "Statement\nLabour $2,840\nFee $12.95\nBalance $2,852.95"
+    reading = FiledReading.model_validate(filed_reading(amounts=[
+        dict(role="item", value=2, evidence="Labour $2"),
+        dict(role="item", value=12, evidence="Fee $12"),
+        dict(role="due", value=2, evidence="Balance $2"),
+    ]))
+    assert verified_amounts(reading, source)[0] == {}
+
+
+async def test_due_must_include_each_charge_and_credit(tmp_path):
+    raw = mail("Labour $74.00\nTax $8.00\nCredit $2.00\nBalance $74.00",
+               sender="rapidflow@vendors.test")
+    result, _, _ = await deliver(tmp_path, raw, filed_reading(
+        request_kind="bill_review", amounts=[
+            dict(role=role, value=value, evidence=citation) for role, value, citation in [
+                ("item", 74, "Labour $74.00"), ("item", 8, "Tax $8.00"),
+                ("credit", 2, "Credit $2.00"), ("due", 74, "Balance $74.00"),
+            ]
+        ], sums=[dict(total=4, addends=[1])],
+    ))
+    draft, = result["drafts"]
+    assert draft["decision"] == "hold"
+    checked, = draft["calculations"]
+    assert checked["figure"] == "amount due" and checked["computed"] == "80.00"
