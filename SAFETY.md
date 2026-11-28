@@ -1,8 +1,10 @@
-> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. Live Claude runs, the web monitor, the Trap Pack, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
+> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The web monitor, the Trap Pack, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
 
 # SAFETY.md
 
 The agent has four safety parts. Guardrails are enforced in code. A live monitor shows what it is doing. A kill switch cancels work that is still in flight. An audit trail can be replayed. All four rest on the split described in [AGENT.md](AGENT.md#architecture): the model that reads untrusted text has no tools, and the model that has tools never sees untrusted text.
+
+GPT via OpenAI is the default model service. Claude via Anthropic remains available. The development gateway changes the model endpoint only. It shares the same policy and outbox checks.
 
 ## Threat model
 

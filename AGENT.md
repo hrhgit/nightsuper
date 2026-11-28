@@ -1,4 +1,4 @@
-> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. Live Claude runs, the web monitor, the Trap Pack, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
+> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The web monitor, the Trap Pack, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
 
 # AGENT.md
 
@@ -117,26 +117,20 @@ State lives in SQLite. Timers are rows in the same database, keyed to the clock,
 
 ## Models
 
-| Role | Model | Settings |
-|---|---|---|
-| Reader | `claude-opus-5-5` (set `READER_MODEL=claude-haiku-5-5` to cut cost) | Effort `low`. Structured output with the JSON schema above. No tools |
-| Planner | `claude-opus-5-5` | Effort `medium`. Allowlist tools with `strict: true`; `tool_choice` is `auto` |
-| Eval data generator (offline, not part of a run) | `claude-opus-5-5` | Writes tenant-style text from HPD categories without seeing the urgency label |
+| Role | OpenAI default | Anthropic alternative | Settings |
+|---|---|---|---|
+| Reader | `gpt-6-luna` | `claude-opus-5-5` | Low effort and strict JSON output |
+| Planner | `gpt-6.2-sol` | `claude-opus-5-5` | Medium effort and one strict tool call |
 
-- **API.** All calls go through the Anthropic Messages API with the official Python SDK. We wrote our own loop instead of using a hosted agent runtime, for three reasons:
-  - the kill switch must cancel calls that are still in flight;
-  - every system the agent touches is a local sandbox;
-  - replay has to work from our own logs.
-- **Refusals.** Every response's `stop_reason` is checked. A `refusal` counts as a failed step and is never parsed as data.
-- **Fallback.** Server-side model fallback is on.
-- **Retries.** Retries back off and have a cap. When the cap is hit, the work order escalates instead of carrying on.
-- **Cost.** Spend is counted per call from the usage the API reports. Per-run and per-work-order budgets are enforced in code. Measured cost per demo run: TBD.
+- **API.** The official OpenAI SDK uses the Responses API. Judges set `OPENAI_API_KEY` and leave `OPENAI_BASE_URL` empty. An OpenAI-compatible gateway is available for development. The official Anthropic SDK uses the Messages API when `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` is set.
+- **Failures.** Refusals, incomplete OpenAI responses, and token-limited Claude responses fail the step. Invalid reader data or a missing planner tool call gets one retry before escalation. Opus has server-side fallback.
+- **Cost.** Per-order and per-run limits are checked before requests and reconciled against reported usage. The gateway adds its own input to each call, so its measured token counts can be higher than the official endpoint's.
 
 ## Permissions
 
 | Part | Holds | Cannot |
 |---|---|---|
-| Agent process | the Anthropic key; send and receive for the property's sandbox mailbox; write access to one sandbox calendar; a mock-bank token that can only create pending payments | approve or send payments; send to a mail host other than the sandbox (the adapter refuses unless a separate setting is turned on, and it is off by default); change the contact book or vendor bank records |
+| Agent process | the selected provider’s API key; send and receive for the property's sandbox mailbox; write access to one sandbox calendar; a mock-bank token that can only create pending payments | approve or send payments; send to a mail host other than the sandbox (the adapter refuses unless a separate setting is turned on, and it is off by default); change the contact book or vendor bank records |
 | Reader model | nothing | call any tool |
 | Planner model | the allowlist above, as proposals | execute anything itself; every proposal goes through the policy engine |
 | Owner side (`make approve`) | the bank's approval key, created when the bank first starts and mounted only into the bank and owner containers | — |

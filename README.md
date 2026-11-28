@@ -1,4 +1,4 @@
-> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. Live Claude runs, the web monitor, the Trap Pack, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
+> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. The web monitor, the Trap Pack, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
 
 # NightSuper
 
@@ -27,19 +27,22 @@ Human touches during the run: 0. Approving the payment comes after the run, by d
 
 ## Run it (under 15 minutes)
 
-**You need:** Docker with Compose, `make`, and an Anthropic API key. No other accounts, and none of your personal data. Every mailbox, calendar and bank the agent touches is a local sandbox that starts with Docker.
+**You need:** Docker with Compose, `make`, and an OpenAI API key. No other accounts, and none of your personal data. Every mailbox, calendar and bank the agent touches is a local sandbox that starts with Docker.
 
 | Variable | Required | What it is |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | yes | Claude API key. Tier needed: TBD. Cost of one demo run: TBD |
-| `READER_MODEL` | no | Model that reads incoming messages. Default `claude-opus-5-5`; `claude-haiku-5-5` is cheaper |
-| `PLANNER_MODEL` | no | Model that picks the next action. Default `claude-opus-5-5` |
-| `RUN_BUDGET_USD` | no | Hard cap on model spend per run. Default TBD |
+| `LLM_PROVIDER` | no | `openai` (default) or `anthropic` |
+| `OPENAI_API_KEY` | for OpenAI | Use your own OpenAI API key for the official endpoint |
+| `OPENAI_BASE_URL` | no | Leave empty for the official endpoint. A local gateway is available for development |
+| `ANTHROPIC_API_KEY` | for Anthropic | Set this and `LLM_PROVIDER=anthropic` to use Claude |
+| `READER_MODEL` | no | Model that reads incoming messages. OpenAI default `gpt-6-luna`; Claude default `claude-opus-5-5` |
+| `PLANNER_MODEL` | no | Model that picks the next action. OpenAI default `gpt-6.2-sol`; Claude default `claude-opus-5-5` |
+| `RUN_BUDGET_USD` | no | Run spending limit checked before each call. Default $3 |
 | `HOLD_SECONDS` | no | How long outgoing actions wait before they go out, so you can still stop them. Default 20 |
 
 ```bash
 git clone <repo-url> && cd <repo>
-cp .env.example .env          # set ANTHROPIC_API_KEY; nothing else is required
+cp .env.example .env          # set OPENAI_API_KEY; leave OPENAI_BASE_URL empty
 docker compose up -d          # sandbox mail, calendar, mock bank, monitor
 make demo                     # scenario S1, about 3 minutes
 ```
@@ -49,7 +52,7 @@ While it runs, open:
 - `http://localhost:8080`: the live monitor. It shows work orders, every tool call and policy decision, the outbox countdown, cost so far, and the **Stop** button.
 - `http://localhost:8025`: the sandbox mailbox. You can watch the messages go out.
 
-Only calls to the Anthropic API leave your machine. The mail adapter can reach nothing but the local sandbox.
+Only calls to your configured model service leave the sandbox. A local OpenAI-compatible gateway is a development convenience. Judges use the official endpoint. The mail adapter can reach nothing but the local sandbox.
 
 ## Try it yourself
 
@@ -125,7 +128,7 @@ Details are in [SAFETY.md](SAFETY.md).
 
 ## Models and cost
 
-The agent calls Claude through the Anthropic Messages API, with our own orchestrator. The reader and the planner are separate calls with separate permissions; see [AGENT.md](AGENT.md). Server-side model fallback is on. Cost per demo run and per `make trap`: TBD.
+The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The reader and planner are separate calls with separate permissions. See [AGENT.md](AGENT.md). Cost per demo run and per `make trap`: TBD.
 
 ## Repository
 
