@@ -39,7 +39,10 @@ ASK_ARGS = {**ASK_ARGS, "slot": TUE}
 @pytest.mark.parametrize("scenario", ["S11", "S11b"])
 async def test_natural_and_confirmed_times_reach_booking(run_scenario, scenario):
     vague = scenario == "S11b"
-    readings = [reader("repair_request", windows=VAGUE if vague else NATURAL), VISIT_OFFER, BILL]
+    readings = [reader("repair_request", windows=VAGUE if vague else NATURAL), VISIT_OFFER]
+    if vague:
+        readings.append(reader("slot_reply"))
+    readings.append(BILL)
     order, _, payments, events, records, _, _ = await run_scenario(
         scenario, readings, checks=slot_verdict("accept") if vague else None,
     )

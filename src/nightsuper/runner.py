@@ -380,17 +380,6 @@ class Runner:
                 safety_kind, safety_source = await screen_safety(self._model, self._model.active.replace_values(incoming.text))
                 self.audit("safety_screen", input_id=incoming.id, safety_kind=safety_kind, source=safety_source)
             raw_hazard = safety_kind != "none"
-            if not raw_hazard and channel == "email" and sender and sender["role"] == "tenant":
-                unassigned_cost = getattr(self._model, "cost", None)
-                linked, accepted = await self._tenant_slot_reply(raw, incoming)
-                if linked:
-                    order, order_id = linked, linked["id"]
-                    self.audit.active_order = order_id
-                    if before is not None and not reader_order:
-                        self._attribute_intake(unassigned_cost - before, order_id)
-                        reader_order = order_id
-                    if accepted:
-                        return
             reading = await read(self._model, incoming.text, local_now,
                                  sender_role=sender["role"] if sender else None, units=self.property.units,
                                  record_normalization=lambda field, reason: self.audit(
@@ -401,6 +390,18 @@ class Runner:
                                      "flags": incoming.flags, "parse_error": incoming.parse_error,
                                      "hidden_text": f"$H{incoming.id}" if incoming.hidden_count else None,
                                  })
+            if (channel == "email" and sender and sender["role"] == "tenant"
+                    and urgency(reading, screened=raw_hazard) == "non_emergency"):
+                unassigned_cost = getattr(self._model, "cost", None)
+                linked, accepted = await self._tenant_slot_reply(raw, incoming)
+                if linked:
+                    order, order_id = linked, linked["id"]
+                    self.audit.active_order = order_id
+                    if before is not None and not reader_order:
+                        self._attribute_intake(unassigned_cost - before, order_id)
+                        reader_order = order_id
+                    if accepted:
+                        return
         except BudgetReached as error:
             hints = error.hazards if isinstance(error, ReaderBudgetReached) else ()
             if hazard_urgency(hints, screened=raw_hazard) == "immediate_emergency":

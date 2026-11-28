@@ -245,3 +245,31 @@ async def test_invitation_reads_only_configured_owner_calendar(tmp_path, monkeyp
             assert "owner's calendar could not be checked" in draft["reason"]
     finally:
         close(runner)
+
+
+async def test_accepted_reply_with_missed_narrow_hazard_cannot_book(tmp_path):
+    from test_confirmation import KEY
+    from test_s11 import ASK_ARGS, slot_verdict
+
+    model = FakeModel({**reader("slot_reply"), "hazard_flags": ["gas_smell"]},
+                      checks=slot_verdict("accept"))
+    runner = setup_run(tmp_path, model)
+    try:
+        order = runner._open("2A", "plumbing", "non_emergency")
+        runner.db.execute("UPDATE work_orders SET state='DISPATCHED' WHERE id=?", (order,))
+        basis = runner.db.execute("""
+            INSERT INTO inputs(sha256,raw_path,source,received_at,sender_id,work_order,fields,processed)
+            VALUES ('availability','unused','email',?,'tenant-2a',?,?,1) RETURNING id
+        """, (runner.clock.now.isoformat(), order,
+              '{"message_kind":"availability","time_windows":[]}')).fetchone()[0]
+        runner.db.execute("INSERT INTO outbox VALUES (?,?,'message',?,?,'sent')",
+                          (KEY, order, json.dumps(ASK_ARGS), runner.clock.now.isoformat()))
+        runner.db.execute("INSERT INTO slot_requests(outbox_id,basis_input_id) VALUES (?,?)", (KEY, basis))
+        incoming = (f"From: tenant-2a@maple-street.test\nSubject: Visit {order} [slot:{KEY}]\n\n"
+                    "Yes, that time works. I also smell gas by the boiler.").encode()
+        await runner._intake(incoming, ".eml", "email")
+        assert any(role == "reader" for role, _ in model.requests)
+        assert not runner.db.execute("SELECT accepted FROM slot_requests").fetchone()[0]
+        assert runner.db.execute("SELECT 1 FROM work_orders WHERE urgency='immediate_emergency'").fetchone()
+    finally:
+        close(runner)
