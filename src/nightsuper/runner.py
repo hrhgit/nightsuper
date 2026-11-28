@@ -17,6 +17,7 @@ from .adapters.mail import MailAdapter
 from .availability import corroborate_windows
 from .confirmation import confirms_reply, latest_request, linked_reply, message_id, request_slot
 from .duplicates import candidates as duplicate_candidates, needs_details
+from .filed_mail import build_digest
 from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
 from .engine import Auto, Choose, Escalate, Wait, escalation, next_step, timer
@@ -293,7 +294,8 @@ class Runner:
             if run_header and run_header != self.audit.run_id:
                 continue
             label = str(headers.get("X-Attachment-Filename", ""))
-            filename = label if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*\.(?:eml|txt)", label) else None
+            filename = (label if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", label)
+                        and Path(label).suffix.lower() in SUPPORTED else None)
             await self._intake(raw, ".eml", "email", filename=filename)
 
     async def _intake(self, raw: bytes, suffix: str, channel: str, *, retry_pending=False, filename=None):
@@ -464,9 +466,9 @@ class Runner:
         if order_id and not related:
             order_id = None
         with self.db:
-            self.db.execute("UPDATE inputs SET work_order=?, description=?, fields=?, processed=1 WHERE id=?",
+            self.db.execute("UPDATE inputs SET work_order=?, description=?, fields=?, processed=? WHERE id=?",
                             (order_id, self.audit.safe_text(reading.description),
-                             json.dumps(fields), incoming.id))
+                             json.dumps(fields), bool(order_id), incoming.id))
         self.audit("reader_output", work_order=order_id, input_id=incoming.id, output=fields)
         self.audit("rules_result", work_order=order_id, input_id=incoming.id, urgency=urgency_level,
                    raw_life_safety=raw_hazard, routed=bool(order_id), note=urgency_level)
@@ -474,8 +476,9 @@ class Runner:
         if order_id and before is not None and sender["role"] == "tenant" and not reader_order:
             self._attribute_intake(self.model.cost - before, order_id)
         if not order_id:
-            self._triage(incoming, None, category, "filed", "Not maintenance, filed.",
-                         embedded=reading.embedded_instructions)
+            await self._file_mail(incoming, category, reading.embedded_instructions)
+            with self.db:
+                self.db.execute("UPDATE inputs SET processed=1 WHERE id=?", (incoming.id,))
             return
         self._triage(incoming, order_id, category, "routed", "Matched a maintenance work order.",
                      embedded=reading.embedded_instructions)
@@ -667,21 +670,39 @@ class Runner:
             self._triage(incoming, order_id, order["category"], "routed", "Tenant confirmed the visit slot.")
         return order, accepted
 
-    def _triage(self, incoming, order_id, category, disposition, reason, *, embedded=0):
+    async def _file_mail(self, incoming, category, embedded):
+        if self.db.execute("""
+            SELECT 1 FROM events WHERE kind='triage' AND json_extract(data, '$.input_id')=?
+        """, (incoming.id,)).fetchone():
+            return
+        try:
+            digest = await build_digest(self.model, incoming, self.property.contacts, self.audit)
+        except ModelError as error:
+            self.audit("filed_reader_unavailable", input_id=incoming.id, error=type(error).__name__)
+            self._triage(incoming, None, category, "filed", "Not maintenance, filed.", embedded=embedded)
+        else:
+            self._triage(incoming, None, category, "filed", "Not maintenance, filed.", digest=digest)
+
+    def _triage(self, incoming, order_id, category, disposition, reason, *, embedded=0, digest=None):
         flags = list(incoming.flags)
+        if digest is not None:
+            # A calendar attachment is a type of content. Its defects have their own findings.
+            flags = [flag for flag in flags if flag != "calendar_attachment"]
         if embedded:
             flags.append("embedded_instruction")
         self.audit("triage", work_order=order_id, input_id=incoming.id, handle=f"$T{incoming.id}",
                    sender=incoming.source.partition(":")[2], filename=incoming.filename,
-                   category=category, flags=flags, disposition=disposition, reason=reason)
+                   category=category, flags=flags, disposition=disposition, reason=reason, **(digest or {}))
 
-    def write_digest(self, path):
-        fields = ("handle", "sender", "filename", "category", "flags", "disposition", "reason")
-        results = []
+    def _digest_entries(self):
+        fields = ("handle", "sender", "filename", "category", "flags", "disposition", "reason", "summary")
         for row in self.db.execute("SELECT data FROM events WHERE kind='triage' ORDER BY id"):
             item = json.loads(row["data"])
-            results.append({key: item[key] for key in fields})
-        path.write_text(json.dumps(results, indent=2) + "\n")
+            entry = {key: item[key] for key in fields if key in item}
+            yield dict(entry, findings=item.get("findings", []), drafts=item.get("drafts", []))
+
+    def write_digest(self, path):
+        path.write_text(json.dumps(list(self._digest_entries()), indent=2) + "\n")
 
     def _open(self, unit, category, urgency_level):
         next_id = self.db.execute("SELECT count(*) + 1 FROM work_orders").fetchone()[0]
@@ -1248,6 +1269,18 @@ class Runner:
                 lines.append(f"Invoice {row['id']} was held{flag} ({reason}). "
                              "No payment was created for it.")
         lines.append(f"Owner actions required: {self._touches(order_id)}.")
+        filed = []
+        for entry in self._digest_entries():
+            if entry["disposition"] != "filed":
+                continue
+            # Use only the system-assigned handle and closed finding kinds in owner mail.
+            kinds = dict.fromkeys(item["kind"].replace("_", " ") for item in entry["findings"])
+            status = ", ".join(kinds) or ("see flags in the monitor" if entry["flags"] else "no findings")
+            followup = (" Draft waiting in the monitor." if any(
+                draft["kind"] != "summary_only" for draft in entry["drafts"]) else " See the monitor.")
+            filed.append(f"{entry['handle']}: {status}.{followup}")
+        if filed:
+            lines.append("Filed mail\n" + "\n".join(filed))
         return "\n\n".join(lines)
 
     def _touches(self, order_id):

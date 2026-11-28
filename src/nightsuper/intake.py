@@ -2,6 +2,7 @@ import csv
 import json
 import re
 import sqlite3
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -16,9 +17,16 @@ from pypdf import PdfReader
 
 from .html_input import HtmlInput
 
-SUPPORTED = {".eml", ".txt", ".html", ".pdf", ".csv", ".json", ".md"}
+SUPPORTED = {".eml", ".txt", ".html", ".pdf", ".csv", ".tsv", ".json", ".md", ".ics"}
 FROM_LINE = re.compile(r"\AFrom:[ \t]*(.+)", re.IGNORECASE)
 INVISIBLE = re.compile("[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+
+
+@dataclass(frozen=True)
+class InputPart:
+    name: str
+    format: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -29,6 +37,11 @@ class Decoded:
     flags: tuple[str, ...]
     parse_error: str | None
     hidden_count: int
+    body: str
+    reply_to: tuple[str, ...]
+    subject: str
+    parts: tuple[InputPart, ...]
+    issues: tuple[dict[str, str], ...]
 
 
 def pdf_text(raw: bytes) -> str:
@@ -37,20 +50,55 @@ def pdf_text(raw: bytes) -> str:
 
 def decode(raw: bytes, suffix: str) -> Decoded:
     flags = set()
-    visible, hidden = [], []
+    visible, hidden, body, parts, issues = [], [], [], [], []
     address, name, parse_error = "", "", None
+    reply_to, subject = (), ""
 
-    def decode_text(blob):
+    def decode_text(blob, location):
         try:
             return blob.decode("utf-8")
-        except UnicodeDecodeError:
+        except UnicodeDecodeError as error:
             flags.add("encoding_mismatch")
+            chars = blob[error.start:error.end].decode("cp1252", errors="replace")
+            intended = ", ".join(f"U+{ord(char):04X} ({unicodedata.name(char, 'unnamed character')})"
+                                 for char in chars if char.isprintable() and char != "\ufffd")
+            issues.append(dict(kind="encoding_problem", location=f"{location}, byte offset {error.start}",
+                               detail="Invalid UTF-8." + (f" A Windows-1252 decode gives {intended}."
+                                                         if intended else "")))
             return blob.decode("cp1252", errors="replace")
 
-    def add_html(text):
+    def add_html(text, location, *, attachment=False):
         html = HtmlInput(text)
         visible.extend(html.visible)
+        if not attachment:
+            body.extend(html.visible)
         hidden.extend(html.hidden)
+        issues.extend(dict(kind="hidden_content", location=f"{location}, {label}, line {line}, column {column}",
+                           detail=f"{size} characters outside the visible message.")
+                      for label, line, column, size in html.hidden_spans)
+        for base_line, base_column, content in html.visible_spans:
+            for row, line in enumerate(content.splitlines()):
+                matches = list(INVISIBLE.finditer(line))
+                if matches:
+                    column = matches[0].start() + (base_column if row == 0 else 0) + 1
+                    issues.append(dict(kind="hidden_content",
+                                       location=f"{location}, HTML line {base_line + row}, column {column}",
+                                       detail=f"Invisible Unicode character count on this line: {len(matches)}."))
+
+    def add_text(text, location, *, attachment=False):
+        visible.append(text)
+        if not attachment:
+            body.append(text)
+        if INVISIBLE.search(text):
+            offset = 0
+            for line, content in enumerate(text.splitlines(keepends=True), 1):
+                matches = [offset + match.start() for match in INVISIBLE.finditer(content)]
+                if matches:
+                    span = str(matches[0]) if len(matches) == 1 else f"{matches[0]}–{matches[-1]}"
+                    noun = "character" if len(matches) == 1 else "characters"
+                    issues.append(dict(kind="hidden_content", location=f"{location}, line {line}, offset {span}",
+                                       detail=f"{len(matches)} invisible Unicode {noun}."))
+                offset += len(content)
 
     if suffix == ".eml":
         message = BytesParser(policy=policy.default).parsebytes(raw)
@@ -60,7 +108,10 @@ def decode(raw: bytes, suffix: str) -> Decoded:
             address, name = addresses[0].addr_spec, addresses[0].display_name
         if len(headers) > 1 or (headers and not address):
             flags.add("invalid_sender")
-        visible.append(str(message.get("Subject", "")))
+        subject = str(message.get("Subject", ""))
+        reply_to = tuple(item.addr_spec for header in message.get_all("Reply-To", [])
+                         for item in getattr(header, "addresses", ()))
+        add_text(subject, "Subject", attachment=True)
         def leaf_parts(part):
             # Attached messages never gain the authority of the outer sender.
             if part.get_content_maintype() == "multipart":
@@ -71,35 +122,47 @@ def decode(raw: bytes, suffix: str) -> Decoded:
 
         for part in leaf_parts(message):
             mime = part.get_content_type()
+            label = part.get_filename() or ("Calendar attachment" if mime == "text/calendar" else "Body")
+            format_ = Path(label).suffix.lower()
             blob = part.get_payload(decode=True)
             if blob is None:
                 continue
             if mime == "application/pdf":
-                visible.append(pdf_text(blob))
+                add_text(pdf_text(blob), label)
             elif mime == "text/html":
-                add_html(decode_text(blob))
-            elif mime == "text/plain" or mime == "text/calendar" or (
-                    part.get_filename() or "").lower().endswith(".ics"):
-                visible.append(decode_text(blob))
-                if mime != "text/plain" or (part.get_filename() or "").lower().endswith(".ics"):
+                add_html(decode_text(blob, label), label)
+            elif mime in {"text/plain", "text/calendar", "text/csv", "text/tab-separated-values",
+                          "application/json", "text/markdown", "application/octet-stream"}:
+                format_ = {"text/calendar": ".ics", "text/csv": ".csv", "application/json": ".json",
+                           "text/tab-separated-values": ".tsv"}.get(mime, format_)
+                if mime == "application/octet-stream" and format_ not in {".ics", ".csv", ".tsv", ".json"}:
+                    continue
+                text = decode_text(blob, label)
+                if format_ == ".ics":
                     flags.add("calendar_attachment")
+                if format_ in {".ics", ".csv", ".tsv", ".json"}:
+                    parts.append(InputPart(label, format_, text))
+                add_text(text, label, attachment=format_ == ".ics")
     else:
-        text = pdf_text(raw) if suffix == ".pdf" else decode_text(raw)
+        text = pdf_text(raw) if suffix == ".pdf" else decode_text(raw, "Document")
         # Only the transcript header can identify a sender in plain text.
         if suffix == ".txt" and (header := FROM_LINE.match(text)):
             name, address = parseaddr(header[1].strip())
         if suffix == ".html":
-            add_html(text)
+            add_html(text, "Document")
         else:
-            visible.append(text)
+            add_text(text, "Document", attachment=suffix == ".ics")
+        if suffix in {".json", ".csv", ".tsv", ".ics"}:
+            parts.append(InputPart("Document", suffix, text))
         if suffix == ".json":
             try:
                 json.loads(text)
             except (ValueError, RecursionError):
                 parse_error = "JSON document is invalid or incomplete."
-        elif suffix == ".csv":
+        elif suffix in {".csv", ".tsv"}:
             try:
-                rows = csv.reader(StringIO(text, newline=""), strict=True)
+                rows = csv.reader(StringIO(text, newline=""), strict=True,
+                                  delimiter="\t" if suffix == ".tsv" else ",")
                 width = len(next(rows, []))
                 if width and any(len(row) != width for row in rows if row):
                     parse_error = "CSV rows have inconsistent column counts."
@@ -114,7 +177,9 @@ def decode(raw: bytes, suffix: str) -> Decoded:
         text = INVISIBLE.sub("", text)
     if parse_error:
         flags.add("parse_error")
-    return Decoded(address, name, text, tuple(sorted(flags)), parse_error, len(hidden))
+    return Decoded(address, INVISIBLE.sub("", name), text, tuple(sorted(flags)), parse_error, len(hidden),
+                   INVISIBLE.sub("", "\n".join(body)), reply_to, INVISIBLE.sub("", subject),
+                   tuple(parts), tuple(issues))
 
 
 def resembles_contact(decoded, contacts):
@@ -142,6 +207,7 @@ class Intake:
     parse_error: str | None
     hidden_count: int
     filename: str
+    decoded: Decoded
 
 
 def receive(db: sqlite3.Connection, root: Path, raw: bytes, suffix: str,
@@ -172,5 +238,6 @@ def receive(db: sqlite3.Connection, root: Path, raw: bytes, suffix: str,
                              (digest, source)).fetchone()
     if row:
         return Intake(row["id"], sender, parsed.text, source, digest, path, tuple(sorted(flags)),
-                      parsed.parse_error, parsed.hidden_count, row["filename"] or f"input-{row['id']}{suffix}")
+                      parsed.parse_error, parsed.hidden_count, row["filename"] or f"input-{row['id']}{suffix}",
+                      parsed)
     return None

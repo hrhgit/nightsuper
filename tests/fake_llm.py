@@ -18,6 +18,8 @@ class FakeModel:
             output = dict(life_safety_now=False, kind="none", evidence="")
         elif role == "payment_change_screen":
             output = dict(requests_payment_detail_change=False)
+        elif role == "filed_reader":
+            output = ModelResult(failure="no_filed_reading_fixture")
         elif role == "tenant_windows":
             from datetime import datetime, time
             from zoneinfo import ZoneInfo

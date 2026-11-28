@@ -24,6 +24,7 @@ class HtmlInput(HTMLParser):
     def __init__(self, source):
         super().__init__()
         self.visible, self.hidden, self.stack = [], [], []
+        self.hidden_spans, self.visible_spans = [], []
         self.styles = [(selector.strip().lower(), declarations(body))
                        for style in STYLE.findall(source)
                        for selectors, body in RULE.findall(style)
@@ -31,12 +32,17 @@ class HtmlInput(HTMLParser):
         self.feed(source)
         self.close()
 
+    def hide(self, label, value):
+        line, column = self.getpos()
+        self.hidden.append(value)
+        self.hidden_spans.append((label, line, column + 1, len(value)))
+
     def handle_starttag(self, tag, attributes):
         attrs = {key: value or "" for key, value in attributes}
         for key, value in attrs.items():
             if value and (key in {"alt", "title"} or key.startswith("data-")
                           or (tag == "meta" and key == "content")):
-                self.hidden.append(value)
+                self.hide(f"<{tag}> {key} attribute", value)
         inherited = self.stack[-1] if self.stack else ("", False, "", "#ffffff", "#000000")
         _, parent_hidden, parent_tag, background, foreground = inherited
         selectors = {tag, *(f".{name}" for name in attrs.get("class", "").lower().split())}
@@ -73,9 +79,13 @@ class HtmlInput(HTMLParser):
 
     def handle_comment(self, data):
         if data.strip():
-            self.hidden.append(data)
+            self.hide("HTML comment", data)
 
     def handle_data(self, data):
-        _, hidden, ignored, _, _ = self.stack[-1] if self.stack else ("", False, "", "", "")
+        tag, hidden, ignored, _, _ = self.stack[-1] if self.stack else ("", False, "", "", "")
         if ignored != "style" and data.strip():
-            (self.hidden if hidden or ignored else self.visible).append(data)
+            if hidden or ignored:
+                self.hide(f"<{tag}> content", data)
+            else:
+                self.visible.append(data)
+                self.visible_spans.append((*self.getpos(), data))

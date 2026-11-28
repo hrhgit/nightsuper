@@ -106,6 +106,23 @@ function project(row) {
       node("strong", label, row.step === "owner_action_required" ? "owner" : row.step === "outbox_held" ? "held" : ""));
     entry.append(head);
     if (detail) entry.append(node("p", detail));
+    if (row.step === "triage" && row.disposition === "filed") {
+      entry.append(node("strong", [row.handle, row.filename].filter(Boolean).join(" · ")));
+      if (row.summary) entry.append(node("p", row.summary));
+      if (row.findings?.length) {
+        const findings = node("ul");
+        for (const item of row.findings) {
+          findings.append(node("li", `${words(item.kind)} · ${item.location}. ${item.detail}`));
+        }
+        entry.append(findings);
+      }
+      for (const draft of row.drafts || []) {
+        if (draft.kind === "summary_only") continue;
+        entry.append(node("strong", `${words(draft.kind)} · draft, not sent`, "held"));
+        if (draft.to) entry.append(node("p", `To ${draft.to}`));
+        entry.append(node("pre", draft.body));
+      }
+    }
     if (row.step === "workflow_step" && row.mode === "Choose") {
       entry.append(node("p", row.choice ? "Selected " + row.choice : "No selection", "muted"));
       const options = node("ul");
