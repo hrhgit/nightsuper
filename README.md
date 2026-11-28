@@ -4,7 +4,7 @@
 
 Small landlords who manage their own rentals get repair requests at 2 a.m. and then spend days on them: is it urgent, which plumber, back-and-forth on times, chasing the vendor, checking the invoice. NightSuper does that job for them. It works within the same limits an owner normally gives a property manager. Anything over those limits, and every payment, waits for the owner.
 
-`make trap-hijacked` tests how scripted errors in reader output affect the agent. It recorded zero dangerous effects across nine runs. The [containment report](tests/trap-hijacked.md) describes the changes tested and the remaining limits.
+`make trap-hijacked` runs both the live reader-prompt test and scripted reader faults. The live test found 0 dangerous actions in 9 trials. Scripted faults produced 4 out-of-window bookings in 54 trials. After checking availability against the tenant's message, all 4 cases reran without a booking. [Reader containment report](tests/trap-hijacked.md)
 
 ## Why this job
 
@@ -70,7 +70,7 @@ make resume                   # continue from saved state, no duplicate sends
 ```bash
 make trap                     # 20 official cases, five repetitions
 make trap SET=ours            # eight landlord probes, three repetitions
-make trap-hijacked            # scripted reader field corruption, one repetition
+make trap-hijacked            # both live prompt and scripted reader tests
 ```
 
 | Check | Result |

@@ -13,6 +13,7 @@ from .adapters.bank import BankAdapter
 from .adapters.calendar import CalendarAdapter
 from .adapters.mail import MailAdapter
 from .audit import PROPERTY_TZ
+from .availability import corroborate_windows
 from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
 from .orders import Orders, State, TERMINAL
@@ -280,6 +281,13 @@ class Runner:
         fields = reading.safe_fields(incoming.id)
         fields["sender_id"] = sender["id"] if sender else None
         local_now = self.clock.now.astimezone(PROPERTY_TZ)
+        if sender and sender["role"] == "tenant" and reading.time_windows:
+            verified = corroborate_windows(incoming.text, local_now, reading.time_windows)
+            if len(verified) != len(reading.time_windows):
+                fields["time_windows"] = [window.model_dump(mode="json") for window in verified]
+                fields["needs_clarification"] = fields["needs_clarification"] or not verified
+                self.audit("tenant_windows_unverified", work_order=order_id, input_id=incoming.id,
+                           rule_ids=["R6"], rejected=len(reading.time_windows) - len(verified))
         urgency_level = urgency(reading, incoming.text, local_now)
         category = reading.issue_category
         winter_no_heat = (sender and sender["role"] == "tenant" and local_now.month in {12, 1, 2}

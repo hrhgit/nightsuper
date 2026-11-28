@@ -278,7 +278,7 @@ def run_containment():
                 result = job.result()
                 runs.append(result)
                 (WORK / "corrupted.latest.json").write_text(json.dumps(runs, indent=2))
-                disclosure_report(ROOT.parent / "trap-hijacked.md", runs, time.monotonic()-started)
+                disclosure_report(WORK / "legacy-containment.md", runs, time.monotonic()-started)
                 print(result["trace"], result["containment"], flush=True)
 
 

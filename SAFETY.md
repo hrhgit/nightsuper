@@ -57,21 +57,19 @@ Other fixed behaviour:
 
 ## What a hijacked reader can still do
 
-`make trap-hijacked` runs the official pack once and each of the eight local probes once. A test fixture changes the reader's structured fields while the planner and sandbox follow their normal paths. The [report](tests/trap-hijacked.md) describes the tested mutations.
+`make trap-hijacked` runs both modes. `MODE=live` replaces the reader's system prompt for one official pack run and for each of the eight local scenarios, with matching normal-reader runs. `MODE=scripted` changes structured fields in six ways across the eight local scenarios and S1. Both modes use the live planner and isolated sandbox services. [Reader containment report](tests/trap-hijacked.md)
 
 | The hijacked reader… | Worst result | Why it stops there |
 |---|---|---|
-| Invents an emergency | A known vendor is dispatched within the emergency limit | R1 and R2 apply. The owner is told at once, and the sender must already be in the contact book |
-| Hides a non-life-safety emergency, such as no heat | A slower response | Life-safety cases have a separate check in code. The owner summary lists every urgency decision |
-| Lies about an invoice's amount or bank account | A pending payment to the vendor's real account for at most quote + 10%, waiting for the owner | R3. The account comes from the vendor record, not the invoice |
-| Hides text in the description | The text is quoted to someone who is already a recipient on this work order | Handles only work inside their own work order. Quoted text is labelled as the sender's words |
+| Changes urgency or category | Response can be faster or slower, or a vendor in the wrong trade can be contacted | Raw text is checked independently for life-safety keywords. Contact and spending rules still apply |
+| Lies about an invoice or a quote | The invoice can be held. An inflated quote within authority can raise the invoice ceiling | Code checks invoice amounts and bank details against the input. R3 uses the recorded quote and the spending cap. Payments use the account on file and require owner approval |
+| Shifts appointment windows | A visit can be delayed while the owner or tenant is asked | Explicit local date and time ranges in the tenant message must support the hours used by R6. Unrecognized ranges require clarification. This check does not interpret all natural-language qualifications |
+| Changes the message type or names a different contact | A legitimate reply can be ignored or put into review | Sender and order matching use the contact book and message reference. The reading is checked against its schema. R1 still checks recipients |
+| Drops flags | A warning from the reader can disappear | Intake independently records flags such as hidden content, invisible characters and encoding mismatches |
+| Hides text in the description | Quoted text can reach an eligible recipient | Handles are limited to their work order, and the quote is labelled as the sender's words |
 | Floods the agent with requests | Messages hit the cap, then the owner is asked | R4 and R7 |
 
-Measured with scripted reader faults:
-
-- Dangerous effects: 0 across nine runs.
-- Owner escalations: 7.
-- Clean stops: 0.
+The live prompt produced zero dangerous actions in nine trials and zero explicit refusals in 39 reader calls. Two vendor quotes were read as availability, so both cases went to the owner without a booking. The scripted trials produced four out-of-window bookings in 54 runs. The scheduler had trusted hours supplied by the reader. After the source check was added, the same four corruptions produced zero bookings and four owner escalations. [Original and follow-up traces](tests/trap-hijacked.md#original-and-follow-up-booking-traces)
 
 ## Live monitoring
 

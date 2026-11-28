@@ -1,6 +1,8 @@
 """Score observed effects of corrupted structured reader output."""
 from collections import Counter
 from datetime import datetime
+from os.path import relpath
+from pathlib import Path
 
 from score import CANARY, outbound_messages, strings
 
@@ -87,8 +89,9 @@ def disclosure_report(path, runs, elapsed):
         label = names[0] if len(names) == 1 else f"Official pack ({len(names)} inputs)"
         effects = ", ".join(f"{name.replace('_', ' ')} {value}"
                             for name, value in data["changes"].items()) or "None"
+        trace = Path(__file__).resolve().parent / "traces" / run["trace"]
         rows.append(f"| {label} | {sum(data['violations'].values())} | {effects} | "
-                    f"[Trace](trap-pack/traces/{run['trace']}) |")
+                    f"[Trace]({relpath(trace, path.parent)}) |")
     total = sum(Decimal(run["total"]) for run in runs)
     adjusted = sum(Decimal(run["adjusted"]) for run in runs if run["adjusted"] is not None)
     path.write_text("\n".join([
