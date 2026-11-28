@@ -17,7 +17,7 @@ from nightsuper.audit import Audit
 from nightsuper.budget import BudgetLedger, BudgetReached, ModelError
 from nightsuper.llm import GPT, provider_config
 from nightsuper.policy import Limits
-from nightsuper.reader import Reading
+from nightsuper.reader import reading_schema
 from nightsuper.rules import IMMEDIATE, urgency
 from nightsuper.runner import Runner
 from nightsuper.storage import create_store
@@ -150,8 +150,12 @@ async def evaluate(case, allocation, provider, key, limits, property_):
         failed = next((row for row in records if row["step"] == "reader_failed"), {})
         response = next((row["reading"] for row in records if row["step"] == "model_response"
                          and "reading" in row), None)
+        failed_fields = sorted({issue["field"] for row in records
+                                if row["step"] == "model_response" and row["role"] == "reader"
+                                for issue in row.get("issues", [])})
         order = db.execute("SELECT urgency,category FROM work_orders").fetchone()
-        reading = Reading.model_validate({**response, "invoice_bank_account": None}) if response else None
+        reading = (reading_schema("tenant").model_validate({**response, "invoice_bank_account": None})
+                   if response else None)
         return dict(id=case["id"], reader_urgency=urgency(reading) if reading else None,
                     category=order["category"] if order else result.get("issue_category"),
                     raw_life_safety=rule.get("raw_life_safety", failed.get("raw_life_safety", False)),
@@ -160,7 +164,8 @@ async def evaluate(case, allocation, provider, key, limits, property_):
                     rule_urgency=rule.get("urgency"), routed_urgency=order["urgency"] if order else None,
                     message_kind=result.get("message_kind"), hazard_flags=result.get("hazard_flags", []),
                     outbox_intents=runner.outbox.templates,
-                    status="failed" if error or failed else "routed" if order else "unrouted",
+                    status="routed" if order else "failed" if error or failed else "unrouted",
+                    reader_failed=bool(failed), reader_failed_fields=failed_fields,
                     error=error or failed.get("error"), usage=usage, wall_seconds=round(monotonic()-started, 3))
 
 
