@@ -24,9 +24,10 @@ OPAQUE = re.compile(r"\b(?:[A-Z0-9]+[-_]){2,}[A-Z0-9]+\b|\b[A-Za-z0-9_+/=-]{24,}
 ACCOUNT = re.compile(r"(?<![\w.])(?:\d[ -]?){7,}\d(?!\w)")
 IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}\b")
 WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)?", re.UNICODE)
+MONEY_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
 MONEY_IN_TEXT = re.compile(
-    r"(?<![\w.])(?:\([ \t]*[$£€¥]?[ \t]*\d[\d,.]*[ \t]*\)|"
-    r"[+−-]?[$£€¥]?[ \t]*-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?!\d|\.\d|,\d{3})"
+    rf"(?<![\w.])(?:\([ \t]*[$£€¥]?[ \t]*{MONEY_NUMBER}[ \t]*\)|"
+    rf"(?:[+−-][ \t]*)?(?:[$£€¥][ \t]*(?:[+−-][ \t]*)?)?{MONEY_NUMBER})(?!\d|\.\d|,\d{{3}})"
 )
 SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
 SUMMARY_FALLBACK = "Open the original message in the monitor."
@@ -322,13 +323,13 @@ def evidence_source(content):
 
 def money_matches(excerpt):
     for match in MONEY_IN_TEXT.finditer(excerpt):
-        raw = match.group().strip().replace("−", "-")
+        raw = re.sub(r"[ \t]+", "", match.group()).replace("−", "-")
         if raw.startswith("("):
-            raw = "-" + raw[1:-1].strip()
-        if len(raw) > 1 and raw[0] in "$£€¥" and raw[1] == "-":
-            raw = "-" + raw[0] + raw[2:]
+            raw = "-" + raw[1:-1]
+        if len(raw) > 1 and raw[0] in "$£€¥" and raw[1] in "+-":
+            raw = raw[1] + raw[0] + raw[2:]
         if amount := money(raw):
-            yield match.start() + len(match.group()) - len(match.group().lstrip()), match.end(), amount
+            yield match.start(), match.end(), amount
 
 
 def evidence_amounts(excerpt):
@@ -489,6 +490,7 @@ def identity_location(identity, decoded, reading, source, contacts):
 
 def verified_amounts(reading, source):
     amounts, positions, repeated, due = {}, {}, {}, set()
+    tokens = {(start, end): (unit, value) for start, end, (unit, value) in money_matches(source)}
     for index, item in enumerate(reading.amounts, 1):
         offset = source.find(item.evidence)
         location = evidence_location(item.evidence, source)
@@ -501,12 +503,9 @@ def verified_amounts(reading, source):
             continue
         start, end, unit, parsed = matches[0]
         first, last = offset + start, offset + end
-        # The excerpt may start or stop inside a longer numeric token.
-        if (re.search(r"\d[,.]?$", source[:first])
-                or re.match(r"(?:\d|,\d{3}|\.\d)", source[last:])):
+        if tokens.get((first, last)) != (unit, parsed):
             continue
-        # The digits occupy a stable position even if an excerpt omits the currency sign.
-        position = offset + end
+        position = last
         role = item.role
         if role == "due":
             role = "total"

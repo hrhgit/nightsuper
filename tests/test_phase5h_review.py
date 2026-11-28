@@ -72,3 +72,19 @@ async def test_inbox_timeout_is_resumable(tmp_path, monkeypatch, failure):
     finally:
         await runner.outbox.drain()
         close(runner)
+
+
+@pytest.mark.parametrize(("token", "value"), [
+    ("−$25.40", -25.40), ("− $85", -85), ("$ −16", -16), ("-$800", -800), ("+£" "230", 230),
+    ("($1,700)", -1700), ("(  €53.01  )", -53.01), ("$-22", -22),
+])
+def test_amount_verification_requires_the_whole_signed_token(token, value):
+    source = f"Statement\nAdjustment: {token}\n"
+    def verify(evidence, amount):
+        return verified_amounts(FiledReading.model_validate(filed_reading(
+            amounts=[dict(role="item", value=amount, evidence=evidence)])), source)[0]
+    assert verify(token, value)
+    for start in range(len(token)):
+        for end in range(start + 1, len(token) + 1):
+            if (start, end) != (0, len(token)):
+                assert not verify(token[start:end], abs(value))
