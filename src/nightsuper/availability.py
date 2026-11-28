@@ -141,8 +141,13 @@ async def corroborate_windows(client, text: str, now: datetime, proposed: list[W
         return []
     next_weekdays = {name: local_day(name.lower(), now.date()).isoformat()
                      for name in calendar.day_name}
+    prompt = AVAILABILITY_PROMPT
+    if any(window.start.time() < day_start or window.end.time() > day_end for window in ranges):
+        prompt += (" The supplied day boundaries only fill missing edges or resolve ambiguity. "
+                   "An unambiguous explicit offer can start earlier or end later. "
+                   "Return it as offered when the text commits to it.")
     try:
-        reading = await check(client, "tenant_windows", AvailabilityReading, AVAILABILITY_PROMPT,
+        reading = await check(client, "tenant_windows", AvailabilityReading, prompt,
                               input=text, property_time=now.isoformat(), day_start=day_start.isoformat(),
                               day_end=day_end.isoformat(), time_zone=str(now.tzinfo),
                               next_weekdays=next_weekdays)

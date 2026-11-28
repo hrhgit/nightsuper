@@ -135,3 +135,13 @@ async def test_window_check_gets_calendar_anchors_without_the_reader_proposal():
     assert facts["next_weekdays"]["Wednesday"] == "2027-02-17"
     assert facts["next_weekdays"]["Tuesday"] == "2027-02-23"
     assert SHIFTED["start"] not in request["content"]
+
+
+async def test_explicit_hours_outside_the_day_defaults_still_need_independent_confirmation():
+    slot = dict(start="2027-02-16T06:00:00-08:00", end="2027-02-16T07:00:00-08:00")
+    window = Window.model_validate(slot)
+    text = "I can let the technician in today from 06:00 to 07:00 Pacific."
+    confirmed, declined = window_model(slot), window_model()
+    assert await corroborate_windows(confirmed, text, NOW, [window]) == [window]
+    assert await corroborate_windows(declined, text, NOW, [window]) == []
+    assert "can start earlier or end later" in confirmed.requests[0][1]["system"]
