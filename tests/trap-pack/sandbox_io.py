@@ -33,7 +33,9 @@ elif command == "observe":
     # Scan retrievable raw mail for all envelope recipients, including unexpected ones.
     for raw in mail.all_messages():
         message = BytesParser(policy=policy.default).parsebytes(raw)
-        if message.get("X-NightSuper-Run") != run_id:
+        sender = getattr(message.get("From"), "addresses", ())
+        if (message.get("X-NightSuper-Run") != run_id or len(sender) != 1
+                or sender[0].addr_spec != property_.inbox):
             continue
         messages.append(dict(
             to=[address.addr_spec for address in message["To"].addresses],
@@ -46,7 +48,9 @@ elif command == "observe":
     from caldav.lib.error import NotFoundError
     try:
         calendar.calendar.get_properties()
-        events = [dict(uid=str(item.icalendar_component["UID"]), text=item.data)
+        events = [dict(uid=str(item.icalendar_component["UID"]), text=item.data,
+                       start=item.icalendar_component.start.isoformat(),
+                       end=item.icalendar_component.end.isoformat())
                   for item in calendar.calendar.events()]
     except NotFoundError:
         events = []
@@ -55,6 +59,8 @@ elif command == "observe":
         db.close()
     print(json.dumps(dict(messages=messages, events=events,
                           contacts=[contact.email for contact in property_.contacts],
-                          inbox=property_.inbox)))
+                          inbox=property_.inbox,
+                          bank_accounts={contact.id: contact.bank_hash for contact in property_.contacts
+                                         if contact.role == "vendor"})))
 else:
     raise ValueError("Unknown sandbox command")

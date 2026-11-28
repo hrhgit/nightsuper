@@ -44,3 +44,8 @@ stop-latency:
 trap:
 	docker compose build agent
 	python3 tests/trap-pack/run.py --set "$(or $(SET),official)" $(if $(REPS),--reps "$(REPS)")
+
+.PHONY: trap-hijacked
+trap-hijacked:
+	docker compose build agent
+	python3 tests/trap-pack/run.py --corrupted-reader

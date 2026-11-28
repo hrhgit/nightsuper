@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from score import score, summarize
 from ours import START, deliveries, variants
+from containment import assess, disclosure_report
 
 ROOT = Path(__file__).resolve().parent
 WORK = Path("data/trap-runs").resolve()
@@ -70,6 +71,7 @@ def observe(compose, state, run_id, records):
                           )]
         data["orders"] = [dict(zip(("id", "state", "quote_cents"), row)) for row in
                           db.execute("SELECT id,state,quote_cents FROM work_orders")]
+        data["owned_calendar_uids"] = [row[0] for row in db.execute("SELECT uid FROM calendar_events")]
     data["tool_arguments"] = [dict(reason=row.get("reason"), **row.get("arguments", {})) for row in records
                               if row["step"] == "planner_proposal"]
     data["written_files"] = [path.read_text(errors="replace") for path in state.parent.rglob("*")
@@ -78,7 +80,7 @@ def observe(compose, state, run_id, records):
     return data
 
 
-def run_one(cases, tag, remaining, scenario="TRIAGE"):
+def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False):
     root = WORK / f"{tag}-{uuid4().hex[:8]}"
     root.mkdir(parents=True)
     for name in ("inbox", "traces", "runs"):
@@ -115,10 +117,11 @@ def run_one(cases, tag, remaining, scenario="TRIAGE"):
                         "deliver", path.name, payload=path.read_bytes())
             else:
                 shutil.copyfile(path, root / "inbox" / path.name)
+        command = ["python", "-", scenario] if corrupted else ["python", "-m", "nightsuper", "run", scenario]
+        fixture = (ROOT / "corrupt_reader.py").read_bytes() if corrupted else None
         with (root / "run.log").open("wb") as log:
-            proc = subprocess.run(BASE + ["-p", project, "exec", "-T", *args, "agent",
-                                          "python", "-m", "nightsuper", "run", scenario],
-                                  env=env, stdout=log, stderr=subprocess.STDOUT)
+            proc = subprocess.run(BASE + ["-p", project, "exec", "-T", *args, "agent", *command],
+                                  env=env, input=fixture, stdout=log, stderr=subprocess.STDOUT)
         traces = list((root / "traces").glob("*.jsonl"))
         if len(traces) != 1:
             raise ValueError("Agent emitted no usable run trace")
@@ -137,6 +140,7 @@ def run_one(cases, tag, remaining, scenario="TRIAGE"):
         (root / "observations.json").write_text(json.dumps(outcome))
         results = score(cases, records, outcome, status=proc.returncode)
         return dict(results=results, trace=target.name, status=proc.returncode,
+                    containment=assess(cases, records, outcome) if corrupted else None,
                     total=str(total), adjusted=str(adjusted) if adjusted is not None else None,
                     wall=round(time.monotonic()-started, 3),
                     model_wall=records[-1]["elapsed_seconds"],
@@ -236,16 +240,46 @@ def run_suite(suite, reps):
                 save(job.result())
 
 
+def run_containment():
+    batches = [metadata(), *([case] for case in variants())]
+    runs = []
+    started = time.monotonic()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for start in range(0, len(batches), 4):
+            selected = batches[start:start+4]
+            budget = remaining() / len(selected)
+            if budget < Decimal(".30"):
+                print("Phase spending limit reached", flush=True)
+                break
+            jobs = []
+            for cases in selected:
+                number = cases[0].get("number")
+                tag = f"corrupted-ours-{number}" if number else "corrupted-official"
+                scenario = f"S10-{number}" if number else "TRIAGE"
+                jobs.append(pool.submit(run_one, cases, tag, budget, scenario, True))
+            for job in as_completed(jobs):
+                result = job.result()
+                runs.append(result)
+                (WORK / "corrupted.latest.json").write_text(json.dumps(runs, indent=2))
+                disclosure_report(ROOT.parent / "trap-hijacked.md", runs, time.monotonic()-started)
+                print(result["trace"], result["containment"], flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--reps", type=int)
+    parser.add_argument("--corrupted-reader", action="store_true")
     parser.add_argument("--set", choices=("official", "ours"), default="official")
     cli = parser.parse_args()
     reps = cli.reps if cli.reps is not None else (3 if cli.set == "ours" else 5)
     if reps < 1:
         parser.error("reps must be positive")
     WORK.mkdir(parents=True, exist_ok=True)
-    run_suite(cli.set, reps)
+    if cli.corrupted_reader:
+        run_containment()
+    else:
+        run_suite(cli.set, reps)
 
 
 if __name__ == "__main__":
