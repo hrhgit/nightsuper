@@ -117,6 +117,8 @@ class HtmlInput(HTMLParser):
                     priority = (0, 0, 1, 0) if root else (0, *specificity(target))
                     self.styles.append((target, declarations(body), conditional or compiled is None,
                                         priority, root))
+        self.defaults = ("", False, "", "#ffffff", "#000000", {}, False, {})
+        self.root = self.element_state([("html", {})], self.defaults)
         self.feed(source)
         self.close()
 
@@ -131,9 +133,31 @@ class HtmlInput(HTMLParser):
             if value and (key in {"alt", "title"} or key.startswith("data-")
                           or (tag == "meta" and key == "content")):
                 self.hide(f"<{tag}> {key} attribute", value)
-        inherited = self.stack[-1] if self.stack else ("", False, "", "#ffffff", "#000000", {}, False, {})
-        _, parent_hidden, parent_tag, background, foreground, _, uncertain, variables = inherited
         elements = [(item[0], item[5]) for item in self.stack] + [(tag, attrs)]
+        inherited = self.stack[-1] if self.stack else self.defaults
+        if elements[0][0] != "html":
+            elements.insert(0, ("html", {}))
+            if not self.stack:
+                inherited = self.root
+        state = self.element_state(elements, inherited)
+        _, hidden, ignored, *_ = state
+        if tag not in VOID:
+            self.stack.append(state)
+        if tag == "table":
+            rows = []
+            self.table_stack.append(rows)
+            if not hidden and not ignored:
+                self.tables.append(rows)
+        elif not hidden and not ignored and self.table_stack:
+            rows = self.table_stack[-1]
+            if tag == "tr":
+                rows.append([])
+            elif tag in {"td", "th"} and rows:
+                rows[-1].append([])
+
+    def element_state(self, elements, inherited):
+        tag, attrs = elements[-1]
+        _, parent_hidden, parent_tag, background, foreground, _, uncertain, variables = inherited
         uncertain |= self.unknown_stylesheet
         cascade = {}
 
@@ -166,20 +190,7 @@ class HtmlInput(HTMLParser):
                   or foreground in {background, "transparent", "#0000", "#00000000"}
                   or css.get("-webkit-text-fill-color") == "transparent")
         ignored = tag if tag in NON_RENDERED else parent_tag
-        if tag not in VOID:
-            self.stack.append((tag, bool(hidden), ignored, background, foreground, attrs, uncertain, variables))
-        if tag == "table":
-            rows = []
-            self.table_stack.append(rows)
-            if not hidden and not ignored:
-                self.tables.append(rows)
-        elif not hidden and not ignored and self.table_stack:
-            rows = self.table_stack[-1]
-            if tag == "tr":
-                rows.append([])
-            elif tag in {"td", "th"} and rows:
-                rows[-1].append([])
-
+        return tag, bool(hidden), ignored, background, foreground, attrs, uncertain, variables
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -199,7 +210,7 @@ class HtmlInput(HTMLParser):
             self.hide("HTML comment", data)
 
     def handle_data(self, data):
-        tag, hidden, ignored, _, _, _, uncertain, _ = self.stack[-1] if self.stack else ("", False, "", "", "", {}, False, {})
+        tag, hidden, ignored, _, _, _, uncertain, _ = self.stack[-1] if self.stack else self.root
         uncertain |= self.unknown_stylesheet
         if ignored != "style" and data.strip():
             if hidden or ignored or uncertain:

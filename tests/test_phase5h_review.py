@@ -387,3 +387,12 @@ async def test_vendor_booking_requires_slot_in_cited_offer(tmp_path, proposed_ho
             assert not runner.calendar.created
     finally:
         close(runner)
+
+
+@pytest.mark.parametrize("selector", [":root", "html"])
+def test_hidden_implicit_html_root_hides_child_and_unwrapped_text(selector):
+    raw = (f"<style>{selector} {{display:var(--d);--d:none}}</style>"
+           "<p style='display:block'>Private note</p>Another private note").encode()
+    result = decode(raw, ".html")
+    assert not result.text.strip()
+    assert result.hidden_count == 2
