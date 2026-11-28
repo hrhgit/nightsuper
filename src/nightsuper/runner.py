@@ -281,9 +281,9 @@ class Runner:
                         return
             reading = await read(self.model, incoming.text, local_now,
                                  sender_role=sender["role"] if sender else None,
-                                 record_normalization=lambda reason: self.audit(
+                                 record_normalization=lambda field, reason: self.audit(
                                      "reader_normalized", input_id=incoming.id,
-                                     field="needs_clarification", reason_code=reason,
+                                     field=field, reason_code=reason,
                                  ),
                                  intake_facts={
                                      "flags": incoming.flags, "parse_error": incoming.parse_error,

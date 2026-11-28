@@ -2,9 +2,9 @@ import json
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
-from typing import Literal
+from typing import Literal, get_args
 
-from pydantic import AwareDatetime, TypeAdapter, ValidationError, field_validator, model_validator
+from pydantic import AwareDatetime, ValidationError, field_validator, model_validator
 
 from .llm import BudgetReached, ModelClient, ModelError, strict_schema
 from .world import Spec
@@ -20,7 +20,7 @@ Hazard = Literal["active_water", "no_heat", "gas_smell", "smoke_or_co_alarm", "a
                  "no_water", "no_sanitation", "blocked_egress"]
 
 
-HAZARD_FLAGS = TypeAdapter(list[Hazard])
+HAZARD_FLAGS = frozenset(get_args(Hazard))
 
 
 class ReaderFailure(ModelError):
@@ -33,9 +33,11 @@ def hazard_hints(text: str) -> list[Hazard]:
     """Retain only a valid hazard field from otherwise unreadable structured output."""
     try:
         data = json.loads(text)
-        return HAZARD_FLAGS.validate_python(data.get("hazard_flags"), strict=True) if isinstance(data, dict) else []
     except (ValueError, RecursionError):
         return []
+    flags = data.get("hazard_flags") if isinstance(data, dict) else None
+    return ([flag for flag in flags if isinstance(flag, str) and flag in HAZARD_FLAGS]
+            if isinstance(flags, list) else [])
 
 
 class Window(Spec):
@@ -249,9 +251,14 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
                     "Leave out individual windows that cannot be represented without guessing."
                 )
             continue
+        retained = hazards.difference(reading.hazard_flags)
+        if schema is TenantReading and retained:
+            reading.hazard_flags.extend(sorted(retained))
+            if record_normalization is not None:
+                record_normalization("hazard_flags", "retained_retry_hazards")
         if reason := clarification_reason(reading):
             reading.needs_clarification = True
             if record_normalization is not None:
-                record_normalization(reason)
+                record_normalization("needs_clarification", reason)
         return reading
     raise ReaderFailure("Reader returned invalid structured output twice", hazards)

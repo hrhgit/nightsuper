@@ -180,3 +180,15 @@ async def test_scoped_reader_retries_kinds_outside_sender_role(role, wrong, corr
     assert len(fake.requests) == 2
     assert "validation for message_kind" in fake.requests[1][1]["system"]
     assert fake.requests[0][1]["schema"]["properties"]["message_kind"]["enum"] == kinds
+
+
+async def test_retry_preserves_recognized_hazards_from_malformed_output():
+    normalized = []
+    first = {"hazard_flags": ["gas_smell", "unrecognized"]}
+    second = {**READING, "hazard_flags": []}
+    reading = await read(FakeModel(first, second), "I smell gas.", datetime.now(UTC),
+                         sender_role="tenant",
+                         record_normalization=lambda *entry: normalized.append(entry))
+    assert reading.hazard_flags == ["gas_smell"]
+    assert normalized == [("hazard_flags", "retained_retry_hazards")]
+    assert urgency(reading) == "immediate_emergency"
