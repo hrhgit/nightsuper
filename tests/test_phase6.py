@@ -295,3 +295,21 @@ def test_mail_capacity_timer_accounts_for_the_outbox_hold(make_runner):
     assert mail_step(facts, proposed, now) == Wait(
         "mail_capacity", sent_at + timedelta(hours=1) - runner.outbox.hold,
     )
+
+
+async def test_budget_safety_notice_survives_stop_and_resume(make_runner):
+    from nightsuper.budget import BudgetReached
+    from nightsuper.storage import restore_runtime
+
+    runner = make_runner(BudgetReached("Run limit"))
+    runner.model.checks["safety_screen"] = deque([dict(
+        life_safety_now=True, kind="gas_leak", evidence="I smell gas",
+    )])
+    with pytest.raises(BudgetReached):
+        await ingest(runner, "", "I smell gas near the boiler.")
+    runner.stop(None, [], 0)
+    runner.resume(restore_runtime(runner.db))
+    await runner.run()
+    assert {address for address, _ in runner.mail.sent} == {
+        "tenant-2a@maple-street.test", "owner@maple-street.test",
+    }

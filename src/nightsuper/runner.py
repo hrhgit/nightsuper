@@ -207,6 +207,7 @@ class Runner:
         for item in notices:
             payload = json.loads(item["payload"])
             if (item["work_order"] and payload["recipient_id"] != self.owner.id
+                    and payload["template"] != "life_safety"
                     and self.orders.get(item["work_order"])["state"] == State.ESCALATED):
                 continue
             release = self.clock.now + self.outbox.hold
