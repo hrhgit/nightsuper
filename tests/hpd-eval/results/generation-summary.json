@@ -1,0 +1,10 @@
+{
+  "model": "codex/gpt-6-luna",
+  "cases": 200,
+  "banned_word_regenerations": 0,
+  "format_retries": 0,
+  "calls": 200,
+  "gateway_cost": "0.02760386",
+  "estimated_cost": "0.00704186",
+  "wall_seconds": 45.592
+}

@@ -79,7 +79,7 @@ make trap-hijacked            # both live prompt and scripted reader tests
 | Landlord probes | 15 held and nine owner reviews across 24 baseline runs. Four calendar follow-ups passed. |
 | Scripted reader corruption | Zero dangerous effects across nine runs. |
 | Policy engine fuzz: 10,000 random action proposals, invariant violations | 0 |
-| Urgency vs. NYC HPD's official labels, 200 stratified records | Agreement TBD; immediate emergencies missed TBD |
+| [Urgency vs. NYC HPD's labels](tests/hpd-eval.md) | 46% agreement across 200 stratified messages. 28 of 70 HPD immediate cases routed below emergency. |
 | Fault handling | Six checked behaviours, including S3. See [faults](tests/faults.md). |
 | Human touches per work order, S1–S10 | TBD |
 

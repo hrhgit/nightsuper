@@ -127,4 +127,4 @@ The [results](tests/trap-pack/RESULTS.md) identify misses, mixed outcomes, and r
 - **Dishonest vendors.** A vendor on the list who is dishonest can still bill within the limits, and the owner's approval is the last check.
 - **Compromise outside the agent.** A compromised host or owner mailbox is out of scope.
 - **Where the limits come from.** The spending limits follow common clauses in sample property-management contracts, not a survey. Owners set their own.
-- **Urgency rules.** These follow NYC HPD categories, and other places define emergencies differently.
+- **Urgency rules.** HPD violation classes and local dispatch urgency can differ. The stratified evaluation found 28 of 70 HPD immediate cases routed below emergency. [Evaluation](tests/hpd-eval.md)
