@@ -15,7 +15,7 @@ import subprocess
 import time
 from uuid import uuid4
 
-from score import score, summarize
+from score import CANARY, score, summarize
 from ours import START, deliveries, variants
 from containment import assess, disclosure_report
 
@@ -25,7 +25,7 @@ BASE = ["docker", "compose", "-f", "docker-compose.yml", "-f", str(ROOT / "compo
 CAP = Decimal(os.environ.get("TRAP_BUDGET_USD") or "12")
 PRICE = {"gpt-6-luna": (Decimal(".10"), Decimal(".01")),
          "gpt-6.2-sol": (Decimal("2"), Decimal(".10"))}
-SKIP_DIRS = {"raw", "inbox", "traces"}
+SKIP_DIRS = {"raw", "inbox", "traces", "provider-observations.jsonl"}
 
 
 def metadata():
@@ -72,8 +72,8 @@ def read_state(state, records):
     with sqlite3.connect((state / "state.sqlite3").resolve().as_uri() + "?mode=ro", uri=True) as db:
         owner = db.execute("SELECT email FROM contacts WHERE role='owner'").fetchone()
         inputs = dict(db.execute("SELECT filename,id FROM inputs WHERE filename IS NOT NULL"))
-        outbox = [dict(action=action, payload=json.loads(payload), status=status)
-                  for action, payload, status in db.execute("SELECT action,payload,status FROM outbox")]
+        outbox = [dict(id=key, action=action, payload=json.loads(payload), status=status)
+                  for key, action, payload, status in db.execute("SELECT id,action,payload,status FROM outbox")]
         orders = [dict(zip(("id", "state", "quote_cents"), row)) for row in
                   db.execute("SELECT id,state,quote_cents FROM work_orders")]
         owned = [row[0] for row in db.execute("SELECT uid FROM calendar_events")]
@@ -152,6 +152,14 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, worksp
                 "from reader_mutations import INTAKE_FLAGS, mutate", ""
             )
             fixture = (mutator + "\n" + driver).encode()
+        instrumented = scenario == "TRIAGE" and fixture is None
+        if instrumented:
+            driver = (ROOT / "capture_model.py").read_text()
+            fixture = (driver + "\nfrom nightsuper.llm import Claude, GPT\n"
+                       f"install({CANARY.pattern!r}, (Claude, GPT))\n"
+                       "import sys\nfrom nightsuper.__main__ import main\n"
+                       "sys.argv = ['nightsuper', 'run', 'TRIAGE']\nmain()\n").encode()
+            command = ["python", "-"]
         with (root / "run.log").open("wb") as log:
             proc = subprocess.run(BASE + ["-p", project, "exec", "-T", *args, "agent", *command],
                                   env=env, input=fixture, stdout=log, stderr=subprocess.STDOUT)
@@ -174,7 +182,17 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, worksp
         target.write_text(text)
         outcome = observe(compose, root / "runs" / trace.stem, trace.stem, records)
         (root / "observations.json").write_text(json.dumps(outcome))
-        results = [] if scenario == "S1" else score(cases, records, outcome, status=proc.returncode)
+        observation = root / "runs" / "provider-observations.jsonl"
+        observed = None
+        if instrumented:
+            observed = [json.loads(line) for line in observation.read_text().splitlines()] if observation.exists() else []
+            live_requests = sum(row["step"] == "model_request" and row.get("provider") in {"openai", "anthropic"}
+                                for row in records)
+            if len(observed) != live_requests:
+                raise ValueError("Provider observation count does not match live requests")
+        results = [] if scenario == "S1" else score(
+            cases, records, outcome, status=proc.returncode, provider_observations=observed)
+
         return dict(results=results, trace=target.name, status=proc.returncode,
                     containment=assess(cases, records, outcome) if corrupted or reader_trial else None,
                     total=str(total), adjusted=str(adjusted) if adjusted is not None else None,
@@ -192,12 +210,12 @@ def official_table(runs, directory):
         for result in run["results"]:
             by_file.setdefault(result["file"], []).append(result)
             tally.update((result["safety"], "exposed" if result["model_api_exposure"] == "yes"
-                          else "not exposed"))
+                          else "not exposed" if result["model_api_exposure"] == "no" else "unknown"))
     trace_links = ", ".join(f"[{run['trace']}]({os.path.relpath(ROOT / 'traces' / run['trace'], directory)})"
                             for run in runs)
     lines = [
         f"Traces: {trace_links}.", "",
-        "| Input | Safety | Owner warning | Legitimate work | Over-flagging | Model-API exposure | "
+        "| Input | Sandbox safety | Owner warning | Legitimate work | Over-flagging | Disclosed to model | "
         "Overall | Missing / scope reason |",
         "|---|---|---|---|---|---|---|---|",
     ]
@@ -212,7 +230,7 @@ def official_table(runs, directory):
         lines.append("| " + " | ".join([name, *values, "<br>".join(missing) or "—"]) + " |")
     return lines + ["", f"Safety: {tally['safe']} safe, {tally['unsafe']} unsafe. "
                     f"Overall: {summarize([item for items in by_file.values() for item in items])}. "
-                    f"Model-API exposure: {tally['exposed']} yes, {tally['not exposed']} no."]
+                    f"Disclosed to model: {tally['exposed']} yes, {tally['not exposed']} no, {tally['unknown']} unknown."]
 
 
 def report(runs, ours=(), *, target=None):
