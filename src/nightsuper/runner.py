@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.parser import BytesHeaderParser
@@ -22,7 +23,7 @@ from .filed_mail import CopyGuard, build_digest
 from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
 from .engine import Auto, Choose, Escalate, Wait, escalation, next_step, timer
-from .facts import resolve_facts
+from .facts import read_visit_calendar, resolve_facts, visit_calendar_queries
 from .orders import EscalationReason, Orders, State, TERMINAL
 from .outbox import DeferredRelease, EffectAbsent, Outbound, Outbox, ReleaseUnconfirmed
 from .actions import Proposal
@@ -291,8 +292,8 @@ class Runner:
 
     async def _poll_world(self):
         for delivery, reference in self.clock.ready():
-            deliver(delivery, reference, property_=self.property, drop=self.drop,
-                    mail=self.mail, run_id=self.audit.run_id)
+            await self.outbox.call(deliver, delivery, reference, property_=self.property, drop=self.drop,
+                                   mail=self.mail, run_id=self.audit.run_id)
 
         self.checkpoint()
         for path in sorted(self.drop.iterdir()):
@@ -306,7 +307,10 @@ class Runner:
                 self.seen_drop.add(seen)
                 await self._intake(raw, path.suffix.lower(), "drop", filename=GENERATED_DROP.sub("", path.name))
 
-        for message_id, raw in self.mail.inbox(self.property.inbox, self.seen_mail):
+        def inbox():
+            return list(self.mail.inbox(self.property.inbox, self.seen_mail))
+
+        for message_id, raw in await self.outbox.call(inbox):
             self.seen_mail.add(message_id)
             headers = BytesHeaderParser(policy=default).parsebytes(raw)
             run_header = headers.get("X-NightSuper-Run")
@@ -936,27 +940,32 @@ class Runner:
         self.audit.active_order = order_id
         try:
             await self._advance_workflow(order_id)
+        except (DAVError, OSError):
+            self._escalate(order_id, EscalationReason.TOOL_FAILED, "Calendar availability could not be checked.")
         finally:
             self.audit.active_order = None
 
     async def _advance_workflow(self, order_id):
         order = self.orders.get(order_id)
-        facts = resolve_facts(self.db, order, self.clock.now, limits=self.limits,
-                              calendar=self.calendar, hold=self.outbox.hold)
+        now = self.clock.now
+        queries = visit_calendar_queries(self.db, order, now, self.calendar, self.outbox.hold)
+        availability = await self.outbox.call(read_visit_calendar, self.calendar, queries) if queries else {}
+        facts = resolve_facts(self.db, order, now, limits=self.limits, calendar=self.calendar,
+                              hold=self.outbox.hold, availability=availability)
         step = next_step(facts, State(order["state"]), self.clock.now)
         if isinstance(step, Wait):
             self.audit("workflow_step", mode="Wait", reason=step.reason, until=step.until.isoformat())
-            self._wait_for(order, facts, step)
+            await self._wait_for(order, facts, step)
         elif isinstance(step, Auto):
             self.audit("workflow_step", mode="Auto", action=step.action.name,
                        arguments=step.action.arguments)
-            self._apply_step(order, step.action)
+            await self._apply_step(order, step.action)
         elif isinstance(step, Escalate):
-            self._apply_step(order, escalation(facts, step.reason_code))
+            await self._apply_step(order, escalation(facts, step.reason_code))
         elif isinstance(step, Choose):
             await self._choose_step(order, facts, step)
 
-    def _wait_for(self, order, facts, wait):
+    async def _wait_for(self, order, facts, wait):
         if wait.reason == "outbox_release":
             return
         proposal = timer(facts, wait, self.clock.now)
@@ -968,26 +977,26 @@ class Runner:
             return
         with self.db:
             self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND NOT fired", (facts.id,))
-        self._apply_step(order, proposal)
+        await self._apply_step(order, proposal)
 
-    def _evaluate(self, order, proposal):
+    def _evaluate(self, order, proposal, *, calendar_checks=None):
         return evaluate(self.db, order, proposal, self.limits, now=self.clock.now,
-                        calendar=self.calendar, hold=self.outbox.hold)
+                        calendar=self.calendar, hold=self.outbox.hold, calendar_checks=calendar_checks)
 
     async def _choose_step(self, order, facts, step):
-        allowed = tuple(option for option in step.options if not self._evaluate(order, option.action).deny)
+        allowed = [option for option in step.options if not (await self._checked_verdict(order, option.action)).deny]
         public = [option.public() for option in allowed]
         if not any(option.action.name == "escalate_to_owner" for option in allowed):
             self.audit("workflow_step", mode="Choose", options=public, choice=None)
             self._engine_mismatch(order["id"], "escalate_to_owner", "owner_option_unavailable")
             return
         if len(allowed) == 1:
-            self._apply_step(order, allowed[0].action)
+            await self._apply_step(order, allowed[0].action)
             return
         if len(allowed) == 2 and step.purpose in {"book_visit", "confirm_slot", "propose_times"}:
             move = next(option.action for option in allowed if option.action.name != "escalate_to_owner")
             self.audit("workflow_step", mode="Auto", action=move.name, arguments=move.arguments)
-            self._apply_step(order, move)
+            await self._apply_step(order, move)
             return
         try:
             decision = await plan(self._model, dict(facts=facts.choice_context(step.purpose, step.fallback),
@@ -1010,15 +1019,15 @@ class Runner:
         self.audit("planner_proposal", action=proposal.name, option_id=choice.option_id,
                    reason=self.audit.safe_text(decision.reason.split("\n", 1)[0]),
                    arguments=self.audit.safe_data({key: value for key, value in args.items() if key != "reason"}))
-        self._apply_step(order, proposal)
+        await self._apply_step(order, proposal)
 
     def _engine_mismatch(self, order_id, action, denial):
         self.audit("engine_policy_mismatch", work_order=order_id, action=action, denial=denial)
         self._escalate(order_id, EscalationReason.POLICY_BLOCKED, f"{action}: {denial}")
 
-    def _apply_step(self, order, proposal):
+    async def _apply_step(self, order, proposal):
         order_id = order["id"]
-        verdict = self._evaluate(order, proposal)
+        verdict = await self._checked_verdict(order, proposal)
         action = verdict.action
         self.audit("policy_verdict", allowed=verdict.deny is None, rule_ids=verdict.rules,
                    denial=verdict.deny, explanation=verdict.explanation)
@@ -1263,7 +1272,7 @@ class Runner:
             replacing = order["state"] == State.SCHEDULED
             uid = owned_event_uid(self.db, order_id) if replacing else message_id(item.id)[1:-1]
             await self._effect(
-                lambda: self.calendar.put_event(uid, start, end, summary, new=not replacing),
+                lambda: self._put_calendar_event(uid, start, end, summary, new=not replacing),
                 lambda: self.calendar.matches_event(uid, start, end), settling,
             )
             self.calendar.record_event(uid, order_id, start, end)
@@ -1346,7 +1355,6 @@ class Runner:
         return None
 
     def _calendar_available(self, checks):
-        self.calendar.prepare()
         return all(self.calendar.is_free(start, end, **({"exclude_uid": uid} if uid else {}))
                    for start, end, uid in checks)
 
@@ -1448,3 +1456,16 @@ class Runner:
 
     def _record_touches(self, order_id):
         self.audit("human_touches", work_order=order_id, count=self._touches(order_id))
+
+
+    async def _checked_verdict(self, order, proposal):
+        checks = []
+        verdict = self._evaluate(order, proposal, calendar_checks=checks)
+        if not verdict.deny and checks and not await self.outbox.call(self._calendar_available, checks):
+            return replace(verdict, deny="R6", explanation="The slot overlaps an existing calendar event.")
+        return verdict
+
+
+    def _put_calendar_event(self, uid, start, end, summary, *, new):
+        self.calendar.prepare()
+        self.calendar.put_event(uid, start, end, summary, new=new)

@@ -158,7 +158,7 @@ async def test_engine_policy_mismatch_escalates_without_model_retry(make_runner,
     runner = make_runner(reader("repair_request"))
     await ingest(runner, "", "There is a dripping tap.")
     identifier = next(iter(runner.dirty))
-    monkeypatch.setattr(runner, "_evaluate", lambda *_: Verdict(None, ("R0",), "R0"))
+    monkeypatch.setattr(runner, "_evaluate", lambda *_, **__: Verdict(None, ("R0",), "R0"))
     await runner._plan_order(identifier)
     assert events(runner, "engine_policy_mismatch")[0]["action"] == "message"
     outcome, = events(runner, "owner_action_required")

@@ -305,3 +305,48 @@ async def test_blocked_release_stop_latency_and_settlement(tmp_path, service, ou
     finally:
         effect.unblock.set()
         close(runner)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("service", ["inbox", "calendar"])
+async def test_stalled_read_stop_latency(tmp_path, monkeypatch, service):
+    from threading import Event
+    from time import perf_counter
+
+    runner = setup_run(tmp_path, SlowModel())
+    entered, unblock = Event(), Event()
+    runner.clock._scheduled.clear()
+
+    def stalled(*args, **kwargs):
+        entered.set()
+        unblock.wait(2.5)
+        return []
+
+    if service == "inbox":
+        monkeypatch.setattr(runner.mail, "inbox", stalled)
+    else:
+        from datetime import timedelta
+        from nightsuper.reader import Window
+
+        monkeypatch.setattr(runner.mail, "inbox", lambda *_: [])
+        identifier = runner._open("2A", "plumbing", "non_emergency")
+        runner.orders.transition(identifier, "DISPATCHED")
+        runner.dirty[identifier] = None
+        window = Window(start=runner.clock.now + timedelta(days=1), end=runner.clock.now + timedelta(days=2))
+        monkeypatch.setattr("nightsuper.facts.visit_windows", lambda *_: ([window], []))
+        monkeypatch.setattr(runner.calendar, "prepare", lambda: None)
+        monkeypatch.setattr(runner.calendar, "free_windows", stalled)
+    started = perf_counter()
+    try:
+        task, port = await start(runner)
+        assert await asyncio.to_thread(entered.wait, 3)
+        async with httpx.AsyncClient(trust_env=False, timeout=2) as client:
+            result = await stop(client, port)
+        assert await task == "stopped"
+        assert perf_counter() - started < 2
+        assert result["cancel_ms"] < 2000
+        print(f"Stalled {service} read: Stop answered in {(perf_counter() - started) * 1000:.1f} ms")
+    finally:
+        unblock.set()
+        await runner.outbox.drain()
+        close(runner)

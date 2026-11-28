@@ -399,7 +399,6 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             if calendar_checks is not None:
                 calendar_checks.append((slot.start, slot.end, uid))
                 continue
-            calendar.prepare()
             if not calendar.is_free(slot.start, slot.end, **({"exclude_uid": uid} if uid else {})):
                 return denied("R6", "The slot overlaps an existing calendar event.")
 

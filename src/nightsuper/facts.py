@@ -112,7 +112,29 @@ class OrderFacts:
         return context
 
 
-def resolve_facts(db, order, now, *, limits=None, calendar=None, hold=timedelta()) -> OrderFacts:
+def visit_calendar_queries(db, order, now, calendar, hold):
+    if calendar is None or State(order["state"]) not in {State.DISPATCHED, State.SCHEDULED}:
+        return []
+    tenant, _ = visit_windows(db, order)
+    _, _, tentative = tenant_availability(db, order)
+    uid = None
+    if order["slot_start"] and order["slot_end"]:
+        if not booking_withdrawn(db, order, now, tenant):
+            return []
+        uid = owned_event_uid(db, order["id"])
+        if not uid or not calendar.owns(uid):
+            return []
+    return list(dict.fromkeys((max(window.start, now), window.end, uid)
+                              for window in [*tenant, *tentative] if window.end > now + hold))
+
+
+def read_visit_calendar(calendar, queries):
+    return {(start, end, uid): calendar.free_windows(start, end, exclude_uid=uid)
+            for start, end, uid in queries}
+
+
+def resolve_facts(db, order, now, *, limits=None, calendar=None, hold=timedelta(),
+                  availability=None) -> OrderFacts:
     limits = limits or Limits.load()
     identifier = order["id"]
     cap = min(limits.cap(order["urgency"]), order["cap_cents"] or limits.cap(order["urgency"]))
@@ -183,14 +205,14 @@ def resolve_facts(db, order, now, *, limits=None, calendar=None, hold=timedelta(
     free, unconfirmed, proposals = [], [], []
     if calendar and State(order["state"]) in {State.DISPATCHED, State.SCHEDULED} and (
             not booking or reschedule and owns_booking):
-        if tenant or tentative:
-            calendar.prepare()
+        if availability is None:
+            queries = visit_calendar_queries(db, order, now, calendar, hold)
+            availability = read_visit_calendar(calendar, queries)
         for windows, result in ((tenant, free), (tentative, unconfirmed)):
             for window in windows:
                 if window.end <= now + hold:
                     continue
-                for start, end in calendar.free_windows(max(window.start, now), window.end,
-                                                       exclude_uid=event_uid):
+                for start, end in availability[max(window.start, now), window.end, event_uid]:
                     if result is free and window in corroborated and start > now + hold:
                         proposals.append(Window(start=start, end=end))
                     for offered in vendor if fresh_offer else []:
