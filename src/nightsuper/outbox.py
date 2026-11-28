@@ -60,11 +60,11 @@ class Outbox:
     def _take(self, now: datetime) -> Outbound | None:
         with self.db:
             row = self.db.execute("""
-                UPDATE outbox SET status = 'sending' WHERE id = (
+                UPDATE outbox SET status = 'sending', release_at = ? WHERE id = (
                     SELECT id FROM outbox WHERE status='queued' AND release_at <= ?
                     ORDER BY release_at, rowid LIMIT 1
                 ) RETURNING *
-            """, (now.isoformat(),)).fetchone()
+            """, (now.isoformat(), now.isoformat())).fetchone()
         return self._item(row) if row else None
 
     @staticmethod

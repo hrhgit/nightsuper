@@ -419,3 +419,20 @@ async def test_late_release_waits_for_current_mail_capacity(make_runner, action)
     assert runner.db.execute("SELECT status FROM outbox WHERE id=?", (key,)).fetchone()[0] == "queued"
     assert runner.outbox.next_due() == sent_at + timedelta(hours=1)
     assert not runner.mail.sent
+
+
+async def test_late_send_counts_toward_capacity_in_its_actual_hour(make_runner):
+    runner = make_runner()
+    identifier = open_order(runner)
+    runner.db.execute("UPDATE work_orders SET urgency='emergency' WHERE id=?", (identifier,))
+    runner.limits = runner.limits.model_copy(update={"hourly_mail_cap": 1})
+    payload = dict(recipient_id="owner", template="owner_review", subject="Repair", text="Review requested.")
+    first = runner.outbox.queue(runner.clock.now, identifier, "system_mail", payload)
+    runner.clock.now += timedelta(hours=2)
+    second = runner.outbox.queue(runner.clock.now, identifier, "system_mail", payload)
+    runner.clock.now += runner.outbox.hold
+    await runner._release_due()
+    items = {row["id"]: row["status"] for row in runner.db.execute("SELECT id,status FROM outbox")}
+    assert items == {first: "sent", second: "queued"}
+    assert runner.outbox.next_due() == runner.clock.now + timedelta(hours=1)
+    assert len(runner.mail.sent) == 1
