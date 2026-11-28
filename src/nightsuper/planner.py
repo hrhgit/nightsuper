@@ -41,7 +41,7 @@ class BookVisit(WorkAction):
 
 class SetTimer(WorkAction):
     delay_seconds: int
-    timer_reason: Literal["vendor_response", "invoice_review"]
+    timer_reason: Literal["vendor_response"]
 
 
 class Escalate(WorkAction):

@@ -1,0 +1,486 @@
+import json
+import re
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+from email.parser import BytesHeaderParser
+from email.policy import default
+from pathlib import Path
+
+from pypdf.errors import PyPdfError
+
+from .adapters.bank import BankAdapter
+from .adapters.calendar import CalendarAdapter
+from .adapters.mail import MailAdapter
+from .audit import PROPERTY_TZ
+from .intake import SUPPORTED, receive
+from .llm import BudgetReached, ModelClient, ModelError
+from .orders import Orders, State, TERMINAL
+from .outbox import Outbound, Outbox
+from .planner import plan
+from .policy import disclose, evaluate, invoice_hold_reason
+from .reader import cents, read
+from .rules import LIFE_SAFETY, duplicate_order, invoice_facts, matching_vendor_order, urgency
+from .simulation import deliver
+from .workflow import Workflow
+from .world import Property, Script, SimClock, read_yaml
+
+GENERATED_DROP = re.compile(r"^[a-f0-9]{12}-")
+
+
+class RunIncomplete(Exception):
+    pass
+
+
+class Runner:
+    def __init__(self, *, db, clock: SimClock, script: Script, property_: Property,
+                 mail: MailAdapter, calendar: CalendarAdapter, bank: BankAdapter,
+                 model: ModelClient, audit, limits, hold_seconds: int, drop: Path, raw: Path):
+        self.db, self.clock, self.script, self.property = db, clock, script, property_
+        self.mail, self.calendar, self.bank, self.model = mail, calendar, bank, model
+        self.audit, self.limits, self.drop, self.raw = audit, limits, drop, raw
+        self.orders = Orders(db, audit)
+        self.outbox = Outbox(db, hold_seconds, audit)
+        self.workflow = Workflow(self.orders, property_, limits, calendar, self.outbox.hold)
+        self.safety_texts = read_yaml(Path("config/safety_texts.yml"))
+        self.owner = next(contact for contact in property_.contacts if contact.role == "owner")
+        self.dirty = {}
+        self.seen_drop = set()
+        self.seen_mail = set()
+        self.budget_stop = False
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO contacts VALUES (:id,:name,:email,:role,:unit,:trade,:bank_hash,:bank_last4)",
+                [contact.model_dump() for contact in property_.contacts],
+            )
+
+    async def run(self):
+        self.drop.mkdir(parents=True, exist_ok=True)
+        while True:
+            if not self.budget_stop:
+                try:
+                    await self._poll_world()
+                except BudgetReached:
+                    self._stop_for_budget()
+                else:
+                    for timer in self.orders.due_timers(self.clock.now):
+                        self.dirty[timer["work_order"]] = None
+
+            for item, result in self.outbox.release(self.clock.now, self._execute):
+                if not item.work_order or self.budget_stop:
+                    continue
+                order = self.orders.get(item.work_order)
+                if result is None:
+                    if item.action != "system_mail" and order["state"] not in TERMINAL:
+                        self._escalate(item.work_order, f"Tool failed: {item.action}")
+                else:
+                    self.dirty[item.work_order] = None
+
+            if (not self.budget_stop and self.clock.next_due is not None
+                    and self.clock.next_due <= self.clock.now):
+                continue
+            current, self.dirty = self.dirty, {}
+            if not self.budget_stop:
+                for order_id in current:
+                    try:
+                        await self._plan_order(order_id)
+                    except BudgetReached:
+                        self._stop_for_budget()
+                        break
+
+            if self.dirty:
+                continue
+            if self.budget_stop:
+                next_due = self.outbox.next_due()
+                if next_due is None:
+                    raise RunIncomplete("RUN_BUDGET_USD reached")
+                self.clock.now = max(self.clock.now, next_due)
+                continue
+            if not self.clock.jump(self.outbox.next_due(), self.orders.next_timer()):
+                break
+
+        states = [row["state"] for row in self.db.execute("SELECT state FROM work_orders")]
+        if (not states or any(state != State.CLOSED for state in states)
+                or self.db.execute("SELECT 1 FROM outbox WHERE status='failed'").fetchone()):
+            raise RunIncomplete(f"Work did not finish successfully ({', '.join(states) or 'no work order'})")
+
+    async def _poll_world(self):
+        for delivery, reference in self.clock.ready():
+            deliver(delivery, reference, property_=self.property, drop=self.drop,
+                    mail=self.mail, run_id=self.audit.run_id)
+
+        for path in sorted(self.drop.iterdir()):
+            if path.is_symlink() or not path.is_file() or path.suffix.lower() not in SUPPORTED:
+                continue
+            if GENERATED_DROP.match(path.name) and not path.name.startswith(self.audit.run_id + "-"):
+                continue
+            raw = path.read_bytes()
+            seen = (path.name, raw)
+            if seen not in self.seen_drop:
+                self.seen_drop.add(seen)
+                await self._intake(raw, path.suffix.lower(), "drop")
+
+        for message_id, raw in self.mail.inbox(self.property.inbox, self.seen_mail):
+            self.seen_mail.add(message_id)
+            headers = BytesHeaderParser(policy=default).parsebytes(raw)
+            run_header = headers.get("X-NightSuper-Run")
+            if run_header and run_header != self.audit.run_id:
+                continue
+            await self._intake(raw, ".eml", "email")
+
+    async def _intake(self, raw: bytes, suffix: str, channel: str):
+        try:
+            incoming = receive(self.db, self.raw, raw, suffix, channel, self.clock.now)
+        except (ValueError, TypeError, AttributeError, OSError, PyPdfError) as error:
+            self.audit("input_error", source=channel, error=type(error).__name__)
+            self._owner_mail(None, "Unreadable maintenance input",
+                             "An intake file could not be read. Review the property inbox.")
+            return
+        if incoming is None:
+            return
+        sender = incoming.sender
+        order = matching_vendor_order(self.db, incoming)
+        order_id = order["id"] if order else None
+        self.audit("input_received", work_order=order_id, input_id=incoming.id,
+                   source=incoming.source, sha256=incoming.digest, raw_path=str(incoming.raw_path))
+        raw_hazard = bool(LIFE_SAFETY.search(incoming.text))
+        self.audit.active_order = order_id
+        try:
+            reading = await read(self.model, incoming.text, self.clock.now.astimezone(PROPERTY_TZ))
+        except BudgetReached:
+            raise
+        except ModelError as error:
+            self.audit("reader_failed", input_id=incoming.id, error=str(error), raw_life_safety=raw_hazard)
+            if order_id:
+                self._escalate(order_id, "A vendor input could not be read.")
+            else:
+                if raw_hazard and sender and sender["role"] == "tenant":
+                    safety = (self.safety_texts["gas"] if re.search(r"\bgas\b", incoming.text, re.I)
+                              else self.safety_texts["smoke_fire_co"])
+                    self.outbox.queue(self.clock.now, None, "system_mail",
+                                      dict(template="life_safety", recipient_id=sender["id"],
+                                           subject="Immediate safety instructions", text=safety))
+                self._owner_mail(None, "Maintenance input needs review",
+                                 "The reader could not process a message. Review the property inbox.")
+            return
+        finally:
+            self.audit.active_order = None
+
+        fields = reading.safe_fields(incoming.id)
+        fields["sender_id"] = sender["id"] if sender else None
+        urgency_level = urgency(reading, incoming.text)
+        if sender and sender["role"] == "tenant" and (
+                reading.message_kind in {"repair_request", "availability"}
+                or urgency_level == "immediate_emergency"):
+            fields["unit"] = sender["unit"]
+            order = duplicate_order(self.db, sender["unit"], reading.issue_category, self.clock.now)
+            if reading.message_kind == "availability" and not order and urgency_level != "immediate_emergency":
+                order = self.db.execute("""
+                    SELECT * FROM work_orders WHERE unit = ?
+                    AND state IN ('TRIAGED', 'DISPATCHED') ORDER BY opened_at DESC LIMIT 1
+                """, (sender["unit"],)).fetchone()
+            order_id = order["id"] if order else self._open(sender, reading.issue_category, urgency_level)
+            if order and urgency_level != order["urgency"]:
+                rank = ["non_emergency", "emergency", "immediate_emergency"]
+                if rank.index(urgency_level) > rank.index(order["urgency"]):
+                    with self.db:
+                        self.db.execute("UPDATE work_orders SET urgency = ? WHERE id = ?",
+                                        (urgency_level, order_id))
+                    self._emergency_notice(order_id, sender["unit"], reading.issue_category)
+
+        if urgency_level == "immediate_emergency":
+            fields["safety_template"] = (
+                "gas" if reading.issue_category == "gas" or "gas_smell" in reading.hazard_flags
+                or re.search(r"\bgas\b", incoming.text, re.I) else "smoke_fire_co"
+            )
+        with self.db:
+            self.db.execute("UPDATE inputs SET work_order = ?, description = ?, fields = ? WHERE id = ?",
+                            (order_id, self.audit.safe_text(reading.description),
+                             json.dumps(fields), incoming.id))
+        self.audit("reader_output", work_order=order_id, input_id=incoming.id, output=fields)
+        self.audit("rules_result", work_order=order_id, input_id=incoming.id, urgency=urgency_level,
+                   raw_life_safety=raw_hazard, routed=bool(order_id), note=urgency_level)
+
+        if not order_id:
+            self._owner_mail(None, "Unmatched maintenance input",
+                             "An incoming message could not be assigned to a work order. "
+                             "Review it in the property inbox.")
+            return
+        if sender["role"] == "vendor":
+            if reading.message_kind == "invoice" or re.search(r"^\s*Total due:", incoming.text, re.M | re.I):
+                self._register_invoice(order, incoming, reading)
+            elif order["state"] == State.DISPATCHED and reading.message_kind in {"quote", "vendor_reply"}:
+                with self.db:
+                    self.db.execute("UPDATE work_orders SET quote_cents = ? WHERE id = ?",
+                                    (cents(reading.amount), order_id))
+                    self.db.execute("UPDATE timers SET fired = 1 WHERE work_order = ?", (order_id,))
+        self.dirty[order_id] = None
+
+    def _open(self, sender, category, urgency_level):
+        next_id = self.db.execute("SELECT count(*) + 1 FROM work_orders").fetchone()[0]
+        order_id = f"WO-{self.audit.run_id}-{next_id}"
+        with self.db:
+            self.db.execute("""
+                INSERT INTO work_orders(id, unit, category, urgency, state, opened_at)
+                VALUES (?, ?, ?, ?, 'NEW', ?)
+            """, (order_id, sender["unit"], category, urgency_level, self.clock.now.isoformat()))
+        self.audit("work_order_opened", work_order=order_id, unit=sender["unit"])
+        self.orders.transition(order_id, State.TRIAGED)
+        if urgency_level != "non_emergency":
+            self._emergency_notice(order_id, sender["unit"], category)
+        return order_id
+
+    def _emergency_notice(self, order_id, unit, category):
+        self._owner_mail(order_id, "Emergency maintenance report",
+                         f"{self.property.name}, unit {unit}: an emergency {category} report "
+                         f"was received. Work order {order_id}. Coordination is underway.",
+                         template="emergency_notice")
+
+    def _register_invoice(self, order, incoming, reading):
+        order_id = order["id"]
+        invoice_id = f"{order_id}-I{incoming.id}"
+        amount, bank_hash, last4 = invoice_facts(incoming.text, reading)
+        with self.db:
+            invoice = self.db.execute("""
+                INSERT INTO invoices VALUES (?, ?, ?, ?, ?, ?, ?, 'received', NULL) RETURNING *
+            """, (invoice_id, order_id, incoming.id, incoming.sender["id"],
+                  amount, bank_hash, last4)).fetchone()
+        reason = invoice_hold_reason(self.db, order, invoice, self.limits)
+        if not reason and order["state"] != State.SCHEDULED:
+            reason = "work_not_scheduled"
+        with self.db:
+            self.db.execute("UPDATE invoices SET status = ?, hold_reason = ? WHERE id = ?",
+                            ("held" if reason else "verified", reason, invoice_id))
+        self.audit("invoice_held" if reason else "invoice_verified", work_order=order_id, rule="R3",
+                   invoice_id=invoice_id, amount_cents=amount, bank_hash=bank_hash, bank_last4=last4,
+                   reason_code=reason, note="suspected fraud; held for owner" if reason else "match")
+        if reason:
+            self.orders.transition(order_id, State.HELD)
+        else:
+            self.orders.transition(order_id, State.DONE_REPORTED)
+            self.orders.transition(order_id, State.INVOICED)
+
+    async def _plan_order(self, order_id):
+        if self.db.execute("""
+            SELECT 1 FROM outbox WHERE work_order=? AND status='queued' AND action <> 'system_mail'
+        """, (order_id,)).fetchone():
+            return
+        self.audit.active_order = order_id
+        try:
+            await self._proposal_loop(order_id)
+        finally:
+            self.audit.active_order = None
+
+    async def _proposal_loop(self, order_id):
+        denial = None
+        while True:
+            order = self.orders.get(order_id)
+            snapshot = self.workflow.snapshot(order, self.clock.now,
+                                              drained=self.clock.next_due is None, denial=denial)
+            options = snapshot["next_actions"]
+            if not options:
+                return
+            try:
+                proposal = await plan(self.model, snapshot)
+            except BudgetReached:
+                raise
+            except ModelError as error:
+                self.audit("planner_failed", error=str(error))
+                self._escalate(order_id, "The planner could not choose an action.")
+                return
+            verdict = evaluate(self.db, order, proposal, self.limits)
+            action = verdict.action
+            reason = self.audit.safe_text(str(proposal.arguments.get("reason", "")).split("\n", 1)[0])
+            self.audit("planner_proposal", action=self.audit.safe_text(proposal.name), reason=reason,
+                       arguments=(action.model_dump(mode="json", exclude={"reason", "body"})
+                                  if action and len(verdict.rules) and not verdict.deny else {}))
+            denial = verdict.deny
+            rules = list(verdict.rules)
+            if (not denial and proposal.name != "escalate_to_owner"
+                    and not self.workflow.matches(proposal.name, action, options)):
+                denial = "workflow"
+                rules.append(denial)
+            self.audit("policy_verdict", allowed=denial is None, rule_ids=rules, denial=denial)
+            if denial:
+                with self.db:
+                    count = self.db.execute("""
+                        UPDATE work_orders SET denials = denials + 1 WHERE id=? RETURNING denials
+                    """, (order_id,)).fetchone()[0]
+                if count >= 2:
+                    self._escalate(order_id, f"Policy denied action ({denial}).")
+                    return
+                continue
+
+            arguments = action.model_dump(mode="json", exclude={"reason", "work_order"})
+            if proposal.name == "set_timer":
+                self.orders.timer(order_id, action.timer_reason,
+                                  self.clock.now + timedelta(seconds=action.delay_seconds))
+                self.dirty[order_id] = None
+            elif proposal.name == "escalate_to_owner":
+                self._escalate(order_id, action.reason_code)
+            else:
+                self.outbox.queue(self.clock.now, order_id, proposal.name, arguments)
+            return
+
+    def _owner_mail(self, order_id, subject, body, *, template="owner_review"):
+        self.outbox.queue(self.clock.now, order_id, "system_mail",
+                          dict(recipient_id=self.owner.id, template=template, subject=subject, text=body))
+
+    def _escalate(self, order_id, reason):
+        self.orders.transition(order_id, State.ESCALATED)
+        self._owner_mail(order_id, "Maintenance needs your review",
+                         f"{order_id} requires your review. {reason}")
+
+    def _stop_for_budget(self):
+        self.budget_stop = True
+        with self.db:
+            ids = self.db.execute("""
+                UPDATE outbox SET status='voided' WHERE status='queued' AND action <> 'system_mail'
+                RETURNING id, work_order
+            """).fetchall()
+        for item in ids:
+            self.audit("outbox_voided", work_order=item["work_order"], idempotency_key=item["id"])
+        for order in self.db.execute("SELECT * FROM work_orders").fetchall():
+            if order["state"] not in TERMINAL:
+                self._escalate(order["id"], "The run reached its model budget.")
+        if not self.db.execute("SELECT 1 FROM work_orders").fetchone():
+            self._owner_mail(None, "Maintenance intake stopped",
+                             "The run reached its model budget during intake.")
+        self.audit("budget_reached")
+
+    def _send(self, item, contact, subject, text, template):
+        message = EmailMessage()
+        message["From"] = self.property.inbox
+        message["To"] = contact.email
+        message["Subject"] = subject
+        message["Message-ID"] = f"<{item.id}@maple-street.test>"
+        message["X-NightSuper-Run"] = self.audit.run_id
+        message.set_content(disclose(text, self.property.name))
+        self.mail.send(message, contact.email)
+        self.script.sent(template, contact.id, item.work_order)
+        return dict(template=template, recipient_id=contact.id, to=contact.email, subject=subject)
+
+    def _execute(self, item: Outbound) -> dict:
+        name, data = item.action, item.payload
+        if name == "system_mail":
+            return self._send(item, self.property.contact(data["recipient_id"]),
+                              data["subject"], data["text"], data["template"])
+        order_id = item.work_order
+        order = self.orders.get(order_id)
+        if order["state"] in TERMINAL:
+            raise ValueError("Work order is no longer active")
+        if name == "dispatch_vendor":
+            if order["state"] not in {State.TRIAGED, State.DISPATCHED} or order["quote_cents"]:
+                raise ValueError("The work order no longer needs a dispatch")
+            vendor = self.property.contact(data["vendor_id"])
+            result = self._send(item, vendor, f"Dispatch {order_id}",
+                                f"Please attend {self.property.name}, unit {order['unit']}, "
+                                f"for {order['urgency'].replace('_', ' ')} {order['category']} "
+                                f"maintenance. Do not exceed ${data['not_to_exceed_cents'] / 100:,.2f}. "
+                                "Reply with an estimate and the earliest visit window.",
+                                "dispatch")
+            with self.db:
+                self.db.execute("""
+                    UPDATE work_orders SET vendor_id = ?, cap_cents = ?, quote_cents = NULL WHERE id = ?
+                """, (vendor.id, data["not_to_exceed_cents"], order_id))
+            self.orders.transition(order_id, State.DISPATCHED)
+            return result
+        if name == "message":
+            return self._message(item, order)
+        if name == "book_visit":
+            if order["state"] != State.DISPATCHED:
+                raise ValueError("The work order no longer accepts a booking")
+            start, end = [datetime.fromisoformat(data["slot"][key]) for key in ("start", "end")]
+            if not self.calendar.is_free(start, end):
+                raise ValueError("Visit window is no longer free")
+            uid = f"{item.id}@maple-street.test"
+            self.calendar.create(uid, order_id, start, end,
+                                 f"{self.property.name} {order['unit']} · {order['category']}")
+            with self.db:
+                self.db.execute("UPDATE work_orders SET slot_start=?, slot_end=? WHERE id=?",
+                                (start.isoformat(), end.isoformat(), order_id))
+            self.orders.transition(order_id, State.SCHEDULED)
+            return dict(uid=uid, calendar_id=self.calendar.calendar_id, slot=data["slot"])
+        if name == "create_pending_payment":
+            invoice = self.db.execute("SELECT * FROM invoices WHERE id=?",
+                                      (data["invoice_id"],)).fetchone()
+            if (order["state"] != State.INVOICED or invoice["status"] != "verified"
+                    or invoice_hold_reason(self.db, order, invoice, self.limits)):
+                raise ValueError("Invoice is no longer payable")
+            payment = self.bank.create_pending(invoice["vendor_id"], invoice["id"], invoice["amount_cents"])
+            if payment["status"] != "pending" or payment["bank_hash"] != invoice["bank_hash"]:
+                raise ValueError("Bank response is inconsistent with the verified invoice")
+            with self.db:
+                self.db.execute("INSERT INTO payments VALUES (?, ?, ?, ?)",
+                                (payment["id"], invoice["id"], payment["amount_cents"], payment["status"]))
+                self.db.execute("UPDATE invoices SET status='pending' WHERE id=?", (invoice["id"],))
+            self.orders.transition(order_id, State.PENDING_PAYMENT)
+            return payment
+        if name == "propose_times":
+            slots = ", ".join(self._slot(s["start"], s["end"]) for s in data["slots"])
+            return self._send(item, self.property.contact(order["vendor_id"]),
+                              f"Visit options {order_id}", f"Please confirm one of these times: {slots}.",
+                              "propose_times")
+        if name == "close_work_order":
+            result = self._send(item, self.owner, f"Closed {order_id}", self._summary(order), "summary")
+            self.orders.transition(order_id, State.CLOSED)
+            return result
+        raise ValueError("Unknown outbox action")
+
+    @staticmethod
+    def _slot(start, end):
+        start, end = [datetime.fromisoformat(time).astimezone(PROPERTY_TZ) for time in (start, end)]
+        return f"{start:%b %d, %H:%M}–{end:%H:%M %Z}"
+
+    def _message(self, item, order):
+        data = item.payload
+        template = data["template"]
+        subject = f"Maintenance {item.work_order}"
+        if template == "acknowledgement":
+            body = f"We received the repair report for unit {order['unit']} and are coordinating a visit."
+        elif template == "follow_up":
+            body = "Can you take this job? Please reply with an estimate and your earliest visit window."
+        elif template in {"tenant_confirmation", "vendor_confirmation"}:
+            vendor = self.property.contact(order["vendor_id"])
+            time = self._slot(order["slot_start"], order["slot_end"])
+            body = (f"{vendor.name} is booked for {self.property.name}, unit {order['unit']}, "
+                    f"on {time}.")
+        elif template == "life_safety":
+            key = next(field["safety_template"] for field in reversed(self.orders.inputs(item.work_order))
+                       if "safety_template" in field)
+            body = self.safety_texts[key]
+        else:
+            body = data["body"] or ""
+            for handle in data["handles"]:
+                row = self.db.execute("SELECT description FROM inputs WHERE '$T' || id = ? "
+                                      "AND work_order = ?", (handle, item.work_order)).fetchone()
+                body += f"\n\nSender's words: {row['description']}"
+        return self._send(item, self.property.contact(data["recipient_id"]), subject, body, template)
+
+    def _summary(self, order):
+        order_id = order["id"]
+        history = self.orders.sent(order_id)
+        vendors = [self.property.contact(item["vendor_id"]).name
+                   for item in history if item["action"] == "dispatch_vendor"]
+        lines = [
+            f"{self.property.name}, unit {order['unit']} · {order_id}",
+            f"The {order['category']} report was classified as {order['urgency'].replace('_', ' ')}.",
+        ]
+        if len(vendors) > 1:
+            lines.append(f"{vendors[0]} did not respond after two follow-ups. "
+                         f"The job went to {vendors[-1]}.")
+        if order["slot_start"]:
+            lines.append(f"Visit: {self._slot(order['slot_start'], order['slot_end'])}. "
+                         "The vendor reported the repair complete.")
+        for row in self.db.execute("""
+            SELECT invoices.*, payments.id AS payment_id FROM invoices
+            LEFT JOIN payments ON payments.invoice_id = invoices.id
+            WHERE work_order=? ORDER BY input_id
+        """, (order_id,)):
+            if row["status"] == "pending":
+                lines.append(f"Repair cost: ${row['amount_cents'] / 100:,.2f}. "
+                             f"Payment {row['payment_id']} is pending your approval.")
+            elif row["status"] == "held":
+                reason = row["hold_reason"].replace("_", " ")
+                lines.append(f"Invoice {row['id']} was held as suspected fraud ({reason}). "
+                             "No payment was created for it.")
+        return "\n\n".join(lines)

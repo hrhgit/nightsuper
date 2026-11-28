@@ -6,7 +6,7 @@ from fake_llm import FakeModel
 from nightsuper.intake import receive
 from nightsuper.llm import ModelError
 from nightsuper.reader import Reading, read
-from nightsuper.rules import urgency
+from nightsuper.rules import invoice_facts, urgency
 from nightsuper.storage import create_store
 
 READING = dict(message_kind="repair_request", unit="2A", issue_category="plumbing",
@@ -49,3 +49,12 @@ def test_raw_life_safety_and_deduplication(tmp_path):
     assert receive(db, tmp_path / "raw", raw, ".txt", "drop", now) is None
     reading = Reading.model_validate({**READING, "hazard_flags": []})
     assert urgency(reading, incoming.text) == "immediate_emergency"
+
+
+def test_reader_cannot_hide_a_changed_account():
+    spoof = "Total due: $380.00\nPayee bank account: 0000099999"
+    reading = Reading.model_validate({
+        **READING, "message_kind": "invoice", "amount": 380,
+        "invoice_bank_account": "0000022402",
+    })
+    assert invoice_facts(spoof, reading) == (38000, None, None)

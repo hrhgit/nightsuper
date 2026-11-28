@@ -8,7 +8,7 @@ import httpx
 
 class MailAdapter(Protocol):
     def send(self, message: EmailMessage, recipient: str) -> None: ...
-    def inbox(self, address: str): ...
+    def inbox(self, address: str, seen: set[str] | None = None): ...
 
 
 class Mailpit:
@@ -21,7 +21,7 @@ class Mailpit:
         with smtplib.SMTP(self.smtp_host, 1025, timeout=10) as smtp:
             smtp.send_message(message, to_addrs=[recipient])
 
-    def inbox(self, address: str):
+    def inbox(self, address: str, seen: set[str] | None = None):
         with httpx.Client(base_url="http://mailpit:8025", trust_env=False) as client:
             start = 0
             while True:
@@ -32,6 +32,8 @@ class Mailpit:
                 if not messages:
                     return
                 for message in messages:
+                    if seen is not None and message["ID"] in seen:
+                        continue
                     raw = client.get(f"/api/v1/message/{message['ID']}/raw")
                     raw.raise_for_status()
                     yield message["ID"], raw.content

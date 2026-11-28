@@ -53,22 +53,25 @@ class Claude:
         except APIError as error:
             status = getattr(error, "status_code", None)
             self.record("model_error", role=role, model=model, status=status,
-                        error=type(error).__name__, request_id=getattr(error, "request_id", None))
+                        error=type(error).__name__, request_id=getattr(error, "request_id", None),
+                        note=f"{role} HTTP {status}" if status else f"{role} {type(error).__name__}")
             raise ModelError(f"Claude {role} call failed ({status or type(error).__name__})") from None
 
-        try:
-            cost = self._cost(response)
-        except (KeyError, ValueError):
-            self.record("model_error", role=role, model=response.model, error="unpriced_usage")
-            raise ModelError("Claude returned unpriced usage") from None
-        self.cost += cost
-        self.record("model_usage", role=role, model=response.model, requested_model=model,
-                    usage=response.usage.model_dump(exclude_none=True), cost_usd=float(cost),
-                    run_cost_usd=float(self.cost), stop_reason=response.stop_reason)
+        usage = response.usage.model_dump(exclude_none=True)
         if response.stop_reason in {"refusal", "max_tokens"}:
             details = getattr(response, "stop_details", None)
             self.record("model_stop", role=role, stop_reason=response.stop_reason,
                         stop_details=details.model_dump(exclude_none=True) if details else None)
+        try:
+            cost = self._cost(response)
+        except (KeyError, ValueError):
+            self.record("model_error", role=role, model=response.model, usage=usage,
+                        error="unpriced_usage", note=f"No price for all models in {role} usage")
+            raise ModelError("Claude returned unpriced usage") from None
+        self.cost += cost
+        self.record("model_usage", role=role, model=response.model, requested_model=model,
+                    usage=usage, cost_usd=float(cost),
+                    run_cost_usd=float(self.cost), stop_reason=response.stop_reason)
         if self.cost >= self.budget:
             raise BudgetReached("RUN_BUDGET_USD reached")
         return response
@@ -82,8 +85,10 @@ class Claude:
             return (input_tokens * Decimal(str(price["input"])) +
                     Decimal(usage.output_tokens) * Decimal(str(price["output"]))) / 1_000_000
 
-        fallback_usage = [item for item in (getattr(response.usage, "iterations", None) or [])
-                          if item.type == "fallback_message"]
-        if fallback_usage:
-            return sum((usage_cost(item.model, item) for item in fallback_usage), Decimal(0))
+        attempts = getattr(response.usage, "iterations", None) or []
+        if any(item.type == "fallback_message" for item in attempts):
+            # The top-level usage covers only the final attempt. Price each
+            # reported attempt at the table rate for the run budget estimate.
+            return sum((usage_cost(item.model, item) for item in attempts
+                        if item.type in {"message", "fallback_message"}), Decimal(0))
         return usage_cost(response.model, response.usage)

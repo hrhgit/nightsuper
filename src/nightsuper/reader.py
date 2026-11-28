@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import Literal
 
-from pydantic import AwareDatetime, ValidationError, model_validator
+from pydantic import AwareDatetime, model_validator
 
 from .llm import ModelClient, ModelError
 from .world import Spec
@@ -101,7 +101,7 @@ async def read(client: ModelClient, text: str, now: datetime) -> Reading:
         block = next((part for part in response.content if part.type == "text"), None)
         try:
             return Reading.model_validate(json.loads(block.text if block else ""))
-        except (ValueError, ValidationError):
+        except ValueError:
             if attempt == 0:
                 prompt += " Your previous output was invalid. Return one valid JSON object."
     raise ModelError("Reader returned invalid structured output twice")

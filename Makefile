@@ -23,4 +23,4 @@ approve:
 	docker compose exec -T bank python -m nightsuper.bank approve "$(ID)"
 
 integration:
-	docker compose exec -T agent pytest -q -m integration tests/test_adapters.py
+	docker compose exec -T agent pytest -q -m integration
