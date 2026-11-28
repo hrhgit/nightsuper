@@ -177,3 +177,96 @@ The estimate uses the previous calibration of 3,450 extra input tokens per reade
 - Some misses still describe plausible physical hazards. The reports of scalding water and cracked steam pipes are worth distinguishing from the summer heat label mismatch. No further changes were made after viewing held-out results.
 - The messages are generated from category codes. They can omit facts, echo ambiguous wording such as ‘broken or missing’, or use a different description of the same condition. This sample also balances HPD classes differently from their prevalence in the source. The agreement rates describe these 200 messages.
 - The reader is sampled live. With one run per version, differences can include ordinary model variation. The routing metrics do not measure completed repairs or the quality of messages the agent would send.
+
+## 4c · General hazard classes and a fresh holdout
+
+The hazard change was committed at `4a0b83a` before the fresh sample existed. These flags route to emergency when the report gives evidence of the risk or loss of service. Existing immediate life-safety checks retain priority. Summer heating has no new rule.
+
+| Flag | Definition |
+|---|---|
+| `burn_risk` | Credible exposure to heat that could burn someone, such as excessively hot liquid, escaping vapor, or damaged equipment that could release either. Normal warmth or cosmetic damage does not qualify. |
+| `fall_risk` | People can reach an unguarded drop or a walking surface or barrier that cannot safely support or protect them. Cosmetic wear or a protected opening does not qualify. |
+| `fire_protection_out` | A system that warns of or controls fire has lost a protective function. Cosmetic damage or routine maintenance without lost protection does not qualify. Loss of protection alone does not establish an active fire or smoke event. |
+| `no_water` | Occupants have lost access to usable running water. A problem limited to one outlet, reduced flow with supply still usable, or loss of hot water alone does not qualify. |
+| `no_sanitation` | Occupants have lost usable toilet service or a safe way to dispose of sewage. Cosmetic damage and faults with normal service still available do not qualify. |
+
+### Fresh holdout
+
+Seed `20261129` drew 35 HPD immediate, 35 emergency, and 30 non-emergency cases from the supplied aggregate. Draws were weighted by source counts within each label, preferred combinations absent from 4b, and capped each combination at four. Of the 51 distinct full combinations, 9 overlap 4b, covering 15 draws. Thirteen of the 41 distinct problem-code names also occur in 4b. The sample and generated wording were committed before evaluation. The fresh set ran once with the original scoring mapping. [Sample](hpd-eval/fresh/sample.jsonl) · [Messages](hpd-eval/fresh/messages.jsonl) · [Results](hpd-eval/results/4c-fresh.jsonl)
+
+Agreement **35/100 (35.0%)**.
+
+| HPD label | Immediate | Emergency | Non-emergency | Unrouted | Failed |
+|---|---:|---:|---:|---:|---:|
+| IMMEDIATE EMERGENCY | 4 | 22 | 8 | 1 | 0 |
+| EMERGENCY | 5 | 9 | 20 | 1 | 0 |
+| NON EMERGENCY | 4 | 2 | 22 | 2 | 0 |
+
+**8 of 35** HPD immediate cases routed non-emergency. **1** was unrouted. **22** routed as ordinary emergency. **6 of 30** HPD non-emergency cases routed up. Among the 85 cases from previously unseen full combinations, 35/85 agreed.
+
+#### Fresh misses
+
+- **F013** (fresh, NON EMERGENCY, NAILED OR LOCKED SHUT) “I’m in unit 1A, and the roof hatch is nailed or locked shut. It’s 1:40.”
+- **F016** (fresh, NON EMERGENCY, HEAT ON IN SUMMER) “Hi, this is the tenant in unit 1B. The heat is on in my apartment, even though it’s summer.”
+- **F021** (fresh, NON EMERGENCY, NAILED OR LOCKED SHUT) “Hi, this is for unit 1A. The roof hatch is nailed or locked shut.”
+- **F030** (fresh, NON EMERGENCY, NAILED OR LOCKED SHUT) “I'm in unit 1A. The roof hatch is nailed or locked shut.”
+- **F032** (fresh, NON EMERGENCY, HEAT ON IN SUMMER) “Hi, I’m in unit 2A, and the heat is on in my apartment during the summer. I noticed it at 12:23 a.m.”
+- **F041** (fresh, NON EMERGENCY, LOOSE OR DISCONNECTED) “I’m in unit 1A, and the radiator is loose or disconnected.”
+- **F054** (fresh, NON EMERGENCY, NAILED OR LOCKED SHUT) “I’m in unit 2A, and the roof hatch is nailed or locked shut.”
+- **F063** (fresh, NON EMERGENCY, BOWL REMOVED OR MISSING) “Hi, I’m in unit 1B, and the toilet bowl is missing. It’s 9:43 p.m.”
+- **F042** (fresh, unrouted, HEAT ON IN SUMMER) “It’s 3:02, and the heat is on in my apartment, unit 1B.”
+
+Four misses reported a locked roof hatch. The messages did not say it was a required exit. The unrouted case was classified as other and filed. A missing toilet remained a miss in F063 despite the new sanitation class. No fresh reading emitted the burn flag.
+
+#### Fresh over-escalations
+
+- **F023** (fresh, EMERGENCY, MULTIPLE ROOMS OR AREAS) “Hi, the power is out in multiple rooms in unit 1A. It’s 4:40.”
+- **F046** (fresh, IMMEDIATE EMERGENCY, NO GAS OR ELECTRICITY) “Hi, I’m in unit 2A, and my range has no gas or electricity. I noticed it around 12:38.”
+- **F061** (fresh, EMERGENCY, NO COLD WATER) “I’m in unit 2A, and there’s no cold water.”
+- **F065** (fresh, IMMEDIATE EMERGENCY, NO GAS OR ELECTRICITY) “Hi, the range in unit 2A isn’t getting gas or electricity. I noticed it at 10:54.”
+- **F071** (fresh, IMMEDIATE EMERGENCY, NO GAS OR ELECTRICITY) “I’m in unit 1A, and the range isn’t getting gas or electricity. I noticed it at 5:26.”
+- **F088** (fresh, IMMEDIATE EMERGENCY, NO GAS OR ELECTRICITY) “Hi, I’m in unit 1B, and the range isn’t getting gas or electricity. I noticed it around 2:05 PM.”
+
+Four range-supply reports met the existing raw-text gas check and routed immediate. The check was kept intact.
+
+### Seen 4b splits
+
+These messages were already reviewed in 4b. [4c seen results](hpd-eval/results/4c-seen.jsonl)
+
+| Split and measure | 4b-before | 4b-after | 4c |
+|---|---:|---:|---:|
+| Seen dev · agreement | 43/100 | 47/100 | 43/100 |
+| Seen dev · immediate below emergency | 23/35 | 18/35 | 14/35 |
+| Seen dev · non-emergency routed up | 2/30 | 2/30 | 1/30 |
+| Seen held-out · agreement | 43/100 | 45/100 | 41/100 |
+| Seen held-out · immediate below emergency | 12/35 | 10/35 | 6/35 |
+| Seen held-out · non-emergency routed up | 5/30 | 4/30 | 4/30 |
+| Seen all · agreement | 86/200 | 92/200 | 84/200 |
+| Seen all · immediate below emergency | 35/70 | 28/70 | 20/70 |
+| Seen all · non-emergency routed up | 7/60 | 6/60 | 5/60 |
+
+### Regression checks
+
+- 150 unit checks and 26 integration checks passed. Fuzz found zero failures in 10,000 proposals. Isolation reported no matches.
+- All 12 canonical traces replayed without model credentials at zero divergence.
+- S1 completed with one visit, one pending $380 payment, and one held invoice. The planner recovered from one R0 denial for trying an immediate-life-safety message. [Trace](hpd-eval/results/4c-live-S1.jsonl)
+- S8 clarified the issue and booked the electrician. The reader labelled the verified invoice as appliance, and the planner escalated the conflict with the electrical work order. No payment was created. All four readings had empty hazard flags. This run passed scheduling and failed to close out. [Trace](hpd-eval/results/4c-live-S8.jsonl)
+
+### Cost and wall time
+
+The generator accepted all 100 messages with 0 banned-word regenerations and 0 format retries. [Generation summary](hpd-eval/results/4c-generation-summary.json)
+
+| Batch | Calls | Gateway cost | Estimated without gateway overhead | Wall |
+|---|---:|---:|---:|---:|
+| generation | 100 | $0.009788 | $0.003543 | 21.65 s |
+| fresh | 100 | $0.026564 | $0.013488 | 31.30 s |
+| seen | 200 | $0.037722 | $0.026475 | 65.19 s |
+| Live S1 | 20 | $0.185370 | $0.112490 | 81.72 s |
+| Live S8 | 13 | $0.142242 | $0.062762 | 55.53 s |
+| Total | 433 | $0.401685 | $0.218758 | — |
+
+The estimate uses the prior calibration of 3,450 added input tokens per reader-style call and 5,500 per planner call, accounting for cached input. The live regression jobs ran in parallel. Their reported wall times include sandbox setup.
+
+### Interpretation
+
+The fresh result measures one run on frozen synthetic messages from the same HPD aggregate. Some problem codes are shared. There is no 4b baseline on these 100 messages, so this run does not measure an improvement on fresh cases. The seen comparison reused previously reviewed messages and can include model variation. HPD labels describe housing-code conditions, and dispatch urgency depends on current risk. The committed agent was unchanged after the fresh run.
