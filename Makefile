@@ -38,8 +38,8 @@ ifeq ($(OFFLINE),1)
 	PYTHONPATH=src:tests SEED="$(SEED)" $(PYTHON) tests/engine_fuzz.py
 else
 	docker compose build agent
-	docker run --rm --network none -e SEED="$(SEED)" nightsuper:local python tests/policy_fuzz.py
-	docker run --rm --network none -e SEED="$(SEED)" nightsuper:local python tests/engine_fuzz.py
+	docker run --rm --network none -e SEED="$(SEED)" "$(or $(NIGHTSUPER_IMAGE),nightsuper:local)" python tests/policy_fuzz.py
+	docker run --rm --network none -e SEED="$(SEED)" "$(or $(NIGHTSUPER_IMAGE),nightsuper:local)" python tests/engine_fuzz.py
 endif
 
 .PHONY: stop resume stop-latency

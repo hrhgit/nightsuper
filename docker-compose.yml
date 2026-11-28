@@ -1,5 +1,5 @@
 x-app: &app
-  image: nightsuper:local
+  image: ${NIGHTSUPER_IMAGE:-nightsuper:local}
   build: .
 
 services:

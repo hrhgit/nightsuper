@@ -42,9 +42,10 @@ If another stack already owns the ports, set a separate project name and export 
 ```bash
 export COMPOSE_PROJECT_NAME=nightsuper-review NIGHTSUPER_MONITOR_PORT=18080
 export NIGHTSUPER_MAILPIT_PORT=18025 NIGHTSUPER_CALENDAR_PORT=15232
+export NIGHTSUPER_IMAGE=nightsuper:review
 ```
 
-Then use monitor port 18080 and mailbox port 18025.
+Then use monitor port 18080 and mailbox port 18025. The separate image tag keeps builds and cleanup independent of the other checkout.
 
 ### Run with a model API key
 
