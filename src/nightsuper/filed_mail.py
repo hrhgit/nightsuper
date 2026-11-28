@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import FiniteFloat, model_validator
 
-from .budget import ModelError
+from .budget import BudgetReached, ModelError
 from .filed_schedule import cited_time, matches_time, named_period, period_duration, relative_windows, time_option
 from .mail_structure import CLOCK, DATE, ISO_DATE_TIME, finding, inspect, money, time_display
 from .reader import account_fingerprint
@@ -684,6 +684,8 @@ async def corroborate_warnings(client, visible, proposed, rejected, requests, su
         reading = await check(client, ROLE, EvidenceCheck, EVIDENCE_PROMPT, **visible,
                               candidates=candidates, summary=summary, checked_totals=calculations,
                               proposed_reply=reply_text)
+    except BudgetReached:
+        raise
     except ModelError:
         rejected("warnings", ["evidence_check_unavailable"])
         return [], set(), None

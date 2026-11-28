@@ -114,7 +114,6 @@ class MeteredClient:
                             reservation_usd=float(reservation), note=str(error))
                 if retry_error:
                     self.record("model_response", **retry_error)
-                    raise ModelUnavailable(retry_error["model_error"]) from None
                 raise
             if retry_error:
                 self.record("model_response", **retry_error, retrying=True)

@@ -374,8 +374,8 @@ async def test_scripted_filed_reader_corruptions(tmp_path, fault, field, reason)
         assert copied not in json.dumps([trace, result])
 
 
-async def test_filed_budget_failure_uses_existing_flag_only_filing(tmp_path):
-    result, trace, _ = await deliver(tmp_path, mail("Hello."), BudgetReached("budget"))
+async def test_filed_model_failure_uses_existing_flag_only_filing(tmp_path):
+    result, trace, _ = await deliver(tmp_path, mail("Hello."), ModelError("reader unavailable"))
     assert result["drafts"] == result["findings"] == []
     assert result["flags"] == ["unknown_sender"] and "summary" not in result
     assert any(row["step"] == "filed_reader_unavailable" for row in trace)
@@ -879,3 +879,25 @@ async def test_wrapped_meeting_citations_ground_to_original_visible_lines(tmp_pa
     sent = next(json.loads(params["content"]) for role, params in requests if role == ROLE)
     recorded = record_reading(json.dumps(response), sent, lambda value: value)
     assert recorded["request_period"]["evidence"][0] >= 0
+
+
+@pytest.mark.parametrize("stage", ["read", "corroborate"])
+async def test_budget_refusal_in_filing_stops_later_model_work(tmp_path, monkeypatch, stage):
+    from nightsuper.runner import RunIncomplete
+
+    denial = BudgetReached("Synthetic spending limit")
+    checks = [denial] if stage == "read" else [filed_reading(), denial]
+    model = FakeModel(reader("other"), reader("other"), checks={"filed_reader": checks})
+    runner = setup_run(tmp_path, model)
+    runner.clock._scheduled.clear()
+    monkeypatch.setattr(runner.mail, "inbox", lambda *_: [
+        ("1", mail("A note about the courtyard.")), ("2", mail("A note about the roof.")),
+    ])
+    monkeypatch.setattr(runner.mail, "send", lambda *_: None)
+    try:
+        with pytest.raises(RunIncomplete, match="spending limit"):
+            await runner.run()
+        assert runner.budget_stop
+        assert sum(role == "reader" for role, _ in model.requests) == 1
+    finally:
+        close(runner)

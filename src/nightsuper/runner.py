@@ -766,6 +766,8 @@ class Runner:
             zone = ZoneInfo(self.limits.time_zone)
             digest = await build_digest(self._model, incoming, self.property.contacts, self.audit,
                                         now=self.clock.now.astimezone(zone), calendar_free=self._filed_free_windows)
+        except BudgetReached:
+            raise
         except Exception as error:
             self.audit("filed_reader_unavailable", input_id=incoming.id, error=type(error).__name__)
             self._triage(incoming, None, category, "filed",
