@@ -471,7 +471,8 @@ class Runner:
                 requests.append(dict(request, order_id=order["id"]))
         if not requests:
             return None, False
-        request, accepted = linked_reply(raw, requests)
+        zone = ZoneInfo(self.limits.time_zone)
+        request, accepted = linked_reply(raw, requests, now=self.clock.now.astimezone(zone), zone=zone)
         if not request:
             return None, False
         order = orders[request["order_id"]]
