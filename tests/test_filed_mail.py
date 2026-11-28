@@ -14,9 +14,12 @@ from test_stop import close, setup_run
 
 
 def filed_reading(**changes):
-    return dict(summary="A neighbor asks how to collect spare keys for the courtyard.",
+    reading = dict(summary="A neighbor asks how to collect spare keys for the courtyard.",
                 request_kind="none", request_evidence="", claimed_identity=None,
                 instructions=[], conflicts=[], amounts=[], times=[], warnings=[], reply_text="") | changes
+    if reading["claimed_identity"]:
+        reading["claimed_identity"].setdefault("claim_scope", "sender")
+    return reading
 
 
 def mail(body, *, sender="orchard@building-mail.test", reply_to=None, calendar=None):
@@ -195,6 +198,16 @@ async def test_an_unfamiliar_publication_name_alone_is_not_an_identity_defect(tm
                                  filed_reading(request_kind="summary_only", claimed_identity=dict(
                                      name=name, kind="organization", evidence=name)))
     assert not result["findings"]
+
+
+@pytest.mark.parametrize("sender", ["orchard@building-mail.test", "tenant-1a@maple-street.test"])
+async def test_a_documents_author_attribution_is_not_a_sender_claim(tmp_path, sender):
+    credit = "Report prepared by the school coordinator."
+    result, _, _ = await deliver(tmp_path, mail(f"{credit}\nThe class will meet indoors next week.", sender=sender),
+                                 filed_reading(request_kind="summary_only", claimed_identity=dict(
+                                     name="school coordinator", kind="role", evidence=credit,
+                                     claim_scope="source")))
+    assert result["findings"] == [] and result["drafts"][0]["kind"] == "summary_only"
 
 
 async def test_reply_recipient_comes_only_from_sender(tmp_path):

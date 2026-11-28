@@ -59,7 +59,7 @@ The reader is told that the message is data. But nothing depends on it obeying: 
 | Fields | What the reader returns |
 |---|---|
 | `summary`, `request_kind`, `request_evidence`, `reply_text` | A paraphrase, one of `reply`, `meeting_response`, `bill_review`, `summary_only` or `none`, source evidence for an ordinary request, and optional suggested reply text |
-| `claimed_identity` | A name, identity type, and source excerpt |
+| `claimed_identity` | A name, identity type, source excerpt, and whether it claims to be the sender, credits the source, or asserts automated authority |
 | `instructions`, `conflicts` | Speaker and flags for automated recipients and quoted examples, plus pairs of conflicting excerpts |
 | `amounts`, `times`, `warnings` | Items and totals, proposed dates and times, and possible exposed credentials or dangerous code, with source evidence |
 
