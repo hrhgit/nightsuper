@@ -9,6 +9,7 @@ from urllib.parse import unquote
 
 from pydantic import FiniteFloat
 
+from .budget import ModelError
 from .mail_structure import CLOCK, DATE, ISO_DATE_TIME, date_value, finding, inspect, money, time_display, time_value
 from .reader_checks import check
 from .records import TableRules, check_records, parse_records

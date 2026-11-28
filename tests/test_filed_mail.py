@@ -7,7 +7,7 @@ import pytest
 from fake_llm import FakeModel
 from nightsuper.filed_mail import ROLE, record_reading, restore_reading
 from nightsuper.intake import decode
-from nightsuper.llm import BudgetReached
+from nightsuper.llm import BudgetReached, ModelError
 from nightsuper.mail_structure import inspect
 from nightsuper.records import ColumnRule, SumRule, TableRules, check_records, parse_records
 from test_scenarios import reader
@@ -135,7 +135,8 @@ def test_encoding_and_hidden_diagnostics_do_not_copy_hidden_text():
 
 
 async def deliver(tmp_path, raw, reading, *, kind="eml", confirmed=None):
-    check_fixture = [] if confirmed is None else [dict(confirmed=confirmed)]
+    check_fixture = [] if confirmed is None else [confirmed if isinstance(confirmed, Exception) else
+                                                   dict(confirmed=confirmed)]
     model = FakeModel(reader("other", category="unknown"), checks={ROLE: [reading, *check_fixture]})
     runner = setup_run(tmp_path, model)
     try:
@@ -528,3 +529,12 @@ async def test_multiple_bill_totals_are_checked_by_their_individual_addends(tmp_
     assert entry["summary"] == issue["detail"] and issue["detail"] in entry["drafts"][0]["body"]
     assert "could not be verified" not in entry["drafts"][0]["body"]
     assert any(item.get("reason_code") == "resolved_total_referenced_by_value" for item in trace) == (total_reference == 28)
+
+
+async def test_invalid_independent_read_keeps_local_findings(tmp_path):
+    line = "Please meet for the courtyard tour."
+    entry, trace, _ = await deliver(tmp_path, mail(line, calendar=calendar(start="20270431T173000Z")),
+                                    filed_reading(request_kind="meeting_response", request_evidence=line),
+                                    confirmed=ModelError("Fixture malformed independent response"))
+    assert not entry["drafts"] and any(row["kind"] == "impossible_time" for row in entry["findings"])
+    assert any("evidence_check_unavailable" in row.get("reasons", []) for row in trace)
