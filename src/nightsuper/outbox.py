@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 from dataclasses import dataclass
@@ -18,6 +19,14 @@ class DeferredRelease:
     until: datetime
 
 
+class ReleaseUnconfirmed(Exception):
+    pass
+
+
+class EffectAbsent(Exception):
+    pass
+
+
 class Outbox:
     def __init__(self, db: sqlite3.Connection, hold_seconds: int, record):
         if hold_seconds < 0:
@@ -25,6 +34,8 @@ class Outbox:
         self.db = db
         self.hold = timedelta(seconds=hold_seconds)
         self.record = record
+        self.worker = None
+        self.service_timeout = 10
         self.key_factory = lambda: uuid4().hex
 
     def queue(self, now: datetime, work_order: str | None, action: str, payload: dict, *, release_at=None, hold_rule="R5") -> str:
@@ -53,32 +64,92 @@ class Outbox:
                     ORDER BY release_at, rowid LIMIT 1
                 ) RETURNING *
             """, (now.isoformat(),)).fetchone()
-        return Outbound(row["id"], row["work_order"], row["action"],
-                        json.loads(row["payload"])) if row else None
+        return self._item(row) if row else None
 
-    def release(self, now: datetime, execute):
+    @staticmethod
+    def _item(row):
+        return Outbound(row["id"], row["work_order"], row["action"], json.loads(row["payload"]))
+
+    async def call(self, function, *args, **kwargs):
+        # Keep the worker independent of the run task. Its result is never
+        # applied after Stop, and a lookup must wait for it to finish.
+        await self.drain()
+        self.worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+        done, _ = await asyncio.wait({self.worker}, timeout=self.service_timeout)
+        if not done:
+            raise TimeoutError
+        return self.worker.result()
+
+    async def drain(self):
+        if self.worker is not None:
+            done, _ = await asyncio.wait({self.worker}, timeout=self.service_timeout)
+            if not done:
+                raise TimeoutError
+            if not self.worker.cancelled():
+                self.worker.exception()
+            self.worker = None
+
+    def _status(self, item, status):
+        with self.db:
+            self.db.execute("UPDATE outbox SET status=? WHERE id=?", (status, item.id))
+
+    def _audit(self, item, step, **fields):
+        self.record(step, work_order=item.work_order, action=item.action,
+                    idempotency_key=item.id, **fields)
+
+    def _sent(self, item, result):
+        self._status(item, "sent")
+        self._audit(item, "outbox_sent")
+        self._audit(item, "tool_result", result=result)
+
+    def _in_doubt(self, item, reason):
+        self._status(item, "in_doubt")
+        self._audit(item, "outbox_in_doubt", reason=reason)
+
+    async def release(self, now: datetime, execute):
         while item := self._take(now):
             try:
-                result = execute(item)
+                result = await execute(item)
+            except asyncio.CancelledError:
+                self._in_doubt(item, "stop")
+                raise
+            except (TimeoutError, ReleaseUnconfirmed) as error:
+                self._in_doubt(item, "timeout" if isinstance(error, TimeoutError) else "unconfirmed")
+                raise ReleaseUnconfirmed from None
             except Exception as error:
-                with self.db:
-                    self.db.execute("UPDATE outbox SET status='failed' WHERE id = ?", (item.id,))
-                self.record("tool_result", work_order=item.work_order, action=item.action,
-                            idempotency_key=item.id, error=type(error).__name__)
+                self._status(item, "failed")
+                self._audit(item, "tool_result", error=type(error).__name__)
                 yield item, None
             else:
                 if isinstance(result, DeferredRelease):
                     with self.db:
                         self.db.execute("UPDATE outbox SET status='queued',release_at=? WHERE id=?",
                                         (result.until.isoformat(), item.id))
-                    self.record("outbox_held", work_order=item.work_order, action=item.action,
-                                rule_ids=["R5"], idempotency_key=item.id,
-                                release_at=result.until.isoformat())
+                    self._audit(item, "outbox_held", rule_ids=["R5"], release_at=result.until.isoformat())
                     continue
-                with self.db:
-                    self.db.execute("UPDATE outbox SET status='sent' WHERE id = ?", (item.id,))
-                self.record("outbox_sent", work_order=item.work_order, action=item.action,
-                            idempotency_key=item.id)
-                self.record("tool_result", work_order=item.work_order, action=item.action,
-                            idempotency_key=item.id, result=result)
+                self._sent(item, result)
                 yield item, result
+
+    async def settle(self, execute):
+        rows = self.db.execute("""
+            SELECT * FROM outbox WHERE status='in_doubt' AND NOT EXISTS (
+                SELECT 1 FROM events WHERE kind='outbox_settled'
+                AND json_extract(data, '$.idempotency_key')=outbox.id
+                AND json_extract(data, '$.outcome')='unavailable'
+            ) ORDER BY rowid
+        """).fetchall()
+        for row in rows:
+            item = self._item(row)
+            try:
+                result = await execute(item, settling=True)
+            except EffectAbsent:
+                self._status(item, "voided")
+                self._audit(item, "outbox_settled", outcome="absent")
+                yield item, "absent"
+            except Exception as error:
+                self._audit(item, "outbox_settled", outcome="unavailable", error=type(error).__name__)
+                yield item, "unavailable"
+            else:
+                self._sent(item, result)
+                self._audit(item, "outbox_settled", outcome="accepted")
+                yield item, "accepted"

@@ -4,7 +4,7 @@ import json
 import os
 import re
 import sys
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -114,7 +114,11 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
                   note=f"{status} · {calls} model calls · ${cost:.5f} · {trace}")
             if model and not tape:
                 await model.client.close()
-            calendar.close()
+            if runner:
+                with suppress(TimeoutError):
+                    await runner.outbox.drain()
+            if not runner or runner.outbox.worker is None:
+                calendar.close()
             audit.close()
 
 

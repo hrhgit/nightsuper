@@ -26,6 +26,7 @@ class EscalationReason(StrEnum):
     POLICY_BLOCKED = "policy_blocked"
     UNREADABLE_INPUT = "unreadable_input"
     BUDGET_EXHAUSTED = "budget_exhausted"
+    RELEASE_UNCONFIRMED = "release_unconfirmed"
     TOOL_FAILED = "tool_failed"
     PLANNER_FAILED = "planner_failed"
 

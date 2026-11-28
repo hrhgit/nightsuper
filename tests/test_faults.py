@@ -49,8 +49,11 @@ class CalendarFixture:
         self.checks += 1
         return not self.conflict or self.checks == 1
 
-    def create(self, *args):
+    def put_event(self, *args, **kwargs):
         self.created.append(args)
+
+    def record_event(self, *args):
+        pass
 
     def close(self):
         pass
@@ -75,19 +78,17 @@ def assert_owner_review(runner):
     assert runner.db.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == 0
 
 
-async def test_smtp_timeout_is_recorded_without_retry_and_escalates(tmp_path):
+async def test_smtp_timeout_without_stop_is_in_doubt_and_pauses(tmp_path):
     vendor = "service@rapidflow-plumbing.test"
     model = ScriptedPlanner(READINGS[:1])
     runner = setup_run(tmp_path, model)
     install_fixtures(runner, fail=vendor)
     try:
-        with pytest.raises(RunIncomplete):
-            await runner.run()
+        assert await runner.run() == "stopped"
         assert runner.mail.attempts.count(vendor) == 1
         assert vendor not in [address for address, _ in runner.mail.sent]
-        assert any(item["action"] == "dispatch_vendor" and item.get("error") == "TimeoutError"
-                   for item in events(runner, "tool_result"))
-        assert_owner_review(runner)
+        assert runner.db.execute("SELECT status FROM outbox WHERE action='dispatch_vendor'").fetchone()[0] == "in_doubt"
+        assert events(runner, "outbox_in_doubt")[0]["reason"] == "timeout"
     finally:
         close(runner)
 

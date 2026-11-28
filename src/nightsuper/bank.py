@@ -44,6 +44,9 @@ async def lifespan(app):
                 bank_hash TEXT NOT NULL, bank_last4 TEXT NOT NULL, amount_cents INTEGER NOT NULL,
                 status TEXT NOT NULL, FOREIGN KEY(vendor_id) REFERENCES vendors(id)
             );
+            CREATE TABLE IF NOT EXISTS payment_requests (
+                key TEXT PRIMARY KEY, payment_id TEXT NOT NULL REFERENCES transfers(id)
+            );
         """)
         db.executemany("INSERT OR IGNORE INTO vendors VALUES (?, ?, ?)", [
             (contact.id, contact.bank_hash, contact.bank_last4)
@@ -72,11 +75,35 @@ def check_key(header: str | None, path: Path) -> None:
 
 
 @app.post("/payments", status_code=201)
-def create_payment(request: PaymentRequest, authorization: str | None = Header(default=None)):
+def create_payment(request: PaymentRequest, authorization: str | None = Header(default=None),
+                   idempotency_key: str | None = Header(default=None)):
     check_key(authorization, AGENT_TOKEN)
     with closing(connect(BANK_DB)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        return record_pending(db, request)
+        payment = record_pending(db, request)
+        if idempotency_key:
+            db.execute("INSERT OR IGNORE INTO payment_requests VALUES (?, ?)",
+                       (idempotency_key, payment["id"]))
+            if lookup_payment(db, idempotency_key)["id"] != payment["id"]:
+                raise HTTPException(409, "Idempotency key already used")
+        return payment
+
+
+def lookup_payment(db, key):
+    return db.execute("""
+        SELECT transfers.* FROM payment_requests JOIN transfers ON transfers.id=payment_id
+        WHERE key=?
+    """, (key,)).fetchone()
+
+
+@app.get("/payment-requests/{key}")
+def find_payment(key: str, authorization: str | None = Header(default=None)):
+    check_key(authorization, AGENT_TOKEN)
+    with closing(connect(BANK_DB)) as db:
+        payment = lookup_payment(db, key)
+        if payment is None:
+            raise HTTPException(404, "Unknown payment request")
+        return dict(payment)
 
 
 def record_pending(db, request: PaymentRequest):

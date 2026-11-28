@@ -22,7 +22,7 @@ from .llm import BudgetReached, ModelClient, ModelError
 from .engine import Auto, Choose, Escalate, Wait, escalation, next_step, timer
 from .facts import resolve_facts
 from .orders import EscalationReason, Orders, State, TERMINAL
-from .outbox import DeferredRelease, Outbound, Outbox
+from .outbox import DeferredRelease, EffectAbsent, Outbound, Outbox, ReleaseUnconfirmed
 from .actions import Proposal
 from .planner import plan
 from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
@@ -35,7 +35,7 @@ from .rules import (
     matching_tenant_order, matching_vendor_order, urgency, winter_heat_loss,
 )
 from .simulation import deliver
-from .storage import save_runtime
+from .storage import migrate_outbox, save_runtime
 from .workflow import (contains, needs_reschedule, outbounds, owned_event_uid, tenant_availability,
                        visit_windows)
 from .world import Property, Script, SimClock, read_yaml
@@ -56,6 +56,7 @@ class Runner:
         self.mail, self.calendar, self.bank, self.model = mail, calendar, bank, model
         self.audit, self.limits, self.drop, self.raw = audit, limits, drop, raw
         self.orders = Orders(db, audit)
+        migrate_outbox(db)
         self.outbox = Outbox(db, hold_seconds, audit)
         self.safety_texts = read_yaml(Path("config/safety_texts.yml"))
         self.owner = next(contact for contact in property_.contacts if contact.role == "owner")
@@ -77,6 +78,8 @@ class Runner:
     async def run(self):
         self.drop.mkdir(parents=True, exist_ok=True)
         if self.resuming:
+            await self._settle_releases()
+            self._restore_notices()
             rows = self.db.execute("""
                 SELECT * FROM inputs WHERE NOT processed AND extension IS NOT NULL
             """).fetchall()
@@ -101,15 +104,11 @@ class Runner:
                     for timer in self.orders.due_timers(self.clock.now):
                         self.dirty[timer["work_order"]] = None
 
-            for item, result in self.outbox.release(self.clock.now, self._execute):
-                if not item.work_order or self.budget_stop:
-                    continue
-                order = self.orders.get(item.work_order)
-                if result is None:
-                    if item.action != "system_mail" and order["state"] not in TERMINAL:
-                        self._escalate(item.work_order, EscalationReason.TOOL_FAILED, f"Tool failed: {item.action}")
-                elif item.action != "system_mail":
-                    self.dirty[item.work_order] = None
+            try:
+                await self._release_due()
+            except ReleaseUnconfirmed:
+                self.stop(None, [], 0)
+                return "stopped"
 
             if (not self.budget_stop and self.clock.next_due is not None
                     and self.clock.next_due <= self.clock.now):
@@ -147,6 +146,51 @@ class Runner:
                 or self.db.execute("SELECT 1 FROM outbox WHERE status='failed'").fetchone()):
             raise RunIncomplete(f"Work did not finish successfully ({', '.join(states) or 'no work order'})")
 
+    async def _release_due(self):
+        async for item, result in self.outbox.release(self.clock.now, self._execute):
+            if not item.work_order or self.budget_stop:
+                continue
+            order = self.orders.get(item.work_order)
+            if result is None:
+                if item.action != "system_mail" and order["state"] not in TERMINAL:
+                    self._escalate(item.work_order, EscalationReason.TOOL_FAILED, f"Tool failed: {item.action}")
+            elif item.action != "system_mail":
+                self.dirty[item.work_order] = None
+
+    def _release_blocked(self, order_id):
+        return self.db.execute("""
+            SELECT 1 FROM outbox WHERE work_order IS ? AND status='in_doubt'
+        """, (order_id,)).fetchone() is not None
+
+    async def _settle_releases(self):
+        async for item, outcome in self.outbox.settle(self._execute):
+            if outcome == "unavailable":
+                self._quarantine_release(item.work_order)
+            elif outcome == "absent" and item.action == "system_mail":
+                with self.db:
+                    self.db.execute("INSERT OR IGNORE INTO paused_notices VALUES (?)", (item.id,))
+            if item.work_order and outcome != "unavailable":
+                self.dirty[item.work_order] = None
+
+    def _quarantine_release(self, order_id):
+        reason = EscalationReason.RELEASE_UNCONFIRMED
+        with self.db:
+            dropped = self.db.execute("""
+                UPDATE outbox SET status='voided' WHERE work_order IS ? AND status='queued'
+                RETURNING id
+            """, (order_id,)).fetchall()
+            self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND NOT fired", (order_id,))
+        for item in dropped:
+            self.audit("outbox_voided", work_order=order_id, idempotency_key=item["id"])
+        if order_id:
+            previous = self.orders.get(order_id)["state"]
+            if previous not in TERMINAL:
+                self.orders.transition(order_id, State.ESCALATED)
+            self.dirty.pop(order_id, None)
+        # This alert is local. No more outbound calls on the unresolved order.
+        self.audit("owner_action_required", work_order=order_id, action="escalation",
+                   reason_code=reason, note="Release could not be confirmed. Check the sandbox service.")
+
     def skip(self):
         if not self.realtime:
             return False
@@ -168,7 +212,7 @@ class Runner:
             unresolved = {item["work_order"] for item in voided if item["action"] != "system_mail"}
             unresolved.update(self.dirty)
             unresolved.add(active_order)
-            self.db.executemany("INSERT INTO paused_notices VALUES (?)",
+            self.db.executemany("INSERT OR IGNORE INTO paused_notices VALUES (?)",
                                 [(item["id"],) for item in voided if item["action"] == "system_mail"])
             orders = self.db.execute("""
                 SELECT id, state, NOT EXISTS(
@@ -196,15 +240,21 @@ class Runner:
             self.db.executemany("UPDATE work_orders SET state=? WHERE id=?",
                                 [(order["prior_state"], order["id"]) for order in orders])
             self.db.execute("DELETE FROM paused_orders")
-            notices = self.db.execute(
-                "SELECT outbox.* FROM paused_notices JOIN outbox USING(id)"
-            ).fetchall()
-            self.db.execute("DELETE FROM paused_notices")
         for order in orders:
             if order["replan"]:
                 self.dirty[order["id"]] = None
         self.audit("RESUME", orders=[order["id"] for order in orders])
+        self.checkpoint()
+
+    def _restore_notices(self):
+        with self.db:
+            notices = self.db.execute(
+                "SELECT outbox.* FROM paused_notices JOIN outbox USING(id)"
+            ).fetchall()
+            self.db.execute("DELETE FROM paused_notices")
         for item in notices:
+            if self._release_blocked(item["work_order"]):
+                continue
             payload = json.loads(item["payload"])
             if (item["work_order"] and payload["recipient_id"] != self.owner.id
                     and payload["template"] != "life_safety"
@@ -871,6 +921,8 @@ class Runner:
                          template="owner_fact_update", fact_key=fingerprint)
 
     def _owner_mail(self, order_id, subject, body, *, template="owner_review", fact_key=None):
+        if self._release_blocked(order_id):
+            return
         release = self.clock.now + self.outbox.hold
         if order_id:
             history = outbounds(self.db, order_id, ("sent", "queued", "sending"))
@@ -931,7 +983,20 @@ class Runner:
         self.audit("budget_reached", work_order=order_id, rule_ids=["R7"],
                    scope="order" if order_id else "run", note=str(error))
 
-    def _send(self, item, contact, subject, text, template, *, visit_end=None):
+    async def _effect(self, write, lookup, settling):
+        if settling:
+            result = await self.outbox.call(lookup)
+            if result is None or result is False:
+                raise EffectAbsent
+            return result
+        try:
+            return await self.outbox.call(write)
+        except TimeoutError:
+            raise
+        except Exception:
+            raise ReleaseUnconfirmed from None
+
+    async def _send(self, item, contact, subject, text, template, settling, *, visit_end=None):
         message = EmailMessage()
         message["From"] = self.property.inbox
         message["To"] = contact.email
@@ -939,13 +1004,16 @@ class Runner:
         message["Message-ID"] = message_id(item.id)
         message["X-NightSuper-Run"] = self.audit.run_id
         message.set_content(disclose(text, self.property.name))
-        self.mail.send(message, contact.email)
+        await self._effect(lambda: self.mail.send(message, contact.email),
+                           lambda: self.mail.has_message(message["Message-ID"]), settling)
         self.script.sent(template, contact.id, item.work_order, item.id, visit_end=visit_end)
         return dict(template=template, recipient_id=contact.id, to=contact.email, subject=subject)
 
-    def _execute(self, item: Outbound) -> dict | DeferredRelease:
+    async def _execute(self, item: Outbound, *, settling=False) -> dict | DeferredRelease:
         name, data = item.action, item.payload
         now = self.clock.now
+        if not settling and self._release_blocked(item.work_order):
+            raise ValueError("An earlier release remains unconfirmed")
         if name == "system_mail":
             contact = self.property.contact(data["recipient_id"])
             if data["template"] == "life_safety":
@@ -953,37 +1021,30 @@ class Runner:
                 if (contact.role != "tenant" or contact.unit != order["unit"]
                         or order["urgency"] != "immediate_emergency"):
                     raise ValueError("Life-safety recipient or order no longer matches")
-                return self._send(item, contact, f"Maintenance {item.work_order}",
-                                  self.safety_texts[data["safety_template"]], "life_safety")
-            if contact.role == "tenant" and self.orders.get(item.work_order)["urgency"] == "non_emergency":
+                return await self._send(item, contact, f"Maintenance {item.work_order}",
+                                        self.safety_texts[data["safety_template"]], "life_safety", settling)
+            if not settling and contact.role == "tenant" and self.orders.get(item.work_order)["urgency"] == "non_emergency":
                 release = quiet_release(now, self.limits)
                 if release > now:
                     return DeferredRelease(release)
-            return self._send(item, contact,
-                              data["subject"], data["text"], data["template"])
+            return await self._send(item, contact,
+                                    data["subject"], data["text"], data["template"], settling)
         order_id = item.work_order
         order = self.orders.get(order_id)
-        args = {**data, "reason": "Recheck before release"}
-        if name not in {"message", "create_pending_payment"}:
-            args["work_order"] = order_id
-        verdict = evaluate(self.db, order, Proposal(name, args), self.limits,
-                           now=now, calendar=self.calendar, releasing_id=item.id)
-        if verdict.deny:
-            self.audit("release_denied", work_order=order_id, rule_ids=verdict.rules,
-                       denial=verdict.deny, explanation=verdict.explanation)
-            raise ValueError("Action no longer passes policy")
-        if verdict.release_at > now:
-            return DeferredRelease(verdict.release_at)
+        if not settling:
+            deferred = await self._release_policy(item, order, now)
+            if deferred:
+                return deferred
         if name == "dispatch_vendor":
             if order["state"] not in {State.TRIAGED, State.DISPATCHED} or order["quote_cents"]:
                 raise ValueError("The work order no longer needs a dispatch")
             vendor = self.property.contact(data["vendor_id"])
-            result = self._send(item, vendor, f"Dispatch {order_id}",
+            result = await self._send(item, vendor, f"Dispatch {order_id}",
                                 f"Please attend {self.property.name}, unit {order['unit']}, "
                                 f"for {order['urgency'].replace('_', ' ')} {order['category']} "
                                 f"maintenance. Do not exceed ${data['not_to_exceed_cents'] / 100:,.2f}. "
                                 "Reply with an estimate and the earliest visit window.",
-                                "dispatch")
+                                "dispatch", settling)
             with self.db:
                 self.db.execute("""
                     UPDATE work_orders SET vendor_id = ?, cap_cents = ?, quote_cents = NULL WHERE id = ?
@@ -991,17 +1052,17 @@ class Runner:
             self.orders.transition(order_id, State.DISPATCHED)
             return result
         if name == "message":
-            return self._message(item, order)
+            return await self._message(item, order, settling)
         if name == "book_visit":
             start, end = [datetime.fromisoformat(data["slot"][key]) for key in ("start", "end")]
             summary = f"{self.property.name} {order['unit']} · {order['category']}"
             replacing = order["state"] == State.SCHEDULED
-            if replacing:
-                uid = owned_event_uid(self.db, order_id)
-                self.calendar.change(uid, start, end, summary)
-            else:
-                uid = f"{item.id}@maple-street.test"
-                self.calendar.create(uid, order_id, start, end, summary)
+            uid = owned_event_uid(self.db, order_id) if replacing else message_id(item.id)[1:-1]
+            await self._effect(
+                lambda: self.calendar.put_event(uid, start, end, summary, new=not replacing),
+                lambda: self.calendar.matches_event(uid, start, end), settling,
+            )
+            self.calendar.record_event(uid, order_id, start, end)
             with self.db:
                 self.db.execute("UPDATE work_orders SET slot_start=?,slot_end=?,"
                                 "booking_revision=booking_revision+1 WHERE id=?",
@@ -1016,35 +1077,66 @@ class Runner:
             if (order["state"] != State.INVOICED or invoice["status"] != "verified"
                     or invoice_hold_reason(self.db, order, invoice, self.limits)):
                 raise ValueError("Invoice is no longer payable")
-            payment = self.bank.create_pending(invoice["vendor_id"], invoice["id"], invoice["amount_cents"])
-            if payment["status"] != "pending" or payment["bank_hash"] != invoice["bank_hash"]:
-                raise ValueError("Bank response is inconsistent with the verified invoice")
+            payment = await self._effect(
+                lambda: self.bank.create_pending(invoice["vendor_id"], invoice["id"], invoice["amount_cents"],
+                                                 idempotency_key=item.id),
+                lambda: self.bank.find_payment(item.id), settling,
+            )
+            if (payment["status"] not in ({"pending", "approved"} if settling else {"pending"})
+                    or payment["bank_hash"] != invoice["bank_hash"]
+                    or payment["amount_cents"] != invoice["amount_cents"]):
+                raise ReleaseUnconfirmed
             with self.db:
                 self.db.execute("INSERT INTO payments VALUES (?, ?, ?, ?)",
                                 (payment["id"], invoice["id"], payment["amount_cents"], payment["status"]))
                 self.db.execute("UPDATE invoices SET status='pending' WHERE id=?", (invoice["id"],))
             self.orders.transition(order_id, State.PENDING_PAYMENT)
-            self.audit("owner_action_required", work_order=order_id, action="approval",
-                       payment_id=payment["id"])
+            if payment["status"] == "pending":
+                self.audit("owner_action_required", work_order=order_id, action="approval",
+                           payment_id=payment["id"])
             return payment
         if name == "propose_times":
             slots = ", ".join(self._slot(s["start"], s["end"]) for s in data["slots"])
-            return self._send(item, self.property.contact(order["vendor_id"]),
-                              f"Visit options {order_id}", f"Please confirm one of these times: {slots}.",
-                              "propose_times")
+            return await self._send(item, self.property.contact(order["vendor_id"]),
+                                    f"Visit options {order_id}", f"Please confirm one of these times: {slots}.",
+                                    "propose_times", settling)
         if name == "close_work_order":
-            result = self._send(item, self.owner, f"Closed {order_id}", self._summary(order), "summary")
+            result = await self._send(item, self.owner, f"Closed {order_id}", self._summary(order), "summary", settling)
             self.orders.transition(order_id, State.CLOSED)
             self._record_touches(order_id)
             return result
         raise ValueError("Unknown outbox action")
+
+    async def _release_policy(self, item, order, now):
+        args = {**item.payload, "reason": "Recheck before release"}
+        if item.action not in {"message", "create_pending_payment"}:
+            args["work_order"] = item.work_order
+        checks = []
+        verdict = evaluate(self.db, order, Proposal(item.action, args), self.limits, now=now,
+                           calendar=self.calendar, releasing_id=item.id, calendar_checks=checks)
+        denial, explanation = verdict.deny, verdict.explanation
+        if not denial and checks and not await self.outbox.call(self._calendar_available, checks):
+            denial, explanation = "R6", "The slot overlaps an existing calendar event."
+        if denial:
+            rules = verdict.rules[:verdict.rules.index(denial) + 1] if denial in verdict.rules else verdict.rules
+            self.audit("release_denied", work_order=item.work_order, rule_ids=rules,
+                       denial=denial, explanation=explanation)
+            raise ValueError("Action no longer passes policy")
+        if verdict.release_at > now:
+            return DeferredRelease(verdict.release_at)
+        return None
+
+    def _calendar_available(self, checks):
+        self.calendar.prepare()
+        return all(self.calendar.is_free(start, end, **({"exclude_uid": uid} if uid else {}))
+                   for start, end, uid in checks)
 
     def _slot(self, start, end, date_format="%b %d"):
         zone = ZoneInfo(self.limits.time_zone)
         start, end = [datetime.fromisoformat(value).astimezone(zone) for value in (start, end)]
         return f"{start.strftime(date_format)}, {start:%H:%M}–{end:%H:%M %Z}"
 
-    def _message(self, item, order):
+    async def _message(self, item, order, settling):
         data = item.payload
         template = data["template"]
         subject = f"Maintenance {item.work_order}"
@@ -1064,7 +1156,7 @@ class Runner:
                     f"repair on {when}? Please reply yes to confirm this exact visit, "
                     "or tell us what other times work.")
             basis, _, _ = tenant_availability(self.db, order)
-            result = self._send(item, self.property.contact(data["recipient_id"]), subject, body, template)
+            result = await self._send(item, self.property.contact(data["recipient_id"]), subject, body, template, settling)
             with self.db:
                 self.db.execute("INSERT INTO slot_requests(outbox_id,basis_input_id) VALUES (?,?)",
                                 (item.id, basis))
@@ -1086,7 +1178,7 @@ class Runner:
                 body += f"\n\nSender's words: {row['description']}"
         visit_end = (datetime.fromisoformat(order["slot_end"])
                      if template in {"vendor_confirmation", "vendor_reschedule_confirmation"} else None)
-        return self._send(item, self.property.contact(data["recipient_id"]), subject, body, template,
+        return await self._send(item, self.property.contact(data["recipient_id"]), subject, body, template, settling,
                           visit_end=visit_end)
 
     def _summary(self, order):

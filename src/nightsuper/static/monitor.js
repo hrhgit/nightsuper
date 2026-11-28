@@ -54,9 +54,10 @@ async function refresh() {
   el("outbox").replaceChildren(...view.outbox.map(item => {
     const card = node("article", null, "card");
     const due = node("p", null, "held");
-    due.dataset.release = item.release_at;
+    if (item.status === "in_doubt") due.textContent = "In doubt · check service receipt";
+    else due.dataset.release = item.release_at;
     card.append(node("strong", words(item.template || item.action)),
-                node("p", item.recipient || "Sandbox service", "muted"), due);
+                node("p", [item.work_order, item.recipient || "Sandbox service"].filter(Boolean).join(" · "), "muted"), due);
     return card;
   }));
   if (!view.outbox.length) el("outbox").append(node("p", "No items waiting", "card muted"));
@@ -69,6 +70,7 @@ function scheduleRefresh() {
   }
 }
 const shown = new Set(["workflow_step","engine_policy_mismatch","planner_proposal","triage","reader_output","input_received","state_changed","outbox_held",
+  "outbox_in_doubt","outbox_settled",
   "owner_action_required","invoice_held","tenant_slot_reply","duplicate_linked","STOP","RESUME","clock_skipped","run_finished"]);
 function project(row) {
   const feed = el("feed");
@@ -96,6 +98,8 @@ function project(row) {
     if (row.step === "owner_action_required") label = "Owner action · " + words(row.action);
     if (row.step === "state_changed") detail = `${words(row.previous)} → ${words(row.state)}`;
     if (row.step === "duplicate_linked") detail = `Unit ${row.unit} linked to ${row.work_order}`;
+    if (row.step === "outbox_in_doubt") detail = words(row.reason);
+    if (row.step === "outbox_settled") detail = words(row.outcome);
     if (row.step === "outbox_held") detail = `Held until ${local(row.release_at)}`;
     head.append(node("span", new Date(row.sim_time).toLocaleTimeString("en-US",
       {timeZone:"America/Los_Angeles", hour12:false}), "time"),

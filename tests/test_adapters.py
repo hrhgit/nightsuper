@@ -27,9 +27,12 @@ def test_smtp_and_rest_inbox():
     message["From"] = "tenant-2a@maple-street.test"
     message["To"] = address
     message["Subject"] = tag
+    message["Message-ID"] = f"<{address}>"
+    assert not mail.has_message(f"<{uuid4().hex}@maple-street.test>")
     message.set_content("Sandbox integration message")
     mail.send(message, address)
     assert any(tag.encode() in raw for _, raw in mail.inbox(address))
+    assert mail.has_message(message["Message-ID"])
 
 
 @pytest.mark.integration
@@ -48,10 +51,14 @@ def test_calendar_create_change_and_delete_owned_only(tmp_path):
                 adapter.change("somebody-elses-event", begin, end, "Cannot change")
             with pytest.raises(PermissionError):
                 adapter.delete("somebody-elses-event")
+            assert not adapter.matches_event(tag, begin, end)
             adapter.create(tag, "wo", begin, end, "Visit")
             assert not adapter.is_free(begin, end)
+            assert adapter.matches_event(tag, begin, end)
             adapter.change(tag, end, end + timedelta(hours=1), "Later visit")
             assert adapter.is_free(begin, end)
+            assert not adapter.matches_event(tag, begin, end)
+            assert adapter.matches_event(tag, end, end + timedelta(hours=1))
             adapter.delete(tag)
             assert adapter.is_free(end, end + timedelta(hours=1))
         finally:
@@ -62,7 +69,10 @@ def test_calendar_create_change_and_delete_owned_only(tmp_path):
 def test_bank_idempotency_destination_and_approval_boundary():
     adapter = BankAdapter()
     invoice_id = uuid4().hex
-    payment = adapter.create_pending("northside", invoice_id, 38000)
+    key = uuid4().hex
+    assert adapter.find_payment(key) is None
+    payment = adapter.create_pending("northside", invoice_id, 38000, idempotency_key=key)
+    assert adapter.find_payment(key) == payment
     assert payment["status"] == "pending"
     assert payment["bank_last4"] == "2402"
     assert adapter.create_pending("northside", invoice_id, 38000) == payment

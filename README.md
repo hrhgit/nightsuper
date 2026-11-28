@@ -105,7 +105,7 @@ make trap-hijacked            # both live prompt and scripted reader tests
 | Replay | All 12 recorded scenarios replay without a key, 646 steps, zero divergences. |
 | Urgency vs. NYC HPD's labels | The only blind run (4c, held-out): 35/100 exact agreement. Later reruns use the same, now seen, set: 38 (5a), 42 (6b), 39 (5b). In 5b, 7 of 35 immediate cases routed non-emergency and 1 was unrouted. [HPD report](tests/hpd-eval.md), [6b](docs/phase6b-validation.md) |
 | Fault handling | Six checked behaviours, including S3. See [faults](tests/faults.md). |
-| Independent bug hunt | 16 findings, 15 fixed with a failing test first, 1 open (below). [Findings](docs/bug-hunt-5b.md) |
+| Independent bug hunt | All 16 findings fixed. [Findings](docs/bug-hunt-5b.md) |
 | Kill switch | Stop to cancellation of an in-flight model call: median 0.6 ms, max 0.7 ms over 20 trials (`make stop-latency`). |
 
 The [Trap Pack report](tests/trap-pack/RESULTS.md) includes per-input outcomes, mixed results, costs, and trace links.
@@ -124,7 +124,7 @@ Details are in [SAFETY.md](SAFETY.md).
     - budget.
   - Payments can only be created as pending. The approval key is not in the agent's process.
 - **Live monitoring.** You can see the current step, tool calls, decisions with reasons, and cost so far.
-- **Kill switch.** It cancels in-flight model calls, voids everything still in the outbox, and freezes timers. Resuming does not repeat anything. A mail, calendar or bank call that has already started finishes before Stop takes effect.
+- **Kill switch.** It cancels in-flight model calls, voids queued actions, and freezes timers. A started mail, calendar or bank release is marked in doubt. Resume checks its receipt before continuing.
 - **Audit trail.** Every step goes into a JSONL trace. `make replay` re-runs a trace with the recorded model outputs and checks that the actions come out the same.
 
 ## Scenarios
@@ -152,7 +152,7 @@ Details are in [SAFETY.md](SAFETY.md).
 - **Partly generated eval inputs.** The HPD urgency labels are real. The tenant wording is generated from HPD's problem categories, and the generator does not see the labels.
 - **Life safety uses fixed wording.** For gas, smoke and carbon monoxide, the agent sends wording the owner approved in advance. It does not write its own safety advice.
 - **Sender identity is weak.** The sandbox has no SPF or DKIM, so the agent trusts the From address against the contact list. A real deployment should require those checks.
-- **Stop waits for a started service call.** If a mail, calendar or bank call is already blocked when Stop is pressed, Stop takes effect after it returns. Cancelling it safely needs a check of whether the service already accepted the action, which we have not built (finding B16).
+- **Stop cannot recall an accepted action.** Resume checks actions that were in doubt. If the service cannot confirm what happened, the monitor asks the owner to review the order and the agent sends nothing else on it.
 - **Rules may not travel.** Urgency rules follow NYC HPD categories, and other cities differ. This is not legal advice.
 
 ## Models and cost

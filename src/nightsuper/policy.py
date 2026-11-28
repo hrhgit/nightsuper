@@ -141,7 +141,7 @@ def system_mail_release(db, order, release, limits):
 
 
 def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
-             calendar=None, hold=timedelta(), releasing_id=None) -> Verdict:
+             calendar=None, hold=timedelta(), releasing_id=None, calendar_checks=None) -> Verdict:
     action = parse_action(proposal)
     rules = []
 
@@ -374,9 +374,11 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
                 return denied("R6", "The slot is outside the vendor's offered availability.")
             if calendar is None:
                 return denied("R6", "Calendar availability could not be verified.")
+            if calendar_checks is not None:
+                calendar_checks.append((slot.start, slot.end, uid))
+                continue
             calendar.prepare()
-            if not (calendar.is_free(slot.start, slot.end, exclude_uid=uid)
-                    if uid else calendar.is_free(slot.start, slot.end)):
+            if not calendar.is_free(slot.start, slot.end, **({"exclude_uid": uid} if uid else {})):
                 return denied("R6", "The slot overlaps an existing calendar event.")
 
     if isinstance(action, Message):

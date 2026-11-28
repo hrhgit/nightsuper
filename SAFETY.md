@@ -77,7 +77,7 @@ The web monitor at `http://localhost:8080` updates as events happen:
 
 - each work order's current state and next timer;
 - each step, as it happens: the input, the reader fields, the workflow step and any offered options or choice, the policy verdict with its rule ID, and the tool result;
-- the outbox, with a countdown on every held item;
+- the outbox, with a countdown on held items and a status for in-doubt releases;
 - cost so far per work order and for the run, against the budget;
 - the **Stop** and **Resume** buttons, and the **Send as tenant / vendor** box.
 
@@ -89,13 +89,13 @@ One action, the **Stop** button or `make stop`, stops everything mid-run:
 
 1. A stop flag is written to the database. From then on the policy engine denies every proposal.
 2. Every running task is cancelled, including model requests still in flight. Requests are cancelled, not left to finish; the API may still bill the tokens generated before the cancel.
-3. Every outbox item not yet sent is voided and logged as voided.
+3. Queued items are voided. A release already in progress is marked in doubt and recorded in the audit trail.
 4. The simulated clock and all timers freeze.
 5. A `STOP` record lists everything that was cancelled or voided.
 
-**What it cannot undo.** An item already handed to the mail server, calendar or bank before the stop cannot be called back. If that call is still blocked when Stop is pressed, Stop takes effect after it returns (finding B16, open). That is why every outgoing action waits for `HOLD_SECONDS` first. The demo uses 20 seconds; a real deployment would set it longer.
+**What it cannot undo.** An item already accepted by mail, calendar or bank cannot be recalled. Each release service operation runs off the main loop with a 10-second deadline and 5-second network timeouts. Stop can respond while a release is still blocked. A release timeout also pauses the run. The process keeps the run lock while its service worker finishes, so another process cannot check a receipt while that worker is still making the request.
 
-**Resume.** `make resume` reloads state from SQLite and runs the workflow from the saved state. Voided items are not sent automatically. Every outgoing action has an idempotency key, so a resumed run never repeats something that already went out.
+**Resume.** `make resume` reloads state from SQLite and runs the workflow from the saved state. Before processing inputs or releasing other items, it checks each in-doubt action by Mailpit Message-ID, CalDAV UID and intended times, or bank idempotency key. An accepted action is recorded as sent and the workflow continues. An absent action is voided and the workflow decides again, with a fresh policy check at release. An unavailable receipt leaves the item in doubt and escalates with `release_unconfirmed` in the monitor and audit trail. The order stays with the owner and no further actions go out on it.
 
 The demo shows a message waiting in the outbox when Stop is pressed. It never appears in the sandbox mailbox. After resume, nothing is sent twice. Measured time from the Stop request to cancelling an in-flight model call: median 0.6 ms, max 0.7 ms over 20 trials (`make stop-latency`).
 

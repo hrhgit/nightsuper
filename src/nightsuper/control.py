@@ -66,10 +66,10 @@ async def serve_run(runner, port=CONTROL_PORT, *, ready=None):
                 raise
             await stopped.wait()
             return "stopped"
-    return "complete"
+    return run_task.result() or "complete"
 
 
 def request_stop(port=CONTROL_PORT):
-    response = httpx.post(f"http://127.0.0.1:{port}/stop", trust_env=False, timeout=None)
+    response = httpx.post(f"http://127.0.0.1:{port}/stop", trust_env=False, timeout=2)
     response.raise_for_status()
     return response.json()

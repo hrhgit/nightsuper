@@ -2,7 +2,15 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-SCHEMA = """
+OUTBOX = """
+CREATE TABLE outbox (
+    id TEXT PRIMARY KEY, work_order TEXT REFERENCES work_orders(id),
+    action TEXT NOT NULL, payload TEXT NOT NULL, release_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'voided', 'in_doubt'))
+);
+"""
+
+SCHEMA = f"""
 CREATE TABLE contacts (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
     role TEXT NOT NULL CHECK (role IN ('owner', 'tenant', 'vendor')),
@@ -30,11 +38,7 @@ CREATE TABLE timers (
     id INTEGER PRIMARY KEY, work_order TEXT NOT NULL REFERENCES work_orders(id),
     due_at TEXT NOT NULL, reason TEXT NOT NULL, fired INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE outbox (
-    id TEXT PRIMARY KEY, work_order TEXT REFERENCES work_orders(id),
-    action TEXT NOT NULL, payload TEXT NOT NULL, release_at TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'voided'))
-);
+{OUTBOX}
 CREATE TABLE invoices (
     id TEXT PRIMARY KEY, work_order TEXT NOT NULL REFERENCES work_orders(id),
     input_id INTEGER NOT NULL UNIQUE REFERENCES inputs(id),
@@ -113,3 +117,20 @@ def save_runtime(db, scenario_id, now, script, *, status="running"):
             ON CONFLICT(id) DO UPDATE SET sim_time=excluded.sim_time, script=excluded.script,
                                        status=excluded.status
         """, (scenario_id, now.isoformat(), script, status))
+
+def migrate_outbox(db):
+    schema = db.execute("SELECT sql FROM sqlite_schema WHERE name='outbox'").fetchone()[0]
+    if "'in_doubt'" in schema:
+        return
+    # Keep IDs, row order and references from paused_notices and slot_requests.
+    db.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with db:
+            db.execute("BEGIN")
+            db.execute(OUTBOX.replace("CREATE TABLE outbox", "CREATE TABLE new_outbox"))
+            db.execute("INSERT INTO new_outbox(rowid, id, work_order, action, payload, release_at, status) "
+                       "SELECT rowid, id, work_order, action, payload, release_at, status FROM outbox")
+            db.execute("DROP TABLE outbox")
+            db.execute("ALTER TABLE new_outbox RENAME TO outbox")
+    finally:
+        db.execute("PRAGMA foreign_keys = ON")

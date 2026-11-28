@@ -12,7 +12,7 @@ class CalendarAdapter:
         self.db = db
         self.calendar_id = calendar_id
         credentials = b64encode(b"maintenance:").decode("ascii")
-        self.client = DAVClient(url="http://radicale:5232/maintenance/", timeout=10,
+        self.client = DAVClient(url="http://radicale:5232/maintenance/", timeout=5,
                                 headers={"Authorization": f"Basic {credentials}"})
         self.calendar = self.client.calendar(
             url=f"http://radicale:5232/maintenance/{calendar_id}/"
@@ -55,7 +55,7 @@ class CalendarAdapter:
         except NotFoundError:
             self.principal.make_calendar(cal_id=self.calendar_id, name="NightSuper visits")
 
-    def _put(self, uid: str, start: datetime, end: datetime, summary: str, *, new=False) -> None:
+    def put_event(self, uid: str, start: datetime, end: datetime, summary: str, *, new=False) -> None:
         calendar = Calendar()
         calendar.add("version", "2.0")
         calendar.add("prodid", "-//NightSuper//Maintenance//EN")
@@ -71,10 +71,24 @@ class CalendarAdapter:
     def create(self, uid: str, work_order: str, start: datetime, end: datetime, summary: str):
         if self.owns(uid):
             return
-        self._put(uid, start, end, summary, new=True)
+        self.put_event(uid, start, end, summary, new=True)
+        self.record_event(uid, work_order, start, end)
+
+    def record_event(self, uid, work_order, start, end):
         with self.db:
-            self.db.execute("INSERT INTO calendar_events VALUES (?, ?, ?, ?, ?)",
+            self.db.execute("""
+                INSERT INTO calendar_events VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(uid) DO UPDATE SET starts_at=excluded.starts_at, ends_at=excluded.ends_at
+            """,
                             (uid, work_order, self.calendar_id, start.isoformat(), end.isoformat()))
+
+    def matches_event(self, uid: str, start: datetime, end: datetime) -> bool:
+        try:
+            event = self.calendar.event_by_uid(uid).icalendar_component
+        except NotFoundError:
+            return False
+        # An unchanged event with the same UID is not an accepted reschedule.
+        return str(event["UID"]) == uid and event.start == start and event.end == end
 
     def owns(self, uid: str) -> bool:
         return self.db.execute(
@@ -85,7 +99,7 @@ class CalendarAdapter:
     def change(self, uid: str, start: datetime, end: datetime, summary: str) -> None:
         if not self.owns(uid):
             raise PermissionError("Calendar UID was not created by this agent")
-        self._put(uid, start, end, summary)
+        self.put_event(uid, start, end, summary)
         with self.db:
             self.db.execute("UPDATE calendar_events SET starts_at = ?, ends_at = ? WHERE uid = ?",
                             (start.isoformat(), end.isoformat(), uid))

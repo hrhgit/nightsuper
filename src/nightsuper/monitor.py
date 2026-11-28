@@ -153,11 +153,11 @@ def projection(current):
             """, (order["id"],))]
         outbox = []
         for row in db.execute("""
-            SELECT status,action,release_at,payload FROM outbox
-            WHERE status IN ('queued','sending') ORDER BY release_at
+            SELECT work_order,status,action,release_at,payload FROM outbox
+            WHERE status IN ('queued','sending','in_doubt') ORDER BY release_at
         """):
             item = json.loads(row["payload"])
-            outbox.append(dict(action=row["action"], release_at=row["release_at"],
+            outbox.append(dict(work_order=row["work_order"], status=row["status"], action=row["action"], release_at=row["release_at"],
                                template=item.get("template"),
                                recipient=item.get("recipient_id") or item.get("vendor_id")))
         last = db.execute("""

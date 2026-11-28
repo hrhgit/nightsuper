@@ -316,7 +316,7 @@ async def test_budget_safety_notice_survives_stop_and_resume(make_runner):
 
 
 @pytest.mark.parametrize("action", ["message", "system_mail"])
-def test_tenant_mail_released_late_waits_through_quiet_hours(make_runner, action):
+async def test_tenant_mail_released_late_waits_through_quiet_hours(make_runner, action):
     from datetime import UTC, datetime
 
     runner = make_runner()
@@ -331,12 +331,12 @@ def test_tenant_mail_released_late_waits_through_quiet_hours(make_runner, action
     key = runner.outbox.queue(runner.clock.now, identifier, action, payload)
 
     runner.clock.now += timedelta(seconds=31)
-    list(runner.outbox.release(runner.clock.now, runner._execute))
+    await runner._release_due()
     assert not runner.mail.sent
     morning = datetime.fromisoformat("2026-11-29T08:00:00-08:00").astimezone(UTC)
     assert runner.outbox.next_due() == morning
 
     runner.clock.now = morning
-    list(runner.outbox.release(runner.clock.now, runner._execute))
+    await runner._release_due()
     assert [address for address, _ in runner.mail.sent] == ["tenant-2a@maple-street.test"]
     assert runner.db.execute("SELECT status FROM outbox WHERE id=?", (key,)).fetchone()[0] == "sent"

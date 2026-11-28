@@ -163,3 +163,137 @@ def test_r7_budget_stops_only_the_exhausted_order_before_run_cap(tmp_path):
         assert runner.budget_stop
     finally:
         close(runner)
+
+
+class BlockedEffect:
+    """A synchronous sandbox service whose request can outlive the caller."""
+
+    def __init__(self, loop, accepted):
+        from threading import Event
+
+        self.loop = loop
+        self.started = asyncio.Event()
+        self.unblock = Event()
+        self.accepted = accepted
+        self.calls = []
+        self.lookup_fails = False
+
+    def write(self, key, receipt=True):
+        if not self.calls:
+            self.loop.call_soon_threadsafe(self.started.set)
+            self.unblock.wait(2)
+        self.calls.append(key)
+        return receipt
+
+    def lookup(self, key, receipt=True):
+        if self.lookup_fails:
+            raise OSError("Fixture service unavailable")
+        return receipt if self.accepted and key in self.calls else None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("service", ["mail", "calendar", "bank"])
+@pytest.mark.parametrize("outcome", ["accepted", "absent", "unavailable"])
+async def test_blocked_release_stop_latency_and_settlement(tmp_path, service, outcome, monkeypatch):
+    from datetime import timedelta
+    from time import perf_counter
+
+    from nightsuper.confirmation import message_id
+    from nightsuper.policy import Verdict
+
+    import nightsuper.runner as runner_module
+
+    runner = setup_run(tmp_path, object())
+    effect = BlockedEffect(asyncio.get_running_loop(), outcome == "accepted")
+    effect.lookup_fails = outcome == "unavailable"
+    runner.clock._scheduled.clear()
+    runner.script.sent = lambda *args, **kwargs: None
+    order = runner._open("2A", "plumbing", "non_emergency")
+    runner.dirty.clear()
+    monkeypatch.setattr(runner, "_poll_world", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(runner_module, "evaluate",
+                        lambda *args, **kwargs: Verdict(None, (), release_at=kwargs["now"]))
+    runner.mail.send = lambda message, recipient: effect.write(message["Message-ID"])
+    runner.mail.has_message = lambda key: bool(effect.lookup(key))
+    if service == "mail":
+        action = "dispatch_vendor"
+        payload = dict(vendor_id="rapidflow", not_to_exceed_cents=50000)
+    elif service == "calendar":
+        runner.orders.transition(order, "DISPATCHED")
+        starts = runner.clock.now + timedelta(hours=8)
+        end = starts + timedelta(hours=1)
+        action = "book_visit"
+        payload = dict(slot=dict(start=starts.isoformat(), end=end.isoformat()))
+        runner.calendar.create = runner.calendar.put_event = lambda uid, *args, **kwargs: effect.write(uid)
+        runner.calendar.matches_event = lambda uid, *args: bool(effect.lookup(uid))
+    else:
+        action = "create_pending_payment"
+        payload = dict(invoice_id="fixture-invoice")
+        with runner.db:
+            runner.db.execute("""UPDATE work_orders SET state='INVOICED', vendor_id='rapidflow',
+                quote_cents=9800, cap_cents=50000 WHERE id=?""", (order,))
+            runner.db.execute("""INSERT INTO inputs
+                (id,sha256,raw_path,source,received_at,work_order)
+                VALUES (1,'fixture','unused','fixture',?,?)""", (runner.clock.now.isoformat(), order))
+            runner.db.execute("""INSERT INTO invoices
+                SELECT ?,?,1,id,9800,bank_hash,bank_last4,'verified',NULL
+                FROM contacts WHERE id='rapidflow'""", (payload["invoice_id"], order))
+        receipt = dict(id="fixture-transfer", status="pending", amount_cents=9800,
+                       bank_hash=runner.property.contact("rapidflow").bank_hash)
+        runner.bank.create_pending = lambda *args, **kwargs: effect.write(
+            kwargs.get("idempotency_key", args[1]), receipt)
+        runner.bank.find_payment = lambda key: effect.lookup(key, receipt)
+
+    key = runner.outbox.queue(runner.clock.now, order, action, payload)
+    runner.clock.now += runner.outbox.hold
+    decisions = []
+
+    async def decide(identifier):
+        decisions.append(identifier)
+        if outcome == "absent" and len(decisions) == 1:
+            runner.outbox.queue(runner.clock.now, identifier, action, payload)
+
+    monkeypatch.setattr(runner, "_plan_order", decide)
+
+    def status():
+        return runner.db.execute("SELECT status FROM outbox WHERE id=?", (key,)).fetchone()[0]
+
+    try:
+        task, port = await start(runner)
+        began = perf_counter()
+        await effect.started.wait()
+        async with httpx.AsyncClient(trust_env=False) as client:
+            await stop(client, port)
+        assert perf_counter() - began < 1
+        assert await task == "stopped"
+        assert status() == "in_doubt"
+        assert not effect.calls
+        effect.unblock.set()
+        runner.resume(restore_runtime(runner.db))
+        if outcome == "unavailable":
+            await runner.run()
+            assert status() == "in_doubt"
+            assert runner.orders.get(order)["state"] == "ESCALATED"
+            assert not decisions
+            reason, = [json.loads(row[0])["reason_code"] for row in runner.db.execute(
+                "SELECT data FROM events WHERE kind='owner_action_required'")]
+            assert reason == "release_unconfirmed"
+        else:
+            from nightsuper.runner import RunIncomplete
+
+            with pytest.raises(RunIncomplete):
+                await runner.run()
+            assert status() == ("sent" if outcome == "accepted" else "voided")
+            assert decisions
+        assert len(set(effect.calls)) == len(effect.calls) == (2 if outcome == "absent" else 1)
+        if service == "mail":
+            assert effect.calls[0] == message_id(key)
+        if outcome == "accepted":
+            assert runner.orders.get(order)["state"] == {
+                "mail": "DISPATCHED", "calendar": "SCHEDULED", "bank": "PENDING_PAYMENT",
+            }[service]
+        settled = runner.db.execute("SELECT data FROM events WHERE kind='outbox_settled'").fetchone()
+        assert json.loads(settled[0])["outcome"] == outcome
+    finally:
+        effect.unblock.set()
+        close(runner)

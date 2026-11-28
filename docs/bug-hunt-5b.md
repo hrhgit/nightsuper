@@ -39,3 +39,5 @@ F006 and F026 routed as non-emergency in 5a and 6 with empty hazard lists. In 6b
 ## Disposition
 
 B01 through B15 were confirmed by failing tests or the observed fresh-clone port collision and were fixed. B02 additionally has a Stop/Resume regression. B03's existing independent payment-screen tests now seed a completed visit so they still reach the original checks and assertions. B14 additionally has a browser and HTTP check for the mailbox link. B15 was confirmed in both the normal-message and code-generated-notice paths. B16 remains open for the reason above. [Paid and keyless results](phase5b-validation.md)
+
+**Phase 5c disposition for B16:** Fixed. Stop marks an in-flight release in doubt without waiting for the service. Resume checks for a receipt before advancing the workflow.
