@@ -383,8 +383,12 @@ def check_amounts(amounts, proposed):
         if total not in amounts or amounts[total][0] != "total":
             # A model can give the stated figure where the schema asks for a
             # position. Recover only a uniquely identifiable visible total.
-            matching = [index for index, (role, _, value, _) in amounts.items()
-                        if role == "total" and value == total]
+            stated_totals = {index: value for index, (role, _, value, _) in amounts.items() if role == "total"}
+            matching = [index for index, value in stated_totals.items() if value == total]
+            if not matching:
+                # The schema only accepts whole-number positions. If the reader
+                # supplied a rounded-down figure, the exact source value still wins.
+                matching = [index for index, value in stated_totals.items() if int(value) == total]
             if len(matching) == 1:
                 total, = matching
                 normalized += 1

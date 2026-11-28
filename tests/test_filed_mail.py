@@ -517,9 +517,9 @@ async def test_the_independent_read_can_recover_a_defective_invitation(tmp_path)
 
 @pytest.mark.parametrize("total_reference", [3, 28])
 async def test_multiple_bill_totals_are_checked_by_their_individual_addends(tmp_path, total_reference):
-    lines = ["Sweep $19.00", "Parts $11.00", "Service subtotal $28.00", "Tax $2.50", "Invoiced total $30.50"]
+    lines = ["Sweep $19.25", "Parts $11.00", "Service subtotal $28.25", "Tax $2.50", "Invoiced total $30.75"]
     amounts = [dict(value=value, role=role, evidence=line)
-               for value, role, line in zip([19, 11, 28, 2.50, 30.50],
+               for value, role, line in zip([19.25, 11, 28.25, 2.50, 30.75],
                                             ["item", "item", "total", "item", "total"], lines)]
     response = filed_reading(request_kind="bill_review", amounts=amounts,
                              sums=[dict(total=total_reference, addends=[1, 2]), dict(total=5, addends=[3, 4])])
