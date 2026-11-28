@@ -76,7 +76,7 @@ async def test_s1_with_canned_model_responses_and_real_sandbox(tmp_path):
     try:
         await runner.run()
         assert model.plans == len(CHOICES)
-        assert len(model.reader.requests) == len(READINGS)
+        assert sum(role == "reader" for role, _ in model.reader.requests) == len(READINGS)
         order = db.execute("SELECT * FROM work_orders").fetchone()
         assert order["state"] == "CLOSED"
         assert order["vendor_id"] == "northside"

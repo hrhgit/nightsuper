@@ -71,7 +71,7 @@ def run_scenario(tmp_path):
         try:
             await runner.run()
             assert model.plans == len(steps)
-            assert len(model.reader.requests) == len(readings)
+            assert sum(role == "reader" for role, _ in model.reader.requests) == len(readings)
             order = dict(db.execute("SELECT * FROM work_orders").fetchone())
             invoices = [dict(row) for row in db.execute("SELECT * FROM invoices")]
             payments = [dict(row) for row in db.execute("SELECT * FROM payments")]
