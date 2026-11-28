@@ -30,6 +30,8 @@ class Limits(Spec):
     planner_calls_per_change: int = Field(gt=0)
     quiet_start: time
     quiet_end: time
+    availability_day_start: time
+    availability_day_end: time
     time_zone: str
     order_budget_usd: Decimal
     run_budget_usd: Decimal

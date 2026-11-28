@@ -13,3 +13,5 @@ quiet_end: "08:00"
 time_zone: America/Los_Angeles
 order_budget_usd: "2.25"
 run_budget_usd: "3.00"
+availability_day_start: "08:00"
+availability_day_end: "20:00"

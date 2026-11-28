@@ -54,3 +54,50 @@ async def test_shifted_structured_window_does_not_reach_work_order(tmp_path):
         assert len(events) == 1 and events[0]["rule_ids"] == ["R6"]
     finally:
         close(runner)
+
+
+# Reference time is Monday November 30 at 10:00 in the property's time zone.
+PARSER_CASES = [
+    ("December 1 from 14:00 to 16:00", [("12-01", "14:00", "16:00")]),
+    ("December 1 from 2:00 pm to 4:00 pm", [("12-01", "14:00", "16:00")]),
+    ("Dec 1, 2pm-4pm", [("12-01", "14:00", "16:00")]),
+    ("I am home Tuesday 2-4pm.", [("12-01", "14:00", "16:00")]),
+    ("Tuesday afternoon, 2 to 4pm works.", [("12-01", "14:00", "16:00")]),
+    ("next Tuesday between 2 and 4 pm", [("12-01", "14:00", "16:00")]),
+    ("Tue 14:00-16:00", [("12-01", "14:00", "16:00")]),
+    ("Tue. 9am to noon", [("12-01", "09:00", "12:00")]),
+    ("12/1 2-4pm", [("12-01", "14:00", "16:00")]),
+    ("Thursday after 5pm", [("12-03", "17:00", "20:00")]),
+    ("Thu before noon", [("12-03", "08:00", "12:00")]),
+    ("Thursday after 5", [("12-03", "17:00", "20:00")]),
+    ("Tuesday 2-4", [("12-01", "14:00", "16:00")]),
+    ("Tuesday 8-10", []),
+    ("tomorrow morning", []),
+    ("afternoons", []),
+    ("any time", []),
+    ("tomorrow afternoon works, or any time Thursday evening", []),
+    ("I can do 2pm-4pm", []),
+    ("2026-12-01 from 08:00 to 10:00", [("12-01", "08:00", "10:00")]),
+    ("December 1 from 05:00 to 08:00 Pacific", [("12-01", "05:00", "08:00")]),
+    ("Tuesday 2–4pm", [("12-01", "14:00", "16:00")]),
+    ("2pm to 4pm on December 1", [("12-01", "14:00", "16:00")]),
+    ("Tuesday 2pm to 4pm Eastern", []),
+    ("I'm not home Tuesday 2-4pm", []),
+    ("Tuesday 4-2pm", []),
+    ("February 30 from 2pm to 4pm", []),
+    ("13/1 2-4pm", []),
+    ("Tuesday before 8am", []),
+    ("Tuesday after 8pm", []),
+    ("I'm home Tuesday afternoon, 2 to 4pm works, or Thursday after 5.",
+     [("12-01", "14:00", "16:00"), ("12-03", "17:00", "20:00")]),
+    ("Monday 2-4pm", [("12-07", "14:00", "16:00")]),
+]
+
+
+@pytest.mark.parametrize(("phrase", "expected"), PARSER_CASES)
+def test_explicit_availability_phrasing(phrase, expected):
+    from nightsuper.availability import parse_windows
+
+    now = datetime(2026, 11, 30, 10, tzinfo=NOW.tzinfo)
+    assert [(slot.start.strftime("%m-%d"), slot.start.strftime("%H:%M"),
+             slot.end.strftime("%H:%M")) for slot in parse_windows(phrase, now)] == expected

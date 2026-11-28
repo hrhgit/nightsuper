@@ -282,7 +282,10 @@ class Runner:
         fields["sender_id"] = sender["id"] if sender else None
         local_now = self.clock.now.astimezone(PROPERTY_TZ)
         if sender and sender["role"] == "tenant" and reading.time_windows:
-            verified = corroborate_windows(incoming.text, local_now, reading.time_windows)
+            verified = corroborate_windows(
+                incoming.text, local_now, reading.time_windows,
+                day_start=self.limits.availability_day_start, day_end=self.limits.availability_day_end,
+            )
             if len(verified) != len(reading.time_windows):
                 fields["time_windows"] = [window.model_dump(mode="json") for window in verified]
                 fields["needs_clarification"] = fields["needs_clarification"] or not verified

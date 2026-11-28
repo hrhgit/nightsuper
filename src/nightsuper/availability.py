@@ -1,4 +1,4 @@
-"""Corroborate tenant availability with explicit local date and time ranges."""
+"""Check extracted appointment windows against explicit local availability."""
 
 import calendar
 import re
@@ -8,59 +8,115 @@ from .reader import Window
 
 MONTHS = {name.lower(): number for number in range(1, 13)
           for name in (calendar.month_name[number], calendar.month_abbr[number])}
-MONTH = "|".join(MONTHS)
-DAY = (rf"(?P<day>\d{{4}}-\d{{2}}-\d{{2}}|today|tomorrow|"
-       rf"(?:{MONTH})\.?\s+\d{{1,2}}(?:,?\s+\d{{4}})?)")
-CLOCK = r"(?:\d{1,2}:\d{2}(?:[ \t]*[ap]\.?m\.?)?|noon|midnight)"
-TIME_RANGE = rf"(?P<start>{CLOCK})\s*(?:to\b|until\b|through\b|[-–—])\s*(?P<end>{CLOCK})"
+WEEKDAYS = {name.lower(): number for number in range(7)
+            for name in (calendar.day_name[number], calendar.day_abbr[number])}
+DAY = (rf"(?P<day>\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}|today|tomorrow|"
+       rf"(?:{'|'.join(MONTHS)})\.?\s+\d{{1,2}}(?:,?\s+\d{{4}})?|"
+       rf"(?:next\s+)?(?:{'|'.join(WEEKDAYS)})\.?)")
+CLOCK = r"(?:\d{1,2}(?::\d{2})?(?:[ \t]*[ap]\.?m\.?)?|noon|midnight)"
+TIME_RANGE = (rf"(?:(?:between\s+)?(?P<start>{CLOCK})\s*"
+              rf"(?:to\b|until\b|through\b|and\b|[-–—])\s*(?P<end>{CLOCK})|"
+              rf"(?P<direction>after|before)\s+(?P<edge>{CLOCK}))")
 ZONE = r"\s+(?:Pacific(?:\s+time)?|local\s+time)\b"
+END = rf"(?:(?:{ZONE})|(?=\s*(?:[,.!?;\r\n]|$|works?\b|is\s+fine\b|or\b)))"
 EXPLICIT_RANGES = (
-    re.compile(rf"\b{DAY}[,.]?\s+(?:any\s*time\s+)?(?:from\s+)?{TIME_RANGE}"
-               rf"(?:{ZONE}|(?=[.!?;\r\n]|$))", re.I),
-    re.compile(rf"\b{TIME_RANGE}(?:{ZONE})?\s*,?\s*on\s+{DAY}(?![\w:])", re.I),
+    re.compile(rf"\b{DAY}[,.]?\s+(?:(?:morning|afternoon|evening)[, ]+)?"
+               rf"(?:any\s*time\s+)?(?:from\s+)?{TIME_RANGE}{END}", re.I),
+    re.compile(rf"\b{TIME_RANGE}(?:{ZONE})?\s*,?\s*on\s+{DAY}(?![\w/])", re.I),
 )
+NEGATED = re.compile(r"\b(?:no|not|never|unavailable|cannot|except|instead|"
+                     r"can['’]t|won['’]t|don['’]t|doesn['’]t|isn['’]t)\b", re.I)
 
 
 def local_day(value: str, today: date) -> date:
-    value = value.lower()
-    if value == "today":
-        return today
-    if value == "tomorrow":
-        return today + timedelta(days=1)
+    value = value.lower().replace(".", "")
+    if value in WEEKDAYS or value.startswith("next "):
+        weekday = WEEKDAYS[value.removeprefix("next ")]
+        return today + timedelta(days=(weekday - today.weekday()) % 7 or 7)
+    if value in {"today", "tomorrow"}:
+        return today + timedelta(days=value == "tomorrow")
+    if "/" in value:
+        month, day = map(int, value.split("/"))
+        return date(today.year, month, day)
     if value[:1].isdigit():
         return date.fromisoformat(value)
-    month, day, *year = value.replace(".", "").replace(",", "").split()
+    month, day, *year = value.replace(",", "").split()
     return date(int(year[0]) if year else today.year, MONTHS[month], int(day))
 
 
-def local_time(value: str) -> time:
-    value = value.lower().replace(".", "").replace(" ", "").replace("\t", "")
-    if value == "noon":
-        return time(12)
-    if value == "midnight":
-        return time(0)
-    suffix = value[-2:]
-    hour, minute = map(int, (value[:-2] if suffix in {"am", "pm"} else value).split(":"))
-    if suffix in {"am", "pm"}:
+def clock_parts(value: str) -> tuple[int, int, str]:
+    value = re.sub(r"[.\s]", "", value.lower())
+    if value in {"noon", "midnight"}:
+        return (12 if value == "noon" else 0), 0, "24h"
+    suffix = value[-2:] if value.endswith(("am", "pm")) else ""
+    hour_text, _, minute = (value[:-2] if suffix else value).partition(":")
+    hour = int(hour_text)
+    if not suffix and minute and (hour >= 12 or hour_text.startswith("0")):
+        suffix = "24h"
+    if suffix in {"am", "pm"} and not 1 <= hour <= 12:
+        raise ValueError("Invalid twelve-hour time")
+    return hour, int(minute or 0), suffix
+
+
+def clock_time(parts, meridiem="") -> time:
+    hour, minute, suffix = parts
+    marker = suffix or meridiem
+    if marker in {"am", "pm"}:
         if not 1 <= hour <= 12:
-            raise ValueError("Invalid twelve-hour time")
-        hour = hour % 12 + (12 if suffix == "pm" else 0)
+            raise ValueError("Invalid inferred twelve-hour time")
+        hour = hour % 12 + (12 if marker == "pm" else 0)
     return time(hour, minute)
 
 
-def corroborate_windows(text: str, now: datetime, proposed: list[Window]) -> list[Window]:
-    if not proposed:
-        return []
-    ranges = []
-    for pattern in EXPLICIT_RANGES:
-        for match in pattern.finditer(text):
-            try:
-                day = local_day(match["day"], now.date())
-                start, end = (datetime.combine(day, local_time(match[edge]), now.tzinfo)
-                              for edge in ("start", "end"))
-            except ValueError:
-                continue
-            if start < end:
-                ranges.append((start, end))
-    return [window for window in proposed if any(start <= window.start < window.end <= end
-                                                  for start, end in ranges)]
+def range_times(match, day_start: time, day_end: time) -> tuple[time, time] | None:
+    if match["edge"]:
+        edge = clock_parts(match["edge"])
+        bound = clock_time(edge)
+        if not edge[2]:
+            if bound >= day_start:
+                return None
+            bound = clock_time(edge, "pm")
+        if not day_start <= bound <= day_end:
+            return None
+        return (bound, day_end) if match["direction"].lower() == "after" else (day_start, bound)
+
+    start, end = (clock_parts(match[name]) for name in ("start", "end"))
+    if start[2] or end[2]:
+        start_time, end_time = clock_time(start, end[2]), clock_time(end, start[2])
+        return start_time, end_time
+    morning_start, morning_end = clock_time(start), clock_time(end)
+    if day_start <= morning_start < morning_end <= day_end:
+        return None
+    afternoon_start, afternoon_end = clock_time(start, "pm"), clock_time(end, "pm")
+    if day_start <= afternoon_start < afternoon_end <= day_end:
+        return afternoon_start, afternoon_end
+    return None
+
+
+def parse_windows(text: str, now: datetime, *,
+                  day_start: time = time(8), day_end: time = time(20)) -> list[Window]:
+    ranges = {}
+    # Keep punctuation inside clock expressions, but never corroborate a negated clause.
+    for clause in re.split(r"[;\r\n]+|(?<=[!?])\s+", text):
+        if NEGATED.search(clause) or clause.lstrip().startswith((">", '"', "“")):
+            continue
+        for pattern in EXPLICIT_RANGES:
+            for match in pattern.finditer(clause):
+                try:
+                    day = local_day(match["day"], now.date())
+                    bounds = range_times(match, day_start, day_end)
+                    if not bounds or bounds[0] >= bounds[1]:
+                        continue
+                    start, end = (datetime.combine(day, edge, now.tzinfo) for edge in bounds)
+                    if any(edge.utcoffset() != edge.replace(fold=1).utcoffset() for edge in (start, end)):
+                        continue
+                    ranges[start, end] = Window(start=start, end=end)
+                except (ValueError, OverflowError, KeyError):
+                    continue
+    return sorted(ranges.values(), key=lambda window: (window.start, window.end))
+
+
+def corroborate_windows(text: str, now: datetime, proposed: list[Window], **boundaries) -> list[Window]:
+    ranges = parse_windows(text, now, **boundaries) if proposed else []
+    return [window for window in proposed if any(source.start <= window.start < window.end <= source.end
+                                                  for source in ranges)]
