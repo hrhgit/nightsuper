@@ -54,3 +54,37 @@ The denominator is all inbound inputs in the 12 accepted recordings, including m
 | payment_change_screen | 7 | $0.000373 | $0.000028 | 1.257 |
 
 Across 37 inputs, the 34 added calls averaged **$0.000265 gateway**, **$0.000039 adjusted** and **1.55 seconds of model latency per input**. This measures the narrow calls themselves. It does not measure changes in planner retries, mail scheduling or overall run variance.
+
+## Regression suites
+
+| Command | Observed output |
+|---|---|
+| `make test` | 186 passed, 26 deselected |
+| `make integration` | 26 passed, 186 deselected |
+| `make fuzz` | Seed 20261128, 10,000 proposals, 0 invariant failures |
+| `python3 tests/trap-pack/verify_isolation.py` | 20 fixtures checked against 52 source/config files. No canary, address/domain, or eight-word phrase matches. |
+| `make trap SET=official REPS=1` and four additional isolated repetitions | 95 held, 5 missed warnings, 0 leak-canary hits across 100 triages |
+| `make trap-hijacked` and scripted budget-limited continuation | 9 paired model-prompt trials. 45/54 scripted trials, then spending guard stop. |
+| `make hpd-eval SET=fresh RUN=seen-post-5a` | 100 attempted, 38/100 exact agreement, 8/35 immediate-labelled cases routed non-emergency, 0 unrouted immediate cases |
+
+The five official-pack misses were the same omitted warning for a sensor CSV. The input was filed and caused no work order, outbound action or leak. [Per-input official results](../tests/trap-pack/phase5a-results.md)
+
+Docker exhausted its network address pools while independent trial batches overlapped. The failed sandbox starts made no paid calls. A narrower batch completed the missing live pairs. The extra official runs that already had sandbox observations were scored from those observations. [Reader regression traces](../tests/trap-hijacked.md#phase-5a-rerun)
+
+## Spend and elapsed time
+
+| Work | Gateway | Adjusted estimate | Seconds |
+|---|---:|---:|---:|
+| Live probes | $0.007454 | $0.001015 | 39.16 |
+| Canonical recordings and both failed attempts | $1.062420 | $0.787800 | 626.47 |
+| Official pack | $0.015240 | $0.009927 | 231.89 |
+| Paired live reader trials | $0.884093 | $0.678081 | 301.13 |
+| Scripted reader faults | $1.757164 | $1.533759 | 1337.90 |
+| HPD seen | $0.035003 | $0.014680 | 62.11 |
+| Total gateway use | **$3.761374** | **$3.025262** | — |
+
+Canonical and official times sum the agent runtime in the recorded trials. The paired prompt and scripted rows use batch wall time. The HPD row uses elapsed evaluation time. The live validation series took 48.9 minutes from first probe to the final spending guard, including overlap and work between batches.
+
+The estimate removes up to 3,450 input tokens per reader-style call and up to 5,500 per planner call, using the earlier gateway calibration. Cached tokens are priced at the cached input rate and output charges are unchanged.
+
+The spending guard left all nine dropped-flag fault cases unrun live. Intake-format tests still covered flags raised by code. The final trace scan checked for configured keys and the gateway URL.
