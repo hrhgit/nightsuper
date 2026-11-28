@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, time
 import json
 from zoneinfo import ZoneInfo
 
@@ -145,3 +145,15 @@ async def test_explicit_hours_outside_the_day_defaults_still_need_independent_co
     assert await corroborate_windows(confirmed, text, NOW, [window]) == [window]
     assert await corroborate_windows(declined, text, NOW, [window]) == []
     assert "can start earlier or end later" in confirmed.requests[0][1]["system"]
+
+
+@pytest.mark.parametrize("separator", ["; ", "\n", "\n\n"])
+async def test_vendor_window_inherits_a_separate_zone_declaration(separator):
+    from nightsuper.availability import verified_vendor_offer
+
+    body = "February 18 from 14:00 to 15:00." + separator + "Time zone: Eastern"
+    intended = Window.model_validate(dict(start="2027-02-18T11:00:00-08:00", end="2027-02-18T12:00:00-08:00"))
+    wrong = Window.model_validate(dict(start="2027-02-18T14:00:00-08:00", end="2027-02-18T15:00:00-08:00"))
+    result, _ = await verified_vendor_offer(FakeModel(), body, NOW, [intended, wrong],
+                                            day_start=time(8), day_end=time(20))
+    assert result == [intended.model_dump(mode="json")]

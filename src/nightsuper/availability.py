@@ -35,6 +35,10 @@ ZONE_TOKEN = (
     rf"\b(?:[a-z]+(?:/[a-z_+-]+)+|{'|'.join(NAMED_ZONES)}|{'|'.join(OFFSETS)})\b)"
 )
 ZONES = re.compile(ZONE_TOKEN, re.I)
+ZONE_DECLARATION = re.compile(
+    rf"\b(?:time\s*zone|timezone)\s*(?::|=|is\b)?\s*(?P<declared>{ZONE_TOKEN})"
+    rf"|(?P<named>{ZONE_TOKEN})\s+time\b", re.I,
+)
 ZONE = rf"\s+(?:{ZONE_TOKEN}(?:\s+time)?|local\s+time)\b"
 END = rf"(?:{ZONE}|(?=\s*(?:[,.!?;\r\n]|$|works?\b|is\s+fine\b|or\b)))"
 EXPLICIT_RANGES = (
@@ -137,15 +141,17 @@ def parse_windows(text: str, now: datetime, *,
 
 
 def window_spans(text, now, day_start, day_end, *, explicit_offer=False):
-    for segment in re.finditer(r"[^;\r\n]+", text):
-        clause = segment.group()
-        if clause.lstrip().startswith(">"):
-            continue
+    clauses = [(segment.group(), line.start() + segment.start())
+               for line in re.finditer(r"[^\r\n]+", text) if not line.group().lstrip().startswith(">")
+               for segment in re.finditer(r"[^;]+", line.group())]
+    declared = [match["declared"] or match["named"]
+                for clause, _ in clauses for match in ZONE_DECLARATION.finditer(clause)]
+    for clause, offset in clauses:
         labels = [item.group() for item in ZONES.finditer(clause)]
         zone = now.tzinfo
         if explicit_offer:
             try:
-                mentioned = {resolve_zone(label) for label in labels}
+                mentioned = {resolve_zone(label) for label in (labels or declared)}
             except (ValueError, ZoneInfoNotFoundError):
                 continue
             if len(mentioned) > 1:
@@ -168,7 +174,7 @@ def window_spans(text, now, day_start, day_end, *, explicit_offer=False):
                     window = Window(start=start, end=end)
                 except (ValueError, OverflowError, KeyError):
                     continue
-                yield window, segment.start() + match.start(), segment.start() + match.end()
+                yield window, offset + match.start(), offset + match.end()
 
 
 class VendorWindowDisposition(Spec):
