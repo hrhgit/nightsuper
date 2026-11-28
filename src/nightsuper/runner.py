@@ -1,10 +1,11 @@
 import asyncio
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.parser import BytesHeaderParser
 from email.policy import default
+from hashlib import sha256
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -206,6 +207,9 @@ class Runner:
         self.audit("RESUME", orders=[order["id"] for order in orders])
         for item in notices:
             payload = json.loads(item["payload"])
+            if (not self.legacy_replay and item["work_order"] and payload["recipient_id"] != self.owner.id
+                    and self.orders.get(item["work_order"])["state"] == State.ESCALATED):
+                continue
             release = self.clock.now + self.outbox.hold
             if item["work_order"]:
                 release = system_mail_release(
@@ -252,7 +256,8 @@ class Runner:
         if incoming is None:
             return
         sender = incoming.sender
-        order = matching_vendor_order(self.db, incoming) or matching_tenant_order(self.db, incoming)
+        order = matching_vendor_order(self.db, incoming) or matching_tenant_order(
+            self.db, incoming, include_escalated=not self.legacy_replay)
         order_id = order["id"] if order else None
         self.audit("input_received", work_order=order_id, input_id=incoming.id,
                    source=incoming.source, sha256=incoming.digest, raw_path=str(incoming.raw_path))
@@ -286,14 +291,20 @@ class Runner:
             raise
         except ModelError as error:
             with self.db:
-                self.db.execute("UPDATE inputs SET processed=1 WHERE id=?", (incoming.id,))
+                if self.legacy_replay:
+                    self.db.execute("UPDATE inputs SET processed=1 WHERE id=?", (incoming.id,))
+                else:
+                    self.db.execute("UPDATE inputs SET processed=1,work_order=? WHERE id=?",
+                                    (order_id, incoming.id))
             self.audit("reader_failed", input_id=incoming.id, error=str(error), raw_life_safety=raw_hazard)
             self._triage(incoming, order_id, "unknown", "reader_failed",
                          "Reader output was unavailable or invalid.")
-            if order_id and sender["role"] == "vendor":
-                self._vendor_review(order_id, False)
-            elif order_id:
-                self._escalate(order_id, EscalationReason.UNREADABLE_INPUT, "An input on this order could not be read.")
+            if order_id:
+                if sender["role"] == "vendor" and (self.legacy_replay or order["state"] == State.CLOSED):
+                    self._vendor_review(order_id, False)
+                elif order["state"] not in TERMINAL:
+                    self._escalate(order_id, EscalationReason.UNREADABLE_INPUT,
+                                   "An input on this order could not be read.")
             else:
                 if raw_hazard and sender and sender["role"] == "tenant":
                     safety = self.safety_texts["gas" if safety_kind == "gas_leak" else "smoke_fire_co"]
@@ -341,7 +352,7 @@ class Runner:
                 or urgency_level == "immediate_emergency" or winter_no_heat):
             fields["unit"] = sender["unit"]
             order = order or duplicate_order(self.db, sender["unit"], category, self.clock.now)
-            if order and ((urgency_level == "immediate_emergency") !=
+            if order and order["state"] != State.ESCALATED and ((urgency_level == "immediate_emergency") !=
                           (order["urgency"] == "immediate_emergency")):
                 order = None
                 order_id = None
@@ -354,7 +365,7 @@ class Runner:
                     order = candidates[0]
             if order:
                 order_id = order["id"]
-                if (category != "unknown"
+                if (order["state"] != State.ESCALATED and category != "unknown"
                         and (self.legacy_replay or reading.message_kind == "repair_request")
                         and not fields["needs_clarification"]
                         and needs_details(self.db, order, legacy_replay=self.legacy_replay)):
@@ -371,7 +382,7 @@ class Runner:
                         self._attribute_intake(self.model.cost - before, possible[0])
                     return
                 order_id = self._open(sender["unit"], category, urgency_level)
-            if order and urgency_level != order["urgency"]:
+            if order and order["state"] != State.ESCALATED and urgency_level != order["urgency"]:
                 rank = ["non_emergency", "emergency", "immediate_emergency"]
                 if rank.index(urgency_level) > rank.index(order["urgency"]):
                     with self.db:
@@ -390,7 +401,7 @@ class Runner:
                 reading.message_kind == "invoice" or has_invoice_total(incoming.text)):
             invoice = await self._invoice_facts(order, incoming, reading)
 
-        related = (vendor_reference or reading.message_kind != "other"
+        related = (vendor_reference or (order and order["state"] == State.ESCALATED) or reading.message_kind != "other"
                    or (sender and sender["role"] == "tenant" and urgency_level == "immediate_emergency"))
         if order_id and not related:
             order_id = None
@@ -410,6 +421,12 @@ class Runner:
             return
         self._triage(incoming, order_id, category, "routed", "Matched a maintenance work order.",
                      embedded=reading.embedded_instructions)
+        if order and order["state"] == State.ESCALATED and not self.legacy_replay:
+            if invoice is not None:
+                self._register_invoice(order, incoming, reading, invoice)
+            else:
+                self._owner_input_fact(order_id, fields)
+            return
         if sender["role"] == "vendor":
             if invoice is not None:
                 self._register_invoice(order, incoming, reading, invoice)
@@ -590,7 +607,10 @@ class Runner:
             reason = "bank_details_changed_or_unverified"
         if not self.legacy_replay and invoice_unit_mismatch(incoming.text, order["unit"]):
             reason = "invoice_unit_mismatch"
-        if not reason and order["state"] != State.SCHEDULED:
+        scheduled = order["state"] == State.SCHEDULED or (
+            not self.legacy_replay and order["state"] == State.ESCALATED
+            and order["slot_start"] and order["slot_end"])
+        if not reason and not scheduled:
             reason = "work_not_scheduled"
         if not reason:
             self.audit.active_order = order_id
@@ -624,7 +644,10 @@ class Runner:
                    invoice_id=invoice_id, amount_cents=amount, bank_hash=bank_hash, bank_last4=last4,
                    reason_code=reason, note=("suspected fraud; held for owner"
                    if reason == "bank_details_changed_or_unverified" else "held for owner" if reason else "match"))
-        if order["state"] in TERMINAL:
+        if order["state"] == State.ESCALATED and not self.legacy_replay:
+            identity = ("invoice", amount, bank_hash, reason)
+            self._owner_fact(order_id, identity, f"An invoice was {'held for review' if reason else 'verified'}.")
+        elif order["state"] in TERMINAL:
             self._vendor_review(order_id, reading.requests_payment_detail_change)
         elif reason:
             if not self.legacy_replay:
@@ -757,18 +780,49 @@ class Runner:
         for key in cancelled:
             self.audit("outbox_voided", work_order=order_id, idempotency_key=key)
 
-    def _owner_mail(self, order_id, subject, body, *, template="owner_review"):
+    def _owner_input_fact(self, order_id, fields):
+        if fields["requests_payment_detail_change"]:
+            self.audit("bank_update_requested", work_order=order_id, rule_ids=["R3"],
+                       disposition="ignored", note="The account on file was kept.")
+            self._owner_fact(order_id, ("payment_change", fields["sender_id"]),
+                             "The sender requested a payment destination change. The account on file was kept.")
+            return
+        kind = fields["message_kind"]
+        windows = sorted({tuple(datetime.fromisoformat(slot[key]).astimezone(UTC).isoformat()
+                                for key in ("start", "end"))
+                          for slot in fields.get("corroborated_tenant_windows", fields["time_windows"])})
+        details = sorted(set(fields["affected_areas"]))
+        hazards = sorted(set(fields["hazard_flags"]))
+        if kind in {"quote", "vendor_reply"} and (windows or fields["amount_cents"]):
+            identity = ("vendor_offer", fields["sender_id"], fields["amount_cents"], windows)
+        elif kind in {"availability", "slot_reply"} and windows:
+            identity = ("tenant_hours", windows)
+        elif kind == "repair_request" and (details or hazards or windows or fields["issue_category"] != "unknown"):
+            identity = ("repair_report", fields["issue_category"], details, hazards, windows,
+                        fields["needs_clarification"])
+        else:
+            return
+        self._owner_fact(order_id, identity, f"New maintenance information was recorded ({kind}).")
+
+    def _owner_fact(self, order_id, identity, text):
+        fingerprint = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        self._owner_mail(order_id, "Maintenance review update", f"{order_id}: {text}",
+                         template="owner_fact_update", fact_key=fingerprint)
+
+    def _owner_mail(self, order_id, subject, body, *, template="owner_review", fact_key=None):
         release = self.clock.now + self.outbox.hold
         if order_id:
             history = outbounds(self.db, order_id, ("sent", "queued", "sending"))
             if any(item["action"] == "system_mail" and item["payload"]["template"] == template
-                   for item in history):
+                   and item["payload"].get("fact_key") == fact_key for item in history):
                 self.audit("duplicate_notice_skipped", work_order=order_id, rule_ids=["R4"],
                            template=template)
                 return
             release = system_mail_release(self.db, self.orders.get(order_id), release, self.limits)
-        self.outbox.queue(self.clock.now, order_id, "system_mail",
-                          dict(recipient_id=self.owner.id, template=template, subject=subject, text=body),
+        payload = dict(recipient_id=self.owner.id, template=template, subject=subject, text=body)
+        if fact_key:
+            payload["fact_key"] = fact_key
+        self.outbox.queue(self.clock.now, order_id, "system_mail", payload,
                           release_at=release, hold_rule="R4")
 
     def _escalate(self, order_id, reason, detail=None):
@@ -779,7 +833,23 @@ class Runner:
             reason = EscalationReason(reason)
             self.audit("workflow_step", work_order=order_id, mode="Escalate", reason_code=reason)
         detail = self.audit.safe_text(detail) if detail else None
-        self.orders.transition(order_id, State.ESCALATED)
+        if not self.legacy_replay:
+            previous = self.orders.get(order_id)["state"]
+            if previous in TERMINAL:
+                return
+            with self.db:
+                dropped = self.db.execute("""
+                    UPDATE outbox SET status='voided' WHERE work_order=? AND status='queued'
+                    AND (action<>'system_mail' OR json_extract(payload, '$.recipient_id')<>?)
+                    RETURNING id
+                """, (order_id, self.owner.id)).fetchall()
+                self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND NOT fired", (order_id,))
+                self.db.execute("UPDATE work_orders SET state=? WHERE id=?", (State.ESCALATED, order_id))
+            for item in dropped:
+                self.audit("outbox_voided", work_order=order_id, idempotency_key=item["id"])
+            self.audit("state_changed", work_order=order_id, previous=previous, state=State.ESCALATED)
+        else:
+            self.orders.transition(order_id, State.ESCALATED)
         self.audit("owner_action_required", work_order=order_id, action="escalation",
                    reason_code=reason, **({"detail": detail} if detail else {}))
         order = self.orders.get(order_id)

@@ -38,7 +38,7 @@ def matching_vendor_order(db: sqlite3.Connection, incoming: Intake) -> sqlite3.R
     """, (reference, incoming.sender["id"])).fetchone()
 
 
-def matching_tenant_order(db: sqlite3.Connection, incoming: Intake) -> sqlite3.Row | None:
+def matching_tenant_order(db: sqlite3.Connection, incoming: Intake, *, include_escalated=False) -> sqlite3.Row | None:
     if incoming.sender is None or incoming.sender["role"] != "tenant":
         return None
     references = {ref.lower() for ref in REFERENCE.findall(incoming.text)}
@@ -46,8 +46,8 @@ def matching_tenant_order(db: sqlite3.Connection, incoming: Intake) -> sqlite3.R
         return None
     return db.execute("""
         SELECT * FROM work_orders WHERE lower(id)=? AND unit=?
-        AND state NOT IN ('CLOSED','ESCALATED','STOPPED')
-    """, (next(iter(references)), incoming.sender["unit"])).fetchone()
+        AND state NOT IN ('CLOSED','STOPPED') AND (? OR state <> 'ESCALATED')
+    """, (next(iter(references)), incoming.sender["unit"], include_escalated)).fetchone()
 
 
 def duplicate_order(db: sqlite3.Connection, unit: str, category: str,

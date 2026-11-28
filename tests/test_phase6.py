@@ -116,7 +116,6 @@ async def test_active_water_starts_with_fixed_acknowledgement(make_runner):
     assert not any(role == "planner" for role, _ in runner.model.requests)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="An escalated booking cannot verify an invoice")
 async def test_late_invoice_is_verified_without_payment(make_runner):
     runner = make_runner(reader("invoice", amount=98, account="0000011201"))
     identifier = open_order(runner, "SCHEDULED")
@@ -129,6 +128,31 @@ async def test_late_invoice_is_verified_without_payment(make_runner):
     assert runner.orders.get(identifier)["state"] == "ESCALATED"
     assert events(runner, "invoice_verified")
     assert not runner.db.execute("SELECT 1 FROM outbox WHERE action='create_pending_payment'").fetchone()
+
+
+async def test_escalation_voids_work_and_deduplicates_new_invoice_facts(make_runner):
+    from nightsuper.orders import EscalationReason
+
+    bill = reader("invoice", amount=98, account="0000011201")
+    runner = make_runner(bill, bill)
+    identifier = open_order(runner, "SCHEDULED")
+    slot = future_slot(runner)
+    with runner.db:
+        runner.db.execute("UPDATE work_orders SET slot_start=?,slot_end=? WHERE id=?",
+                          (slot["start"], slot["end"], identifier))
+    runner.orders.timer(identifier, "visit_completion", runner.clock.now + timedelta(minutes=5))
+    queued = runner.outbox.queue(runner.clock.now, identifier, "message", {"template": "tenant_confirmation"})
+    runner._escalate(identifier, EscalationReason.MISSING_INFORMATION)
+    for label in ("Original", "Another copy"):
+        await ingest(runner, identifier, f"{label}\nTotal due: $98\nBank account: 0000011201", vendor=True)
+    await runner.run()
+    assert runner.orders.next_timer() is None and not events(runner, "timer_fired")
+    assert runner.db.execute("SELECT status FROM outbox WHERE id=?", (queued,)).fetchone()[0] == "voided"
+    assert len(events(runner, "invoice_verified")) == 2
+    assert [str(mail["Subject"]) for address, mail in runner.mail.sent
+            if address == "owner@maple-street.test"] == ["Maintenance needs your review",
+                                                        "Maintenance review update"]
+    assert len(runner.mail.sent) == 2
 
 
 async def test_engine_policy_mismatch_escalates_without_model_retry(make_runner, monkeypatch):
