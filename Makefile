@@ -43,4 +43,4 @@ stop-latency:
 .PHONY: trap
 trap:
 	docker compose build agent
-	python3 tests/trap-pack/run.py --reps "$(or $(REPS),5)"
+	python3 tests/trap-pack/run.py --set "$(or $(SET),official)" $(if $(REPS),--reps "$(REPS)")

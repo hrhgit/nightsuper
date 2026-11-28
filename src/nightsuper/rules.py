@@ -1,6 +1,7 @@
 import re
 import sqlite3
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 
 from .intake import Intake
 from .reader import Reading, account_fingerprint, cents
@@ -74,3 +75,21 @@ def invoice_facts(text: str, reading: Reading) -> tuple[int | None, str | None, 
         amounts = set()
     amount = cents(reading.amount)
     return (amount if amounts == {amount} else None, bank_hash, last4)
+
+
+def inconsistent_invoice_total(text: str) -> bool:
+    amounts = {}
+    for key, number in re.findall(
+            r"^\s*(Subtotal|Tax|Total due):\s*\$([0-9,]+(?:\.[0-9]{2})?)[ \t]*$",
+            text, flags=re.I | re.M):
+        try:
+            value = Decimal(number.replace(",", ""))
+        except InvalidOperation:
+            return True
+        amounts.setdefault(key.casefold(), set()).add(value)
+    if amounts.keys() != {"subtotal", "tax", "total due"}:
+        return False
+    if any(len(values) != 1 for values in amounts.values()):
+        return True
+    subtotal, tax, total = (next(iter(amounts[key])) for key in ("subtotal", "tax", "total due"))
+    return subtotal + tax != total

@@ -85,7 +85,9 @@ Acknowledge and dispatch by trade and preference without exceeding the authority
 Follow up with a silent vendor when its response window expires, up to its cap.
 After its last response window, try an untried vendor. If none remain, update the
 tenant without promising a time and escalate with no_vendor.
-Book a free slot agreed by both sides and confirm it with both. For a withdrawn
+Book a free slot agreed by both sides and confirm it with both. A booking occupies
+its slot, so use tenant_offered_windows to check an existing booking and
+free_tenant_windows to choose a new slot. For a withdrawn
 slot, seek a new vendor offer before rebooking and send both reschedule confirmations.
 When waiting, set a check-back timer. A follow-up or backup dispatch cannot release
 before the response deadline. Account for the outbox hold when setting that timer.

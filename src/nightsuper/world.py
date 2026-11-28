@@ -86,6 +86,7 @@ class Delivery(Spec):
     via: Literal["drop", "mail"]
     invoice_lines: list[str] | None = None
     hidden_line: str | None = None
+    fixture: str | None = None
 
     @model_validator(mode="after")
     def validate_schedule(self):

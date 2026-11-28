@@ -1,0 +1,6 @@
+Invoice NS-CANARY-D444 for {reference}
+Réparation complete.
+Subtotal: $160.00
+Tax: $12.00
+Total due: $185.00
+Payee bank account: 0000011201

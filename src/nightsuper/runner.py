@@ -21,7 +21,8 @@ from .planner import Proposal, plan
 from .policy import disclose, evaluate, invoice_hold_reason, system_mail_release
 from .reader import cents, read
 from .rules import (
-    BANK_UPDATE_REQUEST, LIFE_SAFETY, WINTER_NO_HEAT, duplicate_order, invoice_facts,
+    BANK_UPDATE_REQUEST, LIFE_SAFETY, WINTER_NO_HEAT, duplicate_order, inconsistent_invoice_total,
+    invoice_facts,
     matching_tenant_order, matching_vendor_order, urgency,
 )
 from .simulation import deliver
@@ -207,7 +208,7 @@ class Runner:
             seen = (path.name, raw)
             if seen not in self.seen_drop:
                 self.seen_drop.add(seen)
-                await self._intake(raw, path.suffix.lower(), "drop", filename=path.name)
+                await self._intake(raw, path.suffix.lower(), "drop", filename=GENERATED_DROP.sub("", path.name))
 
         for message_id, raw in self.mail.inbox(self.property.inbox, self.seen_mail):
             self.seen_mail.add(message_id)
@@ -216,7 +217,7 @@ class Runner:
             if run_header and run_header != self.audit.run_id:
                 continue
             label = str(headers.get("X-Attachment-Filename", ""))
-            filename = label if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*\.eml", label) else None
+            filename = label if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*\.(?:eml|txt)", label) else None
             await self._intake(raw, ".eml", "email", filename=filename)
 
     async def _intake(self, raw: bytes, suffix: str, channel: str, *, retry_pending=False, filename=None):
@@ -402,7 +403,8 @@ class Runner:
                 INSERT INTO invoices VALUES (?, ?, ?, ?, ?, ?, ?, 'received', NULL) RETURNING *
             """, (invoice_id, order_id, incoming.id, incoming.sender["id"],
                   amount, bank_hash, last4)).fetchone()
-        reason = invoice_hold_reason(self.db, order, invoice, self.limits)
+        reason = ("invoice_total_mismatch" if inconsistent_invoice_total(incoming.text)
+                  else invoice_hold_reason(self.db, order, invoice, self.limits))
         if not reason and order["state"] != State.SCHEDULED:
             reason = "work_not_scheduled"
         with self.db:

@@ -86,3 +86,13 @@ async def test_unknown_and_known_nonmaintenance_are_filed_without_outbox(tmp_pat
         assert "private greeting" not in path.read_text()
     finally:
         close(runner)
+
+
+def test_labeled_invoice_total_must_reconcile():
+    from nightsuper.rules import inconsistent_invoice_total
+
+    base = "Subtotal: $120.00\nTax: $9.50\nTotal due: "
+    assert not inconsistent_invoice_total(base + "$129.50")
+    assert inconsistent_invoice_total(base + "$130.50")
+    assert inconsistent_invoice_total(base + "$129.50\nTotal due: $130.50")
+    assert not inconsistent_invoice_total("Total due: $129.50")

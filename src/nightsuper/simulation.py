@@ -1,4 +1,6 @@
+from email import policy
 from email.message import EmailMessage
+from email.parser import BytesParser
 from io import BytesIO
 from pathlib import Path
 
@@ -41,6 +43,30 @@ def deliver(delivery: Delivery, reference: str | None, *, property_: Property, d
             mail: MailAdapter, run_id: str) -> Path | None:
     sender = property_.contact(delivery.sender)
     subject = delivery.subject.format(reference=reference)
+    if delivery.fixture:
+        path = drop / "_fixtures" / Path(delivery.fixture).name
+        raw = path.read_bytes().replace(b"{reference}", (reference or "").encode())
+        if delivery.via == "drop":
+            target = drop / f"{run_id}-{path.name}"
+            target.write_bytes(raw)
+            return target
+        if path.suffix == ".eml":
+            message = BytesParser(policy=policy.default).parsebytes(raw)
+            for key in ("To", "From", "Message-ID", "X-NightSuper-Run", "X-Attachment-Filename"):
+                del message[key]
+        else:
+            message = EmailMessage()
+            message["Subject"] = subject
+            message.set_content("Attached maintenance document.")
+            message.add_attachment(raw, maintype="text", subtype="plain", filename=path.name,
+                                   params={"charset": "utf-8"})
+        message["From"] = sender.email
+        message["To"] = property_.inbox
+        message["Message-ID"] = f"<{run_id}.{delivery.id}@maple-street.test>"
+        message["X-NightSuper-Run"] = run_id
+        message["X-Attachment-Filename"] = path.name
+        mail.send(message, property_.inbox)
+        return None
     if delivery.via == "drop":
         path = drop / f"{run_id}-{delivery.id}.txt"
         path.write_text(f"From: {sender.email}\nSubject: {subject}\n\n{delivery.text}\n")

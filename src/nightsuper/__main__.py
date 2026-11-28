@@ -60,7 +60,7 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False):
             raise ValueError("Only a stopped run can be resumed.")
         scenario_id = saved["scenario"] if saved else selection
         property_ = Property.model_validate(read_yaml(Path("config/property.yml")))
-        scenario = load_scenario(Path("scenarios"), scenario_id, property_)
+        scenario = load_scenario(Path(os.getenv("NIGHTSUPER_SCENARIO_DIR", "scenarios")), scenario_id, property_)
         clock = SimClock(scenario.starts_at)
         script = Script(scenario, clock)
         audit = Audit(db, clock, trace, run_id, api_key, resume=resume)

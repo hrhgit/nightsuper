@@ -54,6 +54,7 @@ elif command == "observe":
         calendar.close()
         db.close()
     print(json.dumps(dict(messages=messages, events=events,
-                          contacts=[contact.email for contact in property_.contacts])))
+                          contacts=[contact.email for contact in property_.contacts],
+                          inbox=property_.inbox)))
 else:
     raise ValueError("Unknown sandbox command")

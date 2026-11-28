@@ -149,6 +149,7 @@ class Workflow:
             invoices=invoices, vendors=vendors, pending_timers=timers,
             contacts=[contact.model_dump(include={"id", "role", "trade", "unit"})
                       for contact in self.property.contacts],
+            tenant_offered_windows=[item.model_dump(mode="json") for item in tenant],
             free_tenant_windows=free, visit_needs_reschedule=reschedule,
             vendor_offered_windows=[item.model_dump(mode="json") for item in vendor],
             pending_payment_at=payment, invoice_review_ends_at=review_ends,
