@@ -115,10 +115,10 @@ def linked_reply(raw, requests):
     """Return the uniquely linked request and its plain-text reply."""
     mail = BytesParser(policy=policy.default).parsebytes(raw)
     subject = str(mail.get("Subject", ""))
-    ids = set(MESSAGE_ID.findall(" ".join(
-        str(value) for header in ("In-Reply-To", "References") for value in mail.get_all(header, [])
-    )))
-    tokens = set(TOKEN.findall(subject))
+    parent = MESSAGE_ID.findall(str(mail.get("In-Reply-To", "")))
+    ancestors = MESSAGE_ID.findall(str(mail.get("References", "")))
+    ids = set(parent or ancestors[-1:])
+    tokens = set() if ids else set(TOKEN.findall(subject))
     linked = [request for request in requests if request["outbox_id"] in tokens
               or message_id(request["outbox_id"]) in ids]
     if len(linked) != 1:

@@ -113,3 +113,11 @@ async def test_code_checks_all_mentions_against_the_slot(decision, dates, times,
 async def test_confirmation_unavailable_fails_closed():
     model = FakeModel(checks={"slot_confirmation": [ModelUnavailable("unavailable")]})
     assert not await confirms_reply(model, "Yes.", SLOT, now=NOW)
+
+
+def test_reply_to_newer_mail_does_not_confirm_older_slot():
+    mail = EmailMessage()
+    mail["In-Reply-To"] = "<newer@fixture.test>"
+    mail["References"] = f"{message_id(KEY)} <newer@fixture.test>"
+    mail.set_content("Yes, thanks.")
+    assert linked_reply(mail.as_bytes(), [dict(outbox_id=KEY)]) == (None, "")
