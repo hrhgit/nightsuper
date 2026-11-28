@@ -25,11 +25,17 @@ class CalendarAdapter:
     def is_free(self, start: datetime, end: datetime, *, exclude_uid=None) -> bool:
         if exclude_uid is not None:
             return self.free_windows(start, end, exclude_uid=exclude_uid) == [(start, end)]
-        return not self.calendar.search(start=start, end=end, event=True)
+        return not self._search(start, end)
+
+    def _search(self, start, end, **kwargs):
+        try:
+            return self.calendar.search(start=start, end=end, event=True, **kwargs)
+        except NotFoundError:
+            return []
 
     def free_windows(self, start: datetime, end: datetime, *, exclude_uid=None):
         busy = []
-        for item in self.calendar.search(start=start, end=end, event=True, expand=True):
+        for item in self._search(start, end, expand=True):
             event = item.icalendar_component
             if str(event["UID"]) == exclude_uid:
                 continue

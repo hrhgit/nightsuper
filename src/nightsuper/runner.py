@@ -737,12 +737,8 @@ class Runner:
             self._triage(incoming, None, category, "filed", "Not maintenance, filed.", digest=digest)
 
     async def _filed_free_windows(self, start, end):
-        def available():
-            self.calendar.prepare()
-            return self.calendar.free_windows(start, end)
-
         try:
-            return await self.outbox.call(available)
+            return await self.outbox.call(self.calendar.free_windows, start, end)
         except DAVError as error:
             raise ValueError("Owner calendar is unavailable") from error
 

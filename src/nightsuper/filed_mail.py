@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 from pydantic import FiniteFloat, model_validator
 
 from .budget import ModelError
-from .filed_schedule import cited_time, matches_time, named_period, time_option
+from .filed_schedule import cited_time, matches_time, named_period, period_duration, relative_windows, time_option
 from .mail_structure import CLOCK, DATE, ISO_DATE_TIME, finding, inspect, money, time_display
 from .reader import account_fingerprint
 from .reader_checks import check
@@ -198,9 +198,12 @@ not claim out of the list.
 A defective invitation still counts as a meeting request. Extract dates and times proposed for
 the appointment itself. Ignore timestamps for when statements were recorded, quoted or sent. Use YYYY-MM-DD, HH:MM, or YYYY-MM-DDTHH:MM with optional offset, including
 invalid digits as written when the source contains an impossible date or time. Include separate exact source evidence.
-For each independently offered start and end, give a schedule_option with both values and one exact citation
-containing the range. For a period when the owner is asked to pick any time, give request_period instead,
-with the exact date or date/time bounds. A single named date can be both bounds for a full-day period.
+For each independently offered start and end, give a separate schedule_option with both values and one
+exact citation containing that range. Do not cross-pair the start and end of different options.
+For a flexible period when the owner is asked to pick a time, give request_period instead, with the
+source's day, time-of-day, and zone preferences in its exact citation. If the source gives relative
+days or parts of days rather than exact bounds, leave start and end empty. Include any stated
+duration and relative date reference in request_evidence when they are part of the invitation. A single named date can be both bounds for a full-day period.
 A named calendar period such as next week can be represented by its first and final dates.
 Do not invent an end time or add an offset unsupported by the evidence.
 Report every visible, apparent credential, and any code with a concrete harmful side effect.
@@ -597,11 +600,15 @@ def body_times(reading, source, rejected, now):
     return values, findings
 
 
-def appointment_conflicts(times, slots, zone):
+def appointment_conflicts(times, slots, zone, options=()):
     for role, prop in (("start", "DTSTART"), ("end", "DTEND")):
         body = [(where, value) for kind, value, where in times if kind == role]
         position = 1 if role == "start" else 2
         attached = [(f"{slot[0]}, {prop}", slot[position]) for slot in slots if slot[position] is not None]
+        if len(options) > 1 and not attached and all(
+                any(matches_time(value, option[position - 1], zone) is True for option in options)
+                for _, value in body):
+            continue
         alternatives = list(dict.fromkeys(body + attached))
         if any(matches_time(first, second, zone) is False for i, (_, first) in enumerate(alternatives)
                for _, second in alternatives[i + 1:]):
@@ -660,7 +667,7 @@ async def corroborate_warnings(client, visible, proposed, rejected, requests, su
     return findings, {kind for kind, index in request_ids.items() if index in confirmed}, reading
 
 
-def reading_findings(reading, source, calculations, times, rejected, guard, now):
+def reading_findings(reading, source, calculations, times, rejected, guard, now, options):
     groups = {}
     for conflict in reading.conflicts:
         statements = [conflict.first, conflict.second]
@@ -690,7 +697,7 @@ def reading_findings(reading, source, calculations, times, rejected, guard, now)
     for stated, computed, unit, location, figure in calculations:
         if stated != computed:
             yield finding("total_mismatch", location, describe_calculation(stated, computed, unit, figure=figure, discrepancy=True))
-    for role, start, first in times:
+    for role, start, first in times if len(options) < 2 else []:
         if role != "start":
             continue
         for other_role, end, second in times:
@@ -761,7 +768,7 @@ def verified_range(item, source, now, *, period=False):
     return time_option(start, end, now)
 
 
-async def meeting_fields(reading, times, slots, findings, source, now, calendar_free):
+async def meeting_fields(reading, times, slots, findings, source, now, calendar_free, options):
     conflicts = []
     for item in findings:
         if item["kind"] in TIMING_FINDINGS:
@@ -770,8 +777,7 @@ async def meeting_fields(reading, times, slots, findings, source, now, calendar_
     if conflicts:
         reason = "The invitation gives conflicting or invalid scheduling information."
     else:
-        candidates = [verified_range(item, source, now) for item in reading.schedule_options]
-        candidates.extend(time_option(start, end, now) for _, start, end in slots)
+        candidates = [*options, *(time_option(start, end, now) for _, start, end in slots)]
         starts = list(dict.fromkeys(value for role, value, _ in times if role == "start"))
         ends = list(dict.fromkeys(value for role, value, _ in times if role == "end"))
         dates = {value for _, value, _ in times if type(value) is date}
@@ -785,13 +791,26 @@ async def meeting_fields(reading, times, slots, findings, source, now, calendar_
                 end = datetime.combine(day, end) if isinstance(end, time) else end
             candidates.append(time_option(start, end, now))
         offered = sorted({item for item in candidates if item})
-        period = (verified_range(reading.request_period, source, now, period=True)
-                  if reading.request_period and not (offered or reading.schedule_options or starts or ends or slots) else None)
+        periods = []
+        request = reading.request_period
+        duration = None
+        if request and not (offered or reading.schedule_options or slots) and evidence_location(request.evidence, source):
+            context = reading.request_evidence
+            duration = period_duration(context) or period_duration(request.evidence)
+            period = verified_range(request, source, now, period=True)
+            periods = [period] if period else relative_windows(request.evidence, context, now)
         windows = []
-        if offered or period:
+        if offered or periods:
             try:
-                if period:
-                    windows = await calendar_free(*period)
+                if periods:
+                    for first, last in periods:
+                        free = await calendar_free(first, last)
+                        for start, end in free:
+                            start, end = max(first, start), min(last, end)
+                            if start < end and (duration is None or start + duration <= end):
+                                windows.append((start, start + duration if duration else end))
+                                if duration:
+                                    break
                 else:
                     for start, end in offered:
                         free = await calendar_free(start, end)
@@ -942,14 +961,17 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
         reading = reading.model_copy(update=dict(request_kind="meeting_response", request_evidence=meeting_evidence))
         audit("filed_reading_normalized", input_id=incoming.id, field="request_kind",
               reason_code="confirmed_calendar_request")
+    options = []
     if confirmed_meeting or calendar_present:
+        options = list(dict.fromkeys(option for item in reading.schedule_options
+                                     if (option := verified_range(item, source, now))))
         times, problems = body_times(reading, source, rejected, now)
         findings.extend(problems)
-        findings.extend(appointment_conflicts(times, slots, now.tzinfo))
+        findings.extend(appointment_conflicts(times, slots, now.tzinfo, options))
     else:
         times = []
     findings.extend(affirmed)
-    findings.extend(reading_findings(reading, source, calculations, times, rejected, guard, now))
+    findings.extend(reading_findings(reading, source, calculations, times, rejected, guard, now, options))
     sensitive_labels = {"payment_destination": "change the payee or payment destination",
                         "skip_verification": "skip verification", "password": "provide a password",
                         "access_code": "provide an access code", "recovery_code": "provide a recovery code",
@@ -1028,7 +1050,7 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
             checked += " The proposed terms still need independent verification."
         decision = f"Decide whether to approve {subject}, ask for different terms, or decline. {checked}"
     elif confirmed_meeting:
-        meeting = await meeting_fields(reading, times, slots, findings, source, now, calendar_free)
+        meeting = await meeting_fields(reading, times, slots, findings, source, now, calendar_free, options)
         decision = ("Confirm the intended time before deciding whether to attend." if meeting["conflicts"]
                     else "Decide whether to respond to the invitation.")
     if any(item["kind"] == "unsafe_code" for item in findings):

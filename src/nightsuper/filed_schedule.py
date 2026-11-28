@@ -3,21 +3,21 @@ import re
 from datetime import UTC, date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from .availability import DAY, local_day
+from .availability import DAY, WEEKDAYS, local_day
 from .mail_structure import DATE, ISO_DATE_TIME, date_value, time_value
 
 DAYS = re.compile(rf"(?<![\w/])(?:\d{{4}}/\d{{1,2}}/\d{{1,2}}|{DAY})(?![\d/])", re.I)
 CLOCKS = re.compile(
-    r"(?<!\d)(?:\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?|\d{1,2}\s*[ap]\.?m\.?|noon|midnight)"
+    r"(?<!\d)(?:\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?|\d{1,2}\s*[ap]\.?m\.?|\b(?:noon|midnight)\b)"
     r"(?:Z|[+-]\d{2}:\d{2})?(?![\d:])", re.I,
 )
 ZONES = re.compile(
-    r"\b(?:UTC|GMT|Pacific|Eastern|Central|Mountain|PST|PDT|EST|EDT|CST|CDT|MST|MDT)\b",
+    r"\b(?:UTC|GMT|UK|British|Pacific|Eastern|Central|Mountain|PST|PDT|EST|EDT|CST|CDT|MST|MDT)\b",
     re.I,
 )
 NAMED_ZONES = {
     "pacific": "America/Los_Angeles", "eastern": "America/New_York",
-    "central": "America/Chicago", "mountain": "America/Denver", "utc": "UTC", "gmt": "UTC",
+    "central": "America/Chicago", "mountain": "America/Denver", "utc": "UTC", "gmt": "UTC", "uk": "Europe/London", "british": "Europe/London",
 }
 OFFSETS = {"pst": -8, "pdt": -7, "mst": -7, "mdt": -6, "cst": -6, "cdt": -5, "est": -5, "edt": -4}
 
@@ -135,3 +135,48 @@ def time_option(start, end, now):
     if now < start < end:
         return start, end
     return None
+
+
+DAYPARTS = {"morning": (time(8), time(12)), "afternoon": (time(12), time(17)),
+            "evening": (time(17), time(21))}
+DAYPART = re.compile(r"\b(?:" + "|".join(DAYPARTS) + r")\b", re.I)
+DURATION = re.compile(r"\b([1-9]\d{0,3})[ \t-]+(minutes?|hours?)\b", re.I)
+
+
+def period_duration(excerpt):
+    minutes = {int(match[1]) * (60 if match[2].lower().startswith("hour") else 1)
+               for match in DURATION.finditer(excerpt)}
+    return timedelta(minutes=next(iter(minutes))) if len(minutes) == 1 else None
+
+
+def relative_windows(excerpt, context, now):
+    """Parse relative calendar expressions within a verified scheduling citation."""
+    period = named_period(excerpt, now) or named_period(context, now)
+    zone = named_zone(excerpt) or named_zone(context) or now.tzinfo
+    days = []
+    for token in DAYS.finditer(excerpt):
+        value = token.group().casefold().rstrip(".")
+        if period and value in WEEKDAYS:
+            first = period[0].date()
+            day = first + timedelta(days=(WEEKDAYS[value] - first.weekday()) % 7)
+        else:
+            try:
+                day = date_value(value) if DATE.fullmatch(value) else local_day(value, now.astimezone(zone).date())
+            except (ValueError, KeyError, OverflowError):
+                continue
+        days.append(day)
+    part = {match.group().lower() for match in DAYPART.finditer(excerpt)}
+    if len(part) > 1 or CLOCKS.search(excerpt):
+        return []
+    if not days:
+        if not period or part:
+            return []
+        return [(max(now, period[0]).astimezone(UTC), period[1].astimezone(UTC))] if now < period[1] else []
+    start, end = DAYPARTS[next(iter(part))] if part else (time(), time())
+    result = []
+    for day in sorted(set(days)):
+        first = max(now, datetime.combine(day, start, zone))
+        last = datetime.combine(day + timedelta(days=not part), end, zone)
+        if first < last:
+            result.append((first.astimezone(UTC), last.astimezone(UTC)))
+    return result

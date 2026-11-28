@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import timedelta
 from email.message import EmailMessage
 
 import pytest
@@ -790,3 +791,56 @@ async def test_due_must_include_each_charge_and_credit(tmp_path):
     assert draft["decision"] == "hold"
     checked, = draft["calculations"]
     assert checked["figure"] == "amount due" and checked["computed"] == "80.00"
+
+
+async def test_filed_calendar_read_never_creates_collection(tmp_path, monkeypatch):
+    from caldav.lib.error import NotFoundError
+
+    runner = setup_run(tmp_path, FakeModel())
+    try:
+        def missing(**kwargs):
+            raise NotFoundError("missing")
+
+        def create():
+            pytest.fail("read-only availability check created a calendar")
+
+        monkeypatch.setattr(runner.calendar.calendar, "search", missing)
+        monkeypatch.setattr(runner.calendar, "prepare", create)
+        start = runner.clock.now + timedelta(days=1)
+        end = start + timedelta(hours=1)
+        assert await runner._filed_free_windows(start, end) == [(start, end)]
+    finally:
+        close(runner)
+
+
+async def test_explicit_alternatives_are_not_compared_across_ranges(tmp_path):
+    source = "Could we inspect on May 10, 2027, 09:00–10:00 or 11:00–12:00?"
+    times = [dict(role=role, value=value, evidence=source) for role, value in [
+        ("start", "09:00"), ("end", "10:00"), ("start", "11:00"), ("end", "12:00"),
+    ]]
+    options = [dict(start=f"2027-05-10T{start}", end=f"2027-05-10T{end}", evidence=source)
+               for start, end in [("09:00", "10:00"), ("11:00", "12:00")]]
+    async def free(start, end):
+        return [(start, end)] if start.hour == 18 else []
+    result, _, _ = await deliver(tmp_path, mail(source),
+                                 filed_reading(request_kind="meeting_response", request_evidence=source,
+                                               times=times, schedule_options=options),
+                                 confirmed=[0], calendar_free=free)
+    draft, = result["drafts"]
+    assert len(draft["proposed_times"]) == 1
+    assert draft["proposed_times"][0]["start"].endswith("18:00:00+00:00")
+    assert not draft["conflicts"]
+
+
+async def test_relative_preferred_days_preserve_duration_and_time_zone(tmp_path):
+    request = "Could we speak for 45 minutes next week?"
+    preference = "Monday or Thursday afternoon (UK time) is better."
+    result, _, _ = await deliver(tmp_path, mail(f"{request}\n{preference}"),
+                                 filed_reading(request_kind="meeting_response", request_evidence=request,
+                                               request_period=dict(start="Monday afternoon",
+                                                                   end="Thursday afternoon",
+                                                                   evidence=preference)), confirmed=[0])
+    windows = result["drafts"][0]["proposed_times"]
+    assert [(item["start"][:10], item["start"][11:16], item["end"][11:16]) for item in windows] == [
+        ("2026-11-30", "12:00", "12:45"), ("2026-12-03", "12:00", "12:45"),
+    ]
