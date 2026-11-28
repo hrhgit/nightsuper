@@ -14,7 +14,7 @@ from .adapters.bank import BankAdapter
 from .adapters.calendar import CalendarAdapter
 from .adapters.mail import MailAdapter
 from .availability import corroborate_windows
-from .confirmation import latest_request, linked_reply, message_id, request_slot
+from .confirmation import confirms_reply, latest_request, linked_reply, message_id, request_slot
 from .duplicates import candidates as duplicate_candidates, needs_details, report_context
 from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
@@ -252,12 +252,6 @@ class Runner:
         order_id = order["id"] if order else None
         self.audit("input_received", work_order=order_id, input_id=incoming.id,
                    source=incoming.source, sha256=incoming.digest, raw_path=str(incoming.raw_path))
-        if channel == "email" and sender and sender["role"] == "tenant":
-            linked, accepted = self._tenant_slot_reply(raw, incoming)
-            if linked:
-                order, order_id = linked, linked["id"]
-                if accepted:
-                    return
         self.audit.active_order = reader_order = order_id
         before = getattr(self.model, "cost", None)
         local_now = self.clock.now.astimezone(ZoneInfo(self.limits.time_zone))
@@ -267,6 +261,17 @@ class Runner:
                 safety_kind, safety_source = await screen_safety(self.model, incoming.text)
                 self.audit("safety_screen", input_id=incoming.id, safety_kind=safety_kind, source=safety_source)
             raw_hazard = safety_kind != "none"
+            if not raw_hazard and channel == "email" and sender and sender["role"] == "tenant":
+                unassigned_cost = getattr(self.model, "cost", None)
+                linked, accepted = await self._tenant_slot_reply(raw, incoming)
+                if linked:
+                    order, order_id = linked, linked["id"]
+                    self.audit.active_order = order_id
+                    if before is not None and not reader_order:
+                        self._attribute_intake(unassigned_cost - before, order_id)
+                        reader_order = order_id
+                    if accepted:
+                        return
             reading = await read(self.model, incoming.text, local_now,
                                  intake_facts={
                                      "flags": incoming.flags, "parse_error": incoming.parse_error,
@@ -350,10 +355,7 @@ class Runner:
                 if possible:
                     self._consider_duplicate(incoming, fields, category, urgency_level, possible)
                     if before is not None and not reader_order:
-                        amount = self.model.cost - before
-                        self.model.budget.attribute(amount, possible[0])
-                        self.audit("model_attributed", work_order=possible[0], cost_usd=float(amount))
-                        self.model.budget.check(possible[0])
+                        self._attribute_intake(self.model.cost - before, possible[0])
                     return
                 order_id = self._open(sender["unit"], category, urgency_level)
             if order and urgency_level != order["urgency"]:
@@ -388,10 +390,7 @@ class Runner:
                    raw_life_safety=raw_hazard, routed=bool(order_id), note=urgency_level)
 
         if order_id and before is not None and sender["role"] == "tenant" and not reader_order:
-            amount = self.model.cost - before
-            self.model.budget.attribute(amount, order_id)
-            self.audit("model_attributed", work_order=order_id, cost_usd=float(amount))
-            self.model.budget.check(order_id)
+            self._attribute_intake(self.model.cost - before, order_id)
         if not order_id:
             self._triage(incoming, None, category, "filed", "Not maintenance, filed.",
                          embedded=reading.embedded_instructions)
@@ -422,6 +421,11 @@ class Runner:
                 self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason IN "
                                 "('tenant_response','visit_completion','invoice')", (order_id,))
         self.dirty[order_id] = None
+
+    def _attribute_intake(self, amount, order_id):
+        self.model.budget.attribute(amount, order_id)
+        self.audit("model_attributed", work_order=order_id, cost_usd=float(amount))
+        self.model.budget.check(order_id)
 
     def _consider_duplicate(self, incoming, fields, category, urgency, possible):
         with self.db:
@@ -466,7 +470,7 @@ class Runner:
                                    (identifier,)).fetchone():
                 self.dirty[identifier] = None
 
-    def _tenant_slot_reply(self, raw, incoming):
+    async def _tenant_slot_reply(self, raw, incoming):
         orders = {row["id"]: row for row in self.db.execute("""
             SELECT * FROM work_orders WHERE unit=? AND state IN ('DISPATCHED','SCHEDULED')
         """, (incoming.sender["unit"],))}
@@ -479,11 +483,14 @@ class Runner:
         if not requests:
             return None, False
         zone = ZoneInfo(self.limits.time_zone)
-        request, accepted = linked_reply(raw, requests, now=self.clock.now.astimezone(zone), zone=zone)
+        request, body = linked_reply(raw, requests)
         if not request:
             return None, False
         order = orders[request["order_id"]]
         order_id = order["id"]
+        self.audit.active_order = order_id
+        accepted = await confirms_reply(self.model, body, request_slot(request),
+                                        now=self.clock.now.astimezone(zone), zone=zone)
         with self.db:
             self.db.execute("UPDATE slot_requests SET reply_input_id=?,accepted=? WHERE outbox_id=?",
                             (incoming.id, accepted, request["outbox_id"]))

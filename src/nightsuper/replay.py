@@ -2,12 +2,13 @@
 from collections import deque
 from itertools import zip_longest
 import json
-
-from pydantic import ValidationError
 from pathlib import Path
 import re
 
+from pydantic import ValidationError
+
 from .budget import BudgetLedger, ModelError, ModelUnavailable
+from .confirmation import Confirmation
 from .llm import ModelResult, ToolCall
 from .reader import Reading, account_fingerprint
 from .reader_checks import PaymentChangeScreen, SafetyScreen
@@ -20,7 +21,10 @@ EFFECTS = {
 }
 
 
-STRUCTURED_CHECKS = {"payment_change_screen": PaymentChangeScreen}
+STRUCTURED_CHECKS = {
+    "payment_change_screen": PaymentChangeScreen,
+    "slot_confirmation": Confirmation,
+}
 
 
 def record_response(record, role, result, content):

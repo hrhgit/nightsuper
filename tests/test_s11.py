@@ -8,9 +8,15 @@ from nightsuper.policy import evaluate
 from nightsuper.workflow import tenant_availability
 from scripted_planner import dispatch, message, pay, timer, work
 from test_confirmation import KEY
+
 from test_scenarios import ack, book, confirms, denied, escalate, reader, run_scenario, sent, window
 from test_stop import close, setup_run
 from fake_llm import FakeModel
+
+
+def slot_verdict(decision):
+    return {"slot_confirmation": [dict(decision=decision, mentioned_dates=[], mentioned_times=[])]}
+
 
 TUE = window("2026-12-01", "14:30", "15:30")
 THU = window("2026-12-03", "17:30", "18:30")
@@ -41,7 +47,9 @@ async def test_natural_and_confirmed_times_reach_booking(run_scenario, scenario)
         *confirms("rapidflow"), timer(300000, "visit_completion"), pay(),
         timer(2750, "invoice"), work("close_work_order"),
     ]
-    order, _, payments, events, records, _, snapshots = await run_scenario(scenario, readings, steps)
+    order, _, payments, events, records, _, snapshots = await run_scenario(
+        scenario, readings, steps, checks=slot_verdict("accept") if vague else None,
+    )
     assert order["state"] == "CLOSED" and len(events) == len(payments) == 1
     assert denied(records) == (["R6"] if vague else [])
     assert sum(row["result"]["template"] == "confirm_slot" for row in sent(records)) == vague
@@ -65,7 +73,9 @@ async def test_declined_and_silent_confirmation_do_not_book(run_scenario, scenar
         message("tenant", "tenant-2a", "update", "We’re still arranging a time."),
         escalate("missing_information"),
     ]
-    order, _, payments, events, records, _, _ = await run_scenario(scenario, readings, steps)
+    order, _, payments, events, records, _, _ = await run_scenario(
+        scenario, readings, steps, checks=slot_verdict("counter") if scenario == "S11d" else None,
+    )
     assert order["state"] == "ESCALATED" and not events and not payments
     assert not any(row["step"] == "tenant_slot_reply" and row["accepted"] for row in records)
     if scenario == "S11d":
@@ -84,7 +94,8 @@ async def test_r6_requires_linked_affirmative_from_the_units_tenant(
         tmp_path, sender, link, body, accepted):
     # Any reply seen by the reader is intentionally mislabeled and supplies invented hours.
     model = FakeModel(reader("repair_request", windows=VAGUE),
-                      reader("availability", windows=[TUE]))
+                      reader("availability", windows=[TUE]),
+                      checks=slot_verdict("accept" if accepted else "decline"))
     runner = setup_run(tmp_path, model)
     from datetime import datetime
     runner.clock.now = datetime.fromisoformat("2026-11-30T10:00:00-08:00")
@@ -117,6 +128,7 @@ async def test_r6_requires_linked_affirmative_from_the_units_tenant(
         subject = f"Visit {order_id}" + (f" [slot:{KEY}]" if link else "")
         raw = f"From: {sender}@maple-street.test\nSubject: {subject}\n\n{body}\n".encode()
         await runner._intake(raw, ".eml", "email")
+        assert sum(role == "slot_confirmation" for role, _ in model.requests) == (link and sender == "tenant-2a")
         assert bool(runner.db.execute("SELECT accepted FROM slot_requests").fetchone()[0]) == accepted
         assert check(book_prop).deny == (None if accepted else "R6")
         if accepted:

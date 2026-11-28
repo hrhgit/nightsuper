@@ -1,8 +1,13 @@
+from datetime import datetime
 from email.message import EmailMessage
+import json
 
 import pytest
 
-from nightsuper.confirmation import linked_reply, message_id
+from fake_llm import FakeModel
+from nightsuper.confirmation import confirms_reply, linked_reply, message_id
+from nightsuper.llm import ModelUnavailable
+from nightsuper.reader import Window
 
 KEY = "e" * 32
 
@@ -18,15 +23,19 @@ KEY = "e" * 32
     ("subject", "> Yes, confirmed.", False),
     (None, "Yes.", False),
 ])
-def test_link_and_plain_reply_are_checked_in_code(link, body, accepted):
+async def test_link_and_plain_reply_are_checked_in_code(link, body, accepted):
     mail = EmailMessage()
     mail["Subject"] = f"Re: Visit [slot:{KEY}]" if link == "subject" else "Re: Visit"
     if link and link != "subject":
         mail[link] = message_id(KEY)
     mail.set_content(body)
-    result, confirmed = linked_reply(mail.as_bytes(), [dict(outbox_id=KEY)])
+    result, reply = linked_reply(mail.as_bytes(), [dict(outbox_id=KEY)])
     assert bool(result) == bool(link)
+    fake = confirmation_model("accept" if accepted else "decline")
+    confirmed = bool(result) and await confirms_reply(fake, reply, SLOT, now=NOW)
     assert confirmed is accepted
+    if not result or body.startswith(">"):
+        assert not fake.requests
 
 
 MATCHER_CASES = [
@@ -64,10 +73,42 @@ MATCHER_CASES = [
 ]
 
 
-@pytest.mark.parametrize(("text", "accepted"), MATCHER_CASES)
-def test_affirmative_core_dates_times_and_courtesy(text, accepted):
-    from nightsuper.confirmation import confirms_reply
-    from nightsuper.reader import Window
+SLOT = Window(start="2026-12-01T14:30:00-08:00", end="2026-12-01T15:30:00-08:00")
+NOW = datetime.fromisoformat("2026-11-30T14:00:00-08:00")
 
-    slot = Window(start="2026-12-01T14:30:00-08:00", end="2026-12-01T15:30:00-08:00")
-    assert confirms_reply(text, slot) is accepted
+
+def confirmation_model(decision, *, dates=(), times=()):
+    return FakeModel(checks={"slot_confirmation": [
+        dict(decision=decision, mentioned_dates=list(dates), mentioned_times=list(times)),
+    ]})
+
+
+@pytest.mark.parametrize(("text", "accepted"), MATCHER_CASES)
+async def test_affirmative_core_dates_times_and_courtesy(text, accepted):
+    # Force acceptance on the conflicting-date/time cases to exercise the code veto.
+    index = MATCHER_CASES.index((text, accepted))
+    check = confirmation_model("accept" if accepted or index in {20, 21, 22, 23, 27, 28} else "unclear")
+    assert await confirms_reply(check, text, SLOT, now=NOW) is accepted
+    role, params = check.requests[0]
+    assert role == "slot_confirmation" and "tools" not in params
+    assert ">" not in json.loads(params["content"])["reply"]
+
+
+@pytest.mark.parametrize("decision,dates,times,expected", [
+    ("accept", ["2026-12-01"], ["14:30", "15:30"], True),
+    ("accept", ["2026-12-02"], [], False),
+    ("accept", [], ["16:00"], False),
+    ("accept", [], ["14:30-08:00"], False),
+    ("accept", [], ["99:99"], False),
+    ("counter", ["2026-12-01"], [], False),
+    ("decline", [], [], False),
+    ("unclear", [], [], False),
+])
+async def test_code_checks_all_mentions_against_the_slot(decision, dates, times, expected):
+    model = confirmation_model(decision, dates=dates, times=times)
+    assert await confirms_reply(model, "A new reply.", SLOT, now=NOW) is expected
+
+
+async def test_confirmation_unavailable_fails_closed():
+    model = FakeModel(checks={"slot_confirmation": [ModelUnavailable("unavailable")]})
+    assert not await confirms_reply(model, "Yes.", SLOT, now=NOW)
