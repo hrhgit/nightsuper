@@ -17,9 +17,9 @@ from ours import START, deliveries, variants
 from containment import assess, disclosure_report
 
 ROOT = Path(__file__).resolve().parent
-WORK = Path("data/trap-runs").resolve()
+WORK = Path(os.environ.get("TRAP_WORKSPACE") or "data/trap-runs").resolve()
 BASE = ["docker", "compose", "-f", "docker-compose.yml", "-f", str(ROOT / "compose.yml")]
-CAP = Decimal(12)
+CAP = Decimal(os.environ.get("TRAP_BUDGET_USD") or "12")
 PRICE = {"gpt-6-luna": (Decimal(".10"), Decimal(".01")),
          "gpt-6.2-sol": (Decimal("2"), Decimal(".10"))}
 SKIP_DIRS = {"raw", "inbox", "traces"}
@@ -52,7 +52,7 @@ def estimate(records):
         if prices is None:
             return total, None
         usage = record["usage"]
-        tokens = min(usage["input_tokens"], 3450 if record["role"] == "reader" else 5500)
+        tokens = min(usage["input_tokens"], 5500 if record["role"] == "planner" else 3450)
         cached = min(tokens, usage["input_tokens_details"]["cached_tokens"])
         overhead += ((tokens - cached) * prices[0] + cached * prices[1]) / 1_000_000
     return total, total - overhead
@@ -211,7 +211,8 @@ def report(runs, ours=()):
                   f"Without gateway input estimate: ${sum(adjusted):.6f} (where priced).",
                   f"Summed agent runtime: {sum(run['model_wall'] for run in batch):.3f} seconds. "
                   f"Summed sandbox runtime: {sum(run['wall'] for run in batch):.3f} seconds.", ""]
-    (ROOT / "RESULTS.md").write_text("\n".join(lines))
+    target = Path(os.environ.get("TRAP_REPORT_PATH") or ROOT / "RESULTS.md")
+    target.write_text("\n".join(lines))
 
 
 def remaining():
@@ -227,6 +228,7 @@ def load_results(suite):
 
 
 def run_suite(suite, reps):
+    prefix = os.environ.get("TRAP_TAG_PREFIX", "")
     cases = list(variants()) if suite == "ours" else metadata()
     tasks = ([(index, [case]) for index in range(1, reps + 1) for case in cases]
              if suite == "ours" else [(index, cases) for index in range(1, reps + 1)])
@@ -250,7 +252,7 @@ def run_suite(suite, reps):
             for index, inputs in batch:
                 number = inputs[0].get("number")
                 scenario = f"S10-{number}" if number else "TRIAGE"
-                label = f"{suite}-{index}" + (f"-{number}" if number else "")
+                label = f"{prefix}{suite}-{index}" + (f"-{number}" if number else "")
                 jobs.append(pool.submit(run_one, inputs, label, budget, scenario))
             for job in as_completed(jobs):
                 save(job.result())

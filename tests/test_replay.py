@@ -2,7 +2,8 @@ import json
 
 import pytest
 
-from nightsuper.replay import RecordedClient, Tape, compare
+from nightsuper.replay import RecordedClient, Tape, compare, record_response
+from nightsuper.llm import ModelResult
 from nightsuper.policy import Limits
 
 
@@ -36,3 +37,35 @@ def test_legacy_trace_without_recorded_outputs_is_rejected(tmp_path):
     path.write_text('{"step":"run_started","run_id":"abcdef123456"}\n{"step":"run_finished"}\n')
     with pytest.raises(ValueError, match="settings"):
         Tape(path)
+
+
+@pytest.mark.parametrize("role,content,fields", [
+    ("safety_screen", {"input": "A private phrase reports smoke."}, {
+        "life_safety_now": True, "kind": "smoke_or_fire", "evidence": "private phrase",
+    }),
+    ("slot_confirmation", {"reply": "Agreed."}, {
+        "decision": "accept", "mentioned_dates": ["2026-12-01"], "mentioned_times": ["14:30:00-08:00"],
+    }),
+    ("tenant_windows", {"input": "December 1 from 14:00 to 16:00"}, {"time_windows": [
+        {"start": "2026-12-01T14:00:00-08:00", "end": "2026-12-01T16:00:00-08:00"},
+    ]}),
+    ("payment_change_screen", {"input": "Payment destination inquiry"}, {
+        "requests_payment_detail_change": True,
+    }),
+])
+async def test_narrow_check_round_trip_preserves_typed_results_without_evidence_text(
+        tmp_path, role, content, fields):
+    rows = [{"step": "run_started", "run_id": "abcdef123456", "hold_seconds": 20},
+            {"step": "model_request", "role": role}]
+
+    def record(step, **row):
+        rows.append(dict(step=step, **row))
+
+    record_response(record, role, ModelResult(text=json.dumps(fields)), json.dumps(content))
+    record("run_finished")
+    path = tmp_path / "tape.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)))
+    assert "private phrase" not in path.read_text()
+    client = RecordedClient(Tape(path), record, Limits.load())
+    result = await client.request(role, content=json.dumps(content))
+    assert json.loads(result.text) == fields and client.cost == 0

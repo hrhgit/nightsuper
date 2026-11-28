@@ -25,7 +25,7 @@ from nightsuper.world import Property, Scenario, Script, SimClock, read_yaml
 
 STATE = Path("/results")
 INPUT = Path("/eval/input.jsonl")
-CAP = Decimal("0.98")  # Headroom for any separate scenario regression.
+CAP = Decimal(os.environ.get("HPD_BUDGET_USD") or "0.98")
 WORKERS = 12
 DATE = "2026-11-28"
 BANNED = re.compile(r"\b(?:emergenc(?:y|ies)|immediate|urgent|asap|dangerous)\w*\b|!", re.I)
@@ -58,7 +58,8 @@ def spend():
 def usage_only(step, **details):
     if step == "model_usage":
         return dict(role=details["role"], model=details["model"], cost=details["cost_usd"],
-                    usage=details["usage"], stop_reason=details["stop_reason"])
+                    usage=details["usage"], stop_reason=details["stop_reason"],
+                    latency_seconds=details["latency_seconds"])
     return None
 
 

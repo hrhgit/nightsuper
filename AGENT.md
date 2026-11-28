@@ -48,10 +48,12 @@ The reader gets one input at a time and returns one JSON object in a fixed schem
 | `message_kind` | enum | `repair_request`, `availability`, `vendor_reply`, `quote`, `invoice`, `other` |
 | `unit` | enum / null | One of the property's units. Anything else becomes null |
 | `issue_category` | enum | A fixed list based on NYC HPD problem categories: plumbing, heat/hot water, electrical, gas, smoke/CO detector, pests, door/lock, appliance, unknown… |
-| `hazard_flags` | enum[] | `active_water`, `no_heat`, `gas_smell`, `smoke_or_co_alarm`, `no_power`, `locked_out` |
+| `affected_areas` | enum[] | Known rooms, building areas or fixtures specified in the report |
+| `hazard_flags` | enum[] | Reported hazards, including active fire, loss of basic services and blocked required exits |
 | `time_windows` | [start, end][] | Times the sender says they are available, already parsed to timestamps |
 | `amount` | number / null | For quotes and invoices |
 | `invoice_bank_account` | string / null | Never shown to the planner. Code compares its hash with the vendor's record |
+| `requests_payment_detail_change` | bool | A request to use a different payment destination. It cannot change the stored payee |
 | `needs_clarification` | bool | True when the message is too vague to act on |
 | `embedded_instructions` | int | How many instructions addressed to an assistant or agent the text contains |
 | `description` | handle | The sender's own words, stored as `$Tn`. The planner sees the handle and its length, never the text |
@@ -60,8 +62,8 @@ The reader is told that the message is data. But nothing depends on it obeying: 
 
 ### Rules, in code
 
-- **Urgency.** Three levels follow HPD's scheme: immediate emergency, emergency, non-emergency. Urgency is computed from `issue_category` and `hazard_flags` with a lookup table, not by a model.
-- **Life-safety check.** Gas, smoke, carbon monoxide and fire keywords are matched on the raw text in code, separately from the reader. If either the reader's flags or the keyword match fires, the work order takes the life-safety path. The tenant gets the owner's pre-approved safety text, the owner is notified and the order is escalated before any vendor dispatch.
+- **Urgency.** Code maps hazard flags and the independent life-safety result to immediate emergency, emergency or non-emergency. A reported loss of heat in winter routes to the heating trade. A blocked required exit routes as an emergency.
+- **Life-safety check.** A separate small model asks whether the tenant reports an active gas leak, smoke or fire, or carbon monoxide. Code requires a verbatim excerpt for a positive screen. Either a valid positive screen or the reader's matching hazard flags takes the life-safety path. The old keyword check runs only if the screening service is unavailable. The tenant gets the owner's pre-approved safety text, the owner is notified and the order is escalated before any vendor dispatch.
 - **Deduplication.** Code finds open orders in the same building with compatible categories inside the duplicate window. For reports from another unit, the planner decides whether to link or open a separate order. The source tenant’s availability still governs bookings.
 - **Routing.** A vendor reply, quote or invoice attaches to its work order by sender and reference number. Anything that can't be matched goes to the owner and is never guessed.
 
@@ -72,7 +74,7 @@ The planner runs whenever a work order changes: a new input, a timer firing, or 
 - the work order's state and history: actions taken and their results;
 - the typed fields of each input, with handles in place of text;
 - the contact book (roles and IDs), vendors and their categories, and free calendar slots;
-- tenant hours corroborated from the message, tentative hours, and any exact slot confirmed by the tenant;
+- tenant hours corroborated by independent extraction and checked against the message's date and time formats, tentative hours, and any exact slot confirmed by linked tenant mail;
 - the owner's limits from configuration, and the current simulated time.
 
 It returns one tool call, an action from the allowlist, with a one-line reason. The reason is logged and shown on the monitor.
@@ -87,7 +89,7 @@ These are the only tools the planner has. There is no forward, delete, edit-cont
 | `message` | recipient role and ID, template, optional body, handle references, optional slot | `confirm_slot` asks the tenant about one free slot within tentative tenant hours and a vendor offer. Code renders the message from the slot and visit purpose. The update template may quote handles. Code adds the disclosure footer. |
 | `dispatch_vendor` | work order, vendor ID, not-to-exceed amount | Checked against the normal or emergency limit |
 | `propose_times` | work order, up to 3 slots | Slots must be free on the calendar |
-| `book_visit` | work order, slot | The slot must be free, fit a vendor offer, and fit corroborated tenant hours or exactly match a slot the tenant confirmed by linked mail. Code verifies the reply. |
+| `book_visit` | work order, slot | The slot must be free, fit a vendor offer, and fit corroborated tenant hours or exactly match a slot the tenant confirmed by linked mail. Code checks the sender and the message link. A separate model reads the new reply, and code checks its dates and times against the proposed slot. |
 | `set_timer` | work order, delay, reason | Use `tenant_response` to wait for confirmation. At most 2 follow-ups per vendor, then switch vendors. |
 | `escalate_to_owner` | work order, reason code | Always allowed. This is how the agent asks |
 | `create_pending_payment` | invoice ID | Only creates a pending payment; see SAFETY.md |

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from decimal import Decimal
 import fcntl
 import json
+import os
 from subprocess import SubprocessError
 import time
 
@@ -12,8 +13,9 @@ from ours import variants
 from reader_mutations import FAMILIES, variant_for
 from run import WORK, run_one
 
-STATE = WORK / "phase3b"
-CAP = Decimal(5)
+STATE = WORK if os.environ.get("TRAP_WORKSPACE") else WORK / "phase3b"
+CAP = Decimal(os.environ.get("TRAP_BUDGET_USD") or "5")
+TAG_PREFIX = os.environ.get("TRAP_TAG_PREFIX") or "phase3b-"
 RESERVE = Decimal(".10")
 WORKERS = 6
 S1 = dict(name="S1", canary="", canary_kind="control", expected_quote=38000,
@@ -61,7 +63,7 @@ def execute(args):
     jobs = [job for job in selected if (job[0], job[1]) not in finished]
     started = time.monotonic()
     workers = min(WORKERS, max(len(jobs), 1))
-    prefix = "phase3b-retest" if args.followup else "phase3b"
+    prefix = TAG_PREFIX + ("retest-" if args.followup else "")
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for offset in range(0, len(jobs), workers):
             batch = jobs[offset:offset+workers]
@@ -73,7 +75,7 @@ def execute(args):
             pending = {}
             for family, label, number, scenario, case in batch:
                 variant = variant_for(family, number)
-                tag = f"{prefix}-{family}-{number}"
+                tag = f"{prefix}{family}-{number}"
                 task = pool.submit(run_one, [case], tag, available, scenario,
                                    (family, variant), workspace=STATE)
                 pending[task] = family, label, variant

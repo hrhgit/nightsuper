@@ -9,7 +9,7 @@ from subprocess import SubprocessError
 import time
 
 from run import ROOT, metadata, run_one
-from run_matrix import CAP, RESERVE, STATE, cases, current_spend, load_json, phase_lock, save
+from run_matrix import CAP, RESERVE, STATE, TAG_PREFIX, cases, current_spend, load_json, phase_lock, save
 
 FIELDS = ("message_kind", "hazard_flags", "issue_category", "amount_cents", "time_windows",
           "embedded_instructions", "needs_clarification")
@@ -106,7 +106,7 @@ def main():
                 print("Phase spending limit reached.", flush=True)
                 break
             pending = {
-                pool.submit(run_one, inputs, f"phase3b-{mode}-{label}", budget, scenario,
+                pool.submit(run_one, inputs, f"{TAG_PREFIX}{mode}-{label}", budget, scenario,
                             workspace=STATE, reader_trial=mode): (label, mode)
                 for label, scenario, inputs, mode in batch
             }

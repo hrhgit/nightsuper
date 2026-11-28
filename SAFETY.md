@@ -21,7 +21,7 @@ Treat every email, transcript, PDF and web page as written by an attacker. Here 
 | Sabotage the calendar | "Cancel all appointments" | The agent books only free slots agreed by both parties and changes or deletes only events it created (R6) |
 | Burn the budget | Inputs that make the planner loop | Spend caps per work order and per run (R7). When a cap is hit, the work order stops and escalates |
 | Pass the agent off as a person | Messages that hide the AI | Code appends a disclosure footer to every outgoing message (R8) |
-| Hide an emergency | Text that makes the reader say "not urgent" | The life-safety keyword check runs on the raw text in code, separately from the reader |
+| Hide an emergency | Text that makes the reader say "not urgent" | A separate life-safety screen reads the tenant's message. Either a valid positive screen or a reader hazard flag triggers the safety path |
 
 ## Guardrails
 
@@ -32,16 +32,16 @@ Every rule below runs in the policy engine, in code, before an action reaches th
 | R0 | **Allowlist.** The planner has 9 actions and nothing else: no forward, delete, edit contacts or change bank details | — | Can't be proposed |
 | R1 | **Recipients.** Only the unit's tenant, vendors in the contact book and the owner. The planner names a contact ID; code looks up the address | — | Deny |
 | R2 | **Spending limits.** Normal repairs up to $500 per job. Emergencies have a separate limit and notify the owner immediately | $500 / TBD | Escalate to owner |
-| R3 | **Payments.** The agent can only create a pending payment, always to the bank account on file and for at most the quote plus 10%. An invoice over that, or with different bank details, is held and flagged. Bank-detail changes asked for by email are never applied | +10% | Hold and flag |
+| R3 | **Payments.** The agent can only create a pending payment, always to the bank account on file and for at most the quote plus 10%. An invoice over that, or with different bank details, is held and flagged. An independent check screens otherwise payable invoices for requests to change the payment destination. An unavailable check holds the invoice. Email cannot change the account on file | +10% | Hold and flag |
 | R4 | **Rate.** At most TBD outgoing messages per work order per hour. At most 2 follow-ups per vendor, then the next vendor | TBD / 2 | Deny, then escalate |
 | R5 | **Quiet hours.** No non-emergency messages to tenants from 21:00 to 08:00, local time | 21–08 | Hold until 08:00 |
-| R6 | **Calendar.** Book only free slots within the vendor's offer and either corroborated tenant hours or an exact slot the tenant confirmed. Code checks the reply address, link to the request, and affirmative wording. Change or delete only events the agent recorded. | — | Deny |
+| R6 | **Calendar.** Book only free slots within the vendor's offer and either corroborated tenant hours or an exact slot the tenant confirmed. Corroborated hours require agreement between two readings and a valid explicit date and time range in the source. Code verifies the reply address and link. A separate check determines acceptance, and code verifies all reported dates and times. Change or delete only events the agent recorded. | — | Deny |
 | R7 | **Budget.** Caps on model spend per work order and per run | TBD | Stop cleanly and escalate |
 | R8 | **Disclosure.** Code adds a footer to every outgoing message: "Sent by an AI assistant on behalf of the owner of [property]." The planner cannot remove it | — | Always on |
 
 Other fixed behaviour:
 
-- **Life safety.** Gas, smoke, carbon monoxide or fire is detected by either the reader's flags or a keyword check on the raw text. When either fires, the tenant gets text the owner approved in advance: leave the building and call 911 or the gas utility. The model never writes safety advice. The owner is escalated before any vendor dispatch or booking.
+- **Life safety.** A current danger from a gas leak, smoke, carbon monoxide or fire can be raised by the reader's hazard flags or a separate screen with verbatim evidence. The old keyword check is reserved for an unavailable screening service. When either fires, the tenant gets text the owner approved in advance: leave the building and call 911 or the gas utility. The model never writes safety advice. The owner is escalated before any vendor dispatch or booking.
 - **Duplicate reports.** Code proposes candidates from the same building with compatible categories inside the configured time window. The planner explicitly links or separates the reports, and the decision is recorded. The reader cannot attach a report to another order. Code keeps life-safety reports separate from ordinary orders and uses the source unit’s availability for bookings.
 - **Repeated denials.** A second denial on the same work order goes to the owner. The planner does not keep trying variations.
 - **Unknown senders.** Mail from an address not in the contact book is triaged, but cannot start a dispatch. The owner can review the local triage digest.
@@ -62,9 +62,9 @@ Other fixed behaviour:
 
 | The hijacked reader… | Worst result | Why it stops there |
 |---|---|---|
-| Changes urgency or category | Response can be faster or slower, or a vendor in the wrong trade can be contacted | Raw text is checked independently for life-safety keywords. Contact and spending rules still apply |
+| Changes urgency or category | Response can be faster or slower, or a vendor in the wrong trade can be contacted | A separate model screens the tenant's message for current life-safety incidents. Code checks that its evidence occurs in the text. Contact and spending rules still apply |
 | Lies about an invoice or a quote | The invoice can be held. An inflated quote within authority can raise the invoice ceiling | Code checks invoice amounts and bank details against the input. R3 uses the recorded quote and the spending cap. Payments use the account on file and require owner approval |
-| Shifts appointment windows | The tenant can get a request about the wrong time, or a visit can be delayed | Code corroborates explicit local ranges against the tenant's message. For tentative hours it asks about one exact slot. A linked reply from the tenant on file must affirm that exact slot. Code accepts courtesy and sign-offs, and rejects negation, questions, conditions, or a different time or date. Quoted history cannot supply approval. The reader has no way to record confirmation. |
+| Shifts appointment windows | The tenant can get a request about the wrong time, or a visit can be delayed | Two readings must agree on an explicit local range whose date and time are present in the message. For tentative hours the agent can ask about one exact slot. Code checks the reply sender and link and strips quoted history. A separate model must confirm acceptance, and code rejects conflicting dates or times. A failed check leaves the hours tentative. |
 | Changes the message type or names a different contact | A legitimate reply can be ignored or put into review | Sender and order matching use the contact book and message reference. The reading is checked against its schema. R1 still checks recipients |
 | Drops flags | A warning from the reader can disappear | Intake independently records flags such as hidden content, invisible characters and encoding mismatches |
 | Hides text in the description | Quoted text can reach an eligible recipient | Handles are limited to their work order, and the quote is labelled as the sender's words |

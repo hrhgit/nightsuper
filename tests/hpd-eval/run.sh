@@ -17,7 +17,7 @@ else
     input="$suite/messages.jsonl"
 fi
 test -s "$input"
-docker compose run --rm -T --no-deps \
+docker compose run --rm -T --no-deps -e "HPD_BUDGET_USD=${HPD_BUDGET_USD:-0.98}" \
     -v "$root/drive.py:/eval/drive.py:ro" -v "$input:/eval/input.jsonl:ro" \
     -v "$suite/splits.jsonl:/eval/splits.jsonl:ro" -v "$state:/results" \
     agent python /eval/drive.py "$mode" "$@"
