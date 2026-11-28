@@ -340,3 +340,17 @@ async def test_tenant_mail_released_late_waits_through_quiet_hours(make_runner, 
     await runner._release_due()
     assert [address for address, _ in runner.mail.sent] == ["tenant-2a@maple-street.test"]
     assert runner.db.execute("SELECT status FROM outbox WHERE id=?", (key,)).fetchone()[0] == "sent"
+
+
+async def test_budget_refusal_on_reader_retry_keeps_first_immediate_hazard(make_runner):
+    from nightsuper.budget import BudgetReached
+
+    runner = make_runner(dict(reader("repair_request"), description=None, hazard_flags=["gas_smell"]),
+                         BudgetReached("Run limit"))
+    with pytest.raises(BudgetReached):
+        await ingest(runner, "", "Please review the maintenance problem.")
+    order = runner.db.execute("SELECT urgency,state FROM work_orders").fetchone()
+    assert tuple(order) == ("immediate_emergency", "ESCALATED")
+    assert runner.db.execute("""
+        SELECT 1 FROM outbox WHERE status='queued' AND json_extract(payload,'$.template')='life_safety'
+    """).fetchone()

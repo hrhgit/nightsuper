@@ -27,7 +27,7 @@ from .actions import Proposal
 from .planner import plan
 from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
                      quiet_release, system_mail_release)
-from .reader import ReaderFailure, Window, cents, read
+from .reader import ReaderBudgetReached, ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
 from .rules import (
     REFERENCE, duplicate_order, hazard_urgency, has_invoice_total, inconsistent_invoice_total, invoice_unit_mismatch,
@@ -341,8 +341,9 @@ class Runner:
                                      "hidden_text": f"$H{incoming.id}" if incoming.hidden_count else None,
                                  })
         except BudgetReached as error:
-            if safety_kind != "none":
-                self._route_unreadable_tenant(incoming, order, safety_kind, (), budget_error=error)
+            hints = error.hazards if isinstance(error, ReaderBudgetReached) else ()
+            if hazard_urgency(hints, screened=raw_hazard) == "immediate_emergency":
+                self._route_unreadable_tenant(incoming, order, safety_kind, hints, budget_error=error)
             raise
         except ModelError as error:
             self.audit("reader_failed", input_id=incoming.id, error=str(error), raw_life_safety=raw_hazard)

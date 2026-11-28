@@ -29,6 +29,12 @@ class ReaderFailure(ModelError):
         self.hazard_flags = frozenset(hazard_flags)
 
 
+class ReaderBudgetReached(BudgetReached):
+    def __init__(self, error, hazards):
+        super().__init__(str(error), error.order_id)
+        self.hazards = tuple(sorted(hazards))
+
+
 def hazard_hints(text: str) -> list[Hazard]:
     """Retain only a valid hazard field from otherwise unreadable structured output."""
     try:
@@ -232,7 +238,9 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
                     "property_time": now.isoformat(), "input": text, "intake_facts": intake_facts or {},
                 }),
             )
-        except BudgetReached:
+        except BudgetReached as error:
+            if hazards and schema is TenantReading:
+                raise ReaderBudgetReached(error, hazards) from None
             raise
         except ModelError as error:
             raise ReaderFailure(str(error), hazards) from None
