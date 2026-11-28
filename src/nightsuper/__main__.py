@@ -26,14 +26,30 @@ from .world import Property, Script, SimClock, load_scenario, read_yaml
 DATA = Path(os.getenv("NIGHTSUPER_DATA_DIR", "data"))
 
 
+def stopped_run(selection):
+    latest = DATA / "latest-run"
+    run_id = selection or (latest.read_text().strip() if latest.exists() else "")
+    if not re.fullmatch(r"[a-f0-9]{12}", run_id):
+        return False
+    path = DATA / run_id / "state.sqlite3"
+    if not path.is_file():
+        return False
+    with closing(connect(path)) as db:
+        saved = restore_runtime(db)
+        return saved is not None and saved["status"] == "stopped"
+
+
 @contextmanager
-def run_lock():
+def run_lock(*, resume=False, selection=None):
     DATA.mkdir(exist_ok=True)
     with (DATA / "run.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("An agent run is already active.") from None
+            if not resume or not stopped_run(selection):
+                raise ValueError("An agent run is already active.") from None
+            # The stopped run can still own a worker. Wait for its lock before looking up a receipt.
+            fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 
 
@@ -167,8 +183,9 @@ def main() -> None:
     if args.command == "run" and not args.selection:
         parser.error("Supply a scenario, for example make run S=S1")
     try:
-        with run_lock():
-            asyncio.run(run(args.selection, api_key, provider, resume=args.command == "resume"))
+        resuming = args.command == "resume"
+        with run_lock(resume=resuming, selection=args.selection):
+            asyncio.run(run(args.selection, api_key, provider, resume=resuming))
     except (RunIncomplete, ValueError) as error:
         print(f"NightSuper stopped: {str(error).replace(api_key, '[redacted]')}", file=sys.stderr)
         raise SystemExit(1) from None

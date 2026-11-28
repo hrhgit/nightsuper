@@ -256,8 +256,8 @@ async def control(action: str, request: Request):
     async with session_lock:
         selected = projection(active())
         if action in {"open", "resume"}:
-            if app.state.children or (selected and selected["primary"]
-                                      and selected["status"] in {"running", "stopping"}):
+            if (action == "open" and app.state.children or selected and selected["primary"]
+                    and selected["status"] in {"running", "stopping"}):
                 raise HTTPException(409, "An agent run is active.")
             if action == "resume" and (not selected or not selected["primary"]
                                        or selected["status"] != "stopped"):

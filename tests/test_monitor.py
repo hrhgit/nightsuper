@@ -144,3 +144,23 @@ def test_mailpit_link_uses_the_configured_sandbox_port(monkeypatch):
         assert 'href="/mailpit"' in client.get("/").text
         redirect = client.get("/mailpit", follow_redirects=False)
     assert redirect.headers["location"] == "http://127.0.0.1:18025/"
+
+
+async def test_monitor_accepts_resume_while_a_stopped_child_drains(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    selected = {"primary": True, "status": "stopped", "run_id": "a" * 12}
+    monkeypatch.setattr(monitor, "active", lambda: None)
+    monkeypatch.setattr(monitor, "projection", lambda _: selected)
+    monkeypatch.setattr(monitor.app.state, "children", {object()})
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
+    launch = AsyncMock()
+    monkeypatch.setattr(monitor, "launch", launch)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=monitor.app),
+                                 base_url="http://testserver") as client:
+        response = await client.post("/api/control/resume", headers={"X-NightSuper": "monitor"})
+    assert response.status_code == 200
+    launch.assert_awaited_once_with(["resume", selected["run_id"]])

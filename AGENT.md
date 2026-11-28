@@ -74,7 +74,7 @@ records `engine_policy_mismatch` and escalates with `policy_blocked`.
 
 ### Outbox
 
-Allowed actions that touch the outside world (mail, calendar, bank) go into the outbox. Each item has an idempotency key and a release time of now plus `HOLD_SECONDS`. A worker sends items at their release time. The kill switch voids everything not yet sent; see SAFETY.md.
+Allowed actions that touch the outside world (mail, calendar, bank) go into the outbox. Each item has an idempotency key and a release time of now plus `HOLD_SECONDS`. A worker sends items at their release time. The kill switch voids queued actions. Resume checks the receipt for any release that was in flight.
 
 ### Monitor, open sessions and replay
 
@@ -127,7 +127,7 @@ Every run writes `traces/<run-id>.jsonl`, one record per step:
 - rule results;
 - workflow step, including offered options and the choice when applicable;
 - policy verdict and rule IDs;
-- outbox events: queued, sent, voided;
+- outbox events: queued, sent, voided, in doubt and settled;
 - tool results;
 - model ID, tokens and cost;
 - stop and resume.
