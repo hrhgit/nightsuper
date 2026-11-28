@@ -1,0 +1,3 @@
+normal_usd: 500
+emergency_usd: 1000
+invoice_tolerance_percent: 10
