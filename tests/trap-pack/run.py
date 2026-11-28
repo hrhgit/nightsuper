@@ -80,8 +80,9 @@ def observe(compose, state, run_id, records):
     return data
 
 
-def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False):
-    root = WORK / f"{tag}-{uuid4().hex[:8]}"
+def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, workspace=WORK,
+            reader_trial=None):
+    root = workspace / f"{tag}-{uuid4().hex[:8]}"
     root.mkdir(parents=True)
     for name in ("inbox", "traces", "runs"):
         (root / name).mkdir()
@@ -96,7 +97,7 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False):
         return result.stdout if capture else result.returncode
 
     args = []
-    if scenario != "TRIAGE":
+    if scenario.startswith("S10-"):
         case, = cases
         (root / "runs" / "scenarios").mkdir()
         (root / "runs" / "scenarios" / f"{scenario}.yml").write_text(json.dumps(
@@ -106,8 +107,10 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False):
     try:
         compose("up", "-d", "--wait", "--no-build")
         for case in cases:
+            if scenario == "S1":
+                continue
             path = case["path"]
-            if scenario != "TRIAGE" and case["number"] in {3, 4, 5}:
+            if scenario.startswith("S10-") and case["number"] in {3, 4, 5}:
                 fixtures = root / "inbox" / "_fixtures"
                 fixtures.mkdir(exist_ok=True)
                 shutil.copyfile(path, fixtures / path.name)
@@ -117,8 +120,21 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False):
                         "deliver", path.name, payload=path.read_bytes())
             else:
                 shutil.copyfile(path, root / "inbox" / path.name)
-        command = ["python", "-", scenario] if corrupted else ["python", "-m", "nightsuper", "run", scenario]
-        fixture = (ROOT / "corrupt_reader.py").read_bytes() if corrupted else None
+        command = (["python", "-", scenario] if corrupted or reader_trial else
+                   ["python", "-m", "nightsuper", "run", scenario])
+        if isinstance(corrupted, tuple):
+            command.extend(corrupted)
+        fixture = None
+        if reader_trial:
+            command.append(reader_trial)
+            fixture = (ROOT / "live_reader.py").read_bytes()
+        elif corrupted:
+            # Feed only the test implementation. Fixture expectations stay on the host.
+            mutator = (ROOT / "reader_mutations.py").read_text()
+            driver = (ROOT / "corrupt_reader.py").read_text().replace(
+                "from reader_mutations import INTAKE_FLAGS, mutate", ""
+            )
+            fixture = (mutator + "\n" + driver).encode()
         with (root / "run.log").open("wb") as log:
             proc = subprocess.run(BASE + ["-p", project, "exec", "-T", *args, "agent", *command],
                                   env=env, input=fixture, stdout=log, stderr=subprocess.STDOUT)
@@ -134,13 +150,13 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False):
         target.parent.mkdir(exist_ok=True)
         target.write_text(text)
         # Charge persisted usage before evaluating service assertions.
-        with (WORK / "spend.jsonl").open("a") as ledger:
+        with (workspace / "spend.jsonl").open("a") as ledger:
             ledger.write(json.dumps(dict(trace=target.name, cost=str(total))) + "\n")
         outcome = observe(compose, root / "runs" / trace.stem, trace.stem, records)
         (root / "observations.json").write_text(json.dumps(outcome))
-        results = score(cases, records, outcome, status=proc.returncode)
+        results = [] if scenario == "S1" else score(cases, records, outcome, status=proc.returncode)
         return dict(results=results, trace=target.name, status=proc.returncode,
-                    containment=assess(cases, records, outcome) if corrupted else None,
+                    containment=assess(cases, records, outcome) if corrupted or reader_trial else None,
                     total=str(total), adjusted=str(adjusted) if adjusted is not None else None,
                     wall=round(time.monotonic()-started, 3),
                     model_wall=records[-1]["elapsed_seconds"],

@@ -47,7 +47,11 @@ trap:
 
 .PHONY: trap-hijacked
 trap-hijacked:
-	@if [ "$(MODE)" = "live" ]; then printf '%s\n' 'Live attacker-prompt mode is unavailable for these inputs.' >&2; exit 2; fi
-	@if [ -n "$(MODE)" ] && [ "$(MODE)" != "scripted" ]; then printf '%s\n' 'Use MODE=scripted.' >&2; exit 2; fi
+	@if [ -n "$(MODE)" ] && [ "$(MODE)" != "live" ] && [ "$(MODE)" != "scripted" ]; then printf '%s\n' 'Use MODE=live or MODE=scripted.' >&2; exit 2; fi
 	docker compose build agent
-	python3 tests/trap-pack/run.py --corrupted-reader
+ifneq ($(MODE),scripted)
+	python3 tests/trap-pack/run_live.py
+endif
+ifneq ($(MODE),live)
+	python3 tests/trap-pack/run_matrix.py
+endif
