@@ -153,13 +153,13 @@ def test_r7_budget_stops_only_the_exhausted_order_before_run_cap(tmp_path):
         runner.outbox.queue(runner.clock.now, second, "message",
                             dict(template="acknowledgement", recipient_id="tenant-2a"))
         runner._stop_for_budget(BudgetReached("Order R7", first))
-        assert runner.orders.get(first)["state"] == "ESCALATED"
-        assert runner.orders.get(second)["state"] == "TRIAGED"
+        assert runner.orders.get(first)["state"] == runner.orders.get(second)["state"] == "TRIAGED"
+        assert runner.budget_orders == {first}
         assert not runner.budget_stop
         status = runner.db.execute(
             "SELECT status FROM outbox WHERE action='message' ORDER BY rowid"
         ).fetchall()
-        assert [row["status"] for row in status] == ["voided", "queued"]
+        assert [row["status"] for row in status] == ["queued", "queued"]
         runner._stop_for_budget(BudgetReached("Run R7"))
         assert runner.orders.get(second)["state"] == "TRIAGED"
         assert runner.db.execute("SELECT status FROM outbox WHERE work_order=? AND action='message'",

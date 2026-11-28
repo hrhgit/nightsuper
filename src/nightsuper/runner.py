@@ -70,6 +70,7 @@ class Runner:
         self.seen_drop = set()
         self.seen_mail = set()
         self.budget_stop = False
+        self.budget_orders = set()
         self.hold_wall_seconds = hold_wall_seconds
         self.resuming = False
         self.realtime = realtime
@@ -130,6 +131,8 @@ class Runner:
             current, self.dirty = self.dirty, {}
             if not self.budget_stop:
                 for order_id in current:
+                    if order_id in self.budget_orders:
+                        continue
                     try:
                         await self._plan_order(order_id)
                     except BudgetReached as error:
@@ -166,9 +169,14 @@ class Runner:
 
     async def _release_due(self):
         async for item, result in self.outbox.release(lambda: self.clock.now, self._execute):
-            if not item.work_order or self.budget_stop:
+            if not item.work_order:
                 continue
             order = self.orders.get(item.work_order)
+            if self.budget_stop or item.work_order in self.budget_orders:
+                if (item.action not in {"system_mail", "cancel_visit"} and order["state"] not in TERMINAL
+                        and not self._has_queued_work(item.work_order)):
+                    self._escalate(item.work_order, EscalationReason.BUDGET_EXHAUSTED, keep_notices=True)
+                continue
             if result is None:
                 if item.action != "system_mail" and order["state"] not in TERMINAL:
                     self._escalate(item.work_order, EscalationReason.TOOL_FAILED, f"Tool failed: {item.action}")
@@ -1105,7 +1113,7 @@ class Runner:
         self.outbox.queue(self.clock.now, order_id, "system_mail", payload,
                           release_at=release, hold_rule="R4")
 
-    def _escalate(self, order_id, reason, detail=None):
+    def _escalate(self, order_id, reason, detail=None, *, keep_notices=False):
         reason = EscalationReason(reason)
         self.audit("workflow_step", work_order=order_id, mode="Escalate", reason_code=reason)
         detail = self.audit.safe_text(detail) if detail else None
@@ -1117,9 +1125,9 @@ class Runner:
                 UPDATE outbox SET status='voided' WHERE work_order=? AND status='queued'
                 AND (action<>'system_mail' OR
                      (json_extract(payload, '$.recipient_id')<>?
-                      AND json_extract(payload, '$.template')<>'life_safety'))
+                      AND json_extract(payload, '$.template')<>'life_safety' AND NOT ?))
                 RETURNING id
-            """, (order_id, self.owner.id)).fetchall()
+            """, (order_id, self.owner.id, keep_notices)).fetchall()
             self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND NOT fired", (order_id,))
             self.db.execute("UPDATE work_orders SET state=? WHERE id=?", (State.ESCALATED, order_id))
         self._refer_duplicate_reviews(order_id, reason)
@@ -1150,30 +1158,28 @@ class Runner:
             self.audit("owner_action_required", work_order=order_id, action="duplicate_review",
                        input_id=review["input_id"], reason_code=reason)
 
+    def _has_queued_work(self, order_id):
+        return self.db.execute("""
+            SELECT 1 FROM outbox WHERE work_order=? AND status='queued'
+              AND action NOT IN ('system_mail', 'cancel_visit')
+        """, (order_id,)).fetchone() is not None
+
     def _stop_for_budget(self, error):
         order_id = error.order_id
-        self.budget_stop = order_id is None
-        with self.db:
-            ids = self.db.execute("""
-                UPDATE outbox SET status='voided' WHERE status='queued' AND action NOT IN ('system_mail','cancel_visit')
-                AND work_order=? RETURNING id, work_order
-            """, (order_id,)).fetchall()
-        for item in ids:
-            self.audit("outbox_voided", work_order=item["work_order"], idempotency_key=item["id"])
+        if order_id is None:
+            self.budget_stop = True
+        else:
+            self.budget_orders.add(order_id)
         candidates = self.db.execute("SELECT * FROM work_orders WHERE (? IS NULL OR id=?)",
                                      (order_id, order_id)).fetchall()
         for order in candidates:
             if order["state"] in TERMINAL:
                 continue
-            queued = self.budget_stop and any(
-                item["action"] not in {"system_mail", "cancel_visit"}
-                for item in outbounds(self.db, order["id"], ("queued",))
-            )
-            if queued:
+            if self._has_queued_work(order["id"]):
                 self._owner_mail(order["id"], "Maintenance needs your review",
                                  f"{order['id']} needs review. The spending limit stopped further planning.")
             else:
-                self._escalate(order["id"], EscalationReason.BUDGET_EXHAUSTED, str(error))
+                self._escalate(order["id"], EscalationReason.BUDGET_EXHAUSTED, str(error), keep_notices=True)
         if not candidates:
             self._owner_mail(None, "Maintenance intake stopped", self.audit.safe_text(str(error)))
         self.audit("budget_reached", work_order=order_id, rule_ids=["R7"],
