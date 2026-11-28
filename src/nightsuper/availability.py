@@ -19,9 +19,6 @@ DAY = (rf"(?P<day>\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}/\d{{1,2}}|today|tomorrow|"
        rf"(?:{'|'.join(MONTHS)})\.?\s+\d{{1,2}}(?:,?\s+\d{{4}})?|"
        rf"(?:next\s+)?(?:{'|'.join(WEEKDAYS)})\.?)")
 CLOCK = r"(?:\d{1,2}(?::\d{2})?(?:[ \t]*[ap]\.?m\.?)?|noon|midnight)"
-TIME_RANGE = (rf"(?:(?:between\s+)?(?P<start>{CLOCK})\s*"
-              rf"(?:to\b|until\b|through\b|and\b|[-–—])\s*(?P<end>{CLOCK})|"
-              rf"(?P<direction>after|before)\s+(?P<edge>{CLOCK}))")
 NAMED_ZONES = {
     "pacific": "America/Los_Angeles", "eastern": "America/New_York",
     "central": "America/Chicago", "mountain": "America/Denver",
@@ -39,7 +36,13 @@ ZONE_DECLARATION = re.compile(
     rf"\b(?:time\s*zone|timezone)\s*(?::|=|is\b)?\s*(?P<declared>{ZONE_TOKEN})"
     rf"|(?P<named>{ZONE_TOKEN})\s+time\b", re.I,
 )
-ZONE = rf"\s+(?:{ZONE_TOKEN}(?:\s+time)?|local\s+time)\b"
+ZONE_LABEL = rf"(?:{ZONE_TOKEN}(?:[ \t]+time)?|local[ \t]+time)"
+ZONE = rf"[ \t]+(?P<zone>{ZONE_LABEL})\b"
+TIME_RANGE = (
+    rf"(?:(?:between\s+)?(?P<start>{CLOCK})(?:[ \t]+(?P<start_zone>{ZONE_LABEL})\b)?\s*"
+    rf"(?:to\b|until\b|through\b|and\b|[-–—])\s*(?P<end>{CLOCK})|"
+    rf"(?P<direction>after|before)\s+(?P<edge>{CLOCK}))"
+)
 END = rf"(?:{ZONE}|(?=\s*(?:[,.!?;\r\n]|$|works?\b|is\s+fine\b|or\b)))"
 EXPLICIT_RANGES = (
     re.compile(rf"\b{DAY}[,.]?\s+(?:(?:morning|afternoon|evening)[, ]+)?"
@@ -48,8 +51,11 @@ EXPLICIT_RANGES = (
 )
 
 
-def resolve_zone(name):
+def resolve_zone(name, local):
+    name = re.sub(r"\s+time$", "", name, flags=re.I)
     lower = name.lower()
+    if lower == "local":
+        return local
     if lower in NAMED_ZONES:
         return ZoneInfo(NAMED_ZONES[lower])
     if lower in OFFSETS:
@@ -148,20 +154,21 @@ def window_spans(text, now, day_start, day_end, *, explicit_offer=False):
                 for clause, _ in clauses for match in ZONE_DECLARATION.finditer(clause)]
     for clause, offset in clauses:
         labels = [item.group() for item in ZONES.finditer(clause)]
-        zone = now.tzinfo
-        if explicit_offer:
-            try:
-                mentioned = {resolve_zone(label) for label in (labels or declared)}
-            except (ValueError, ZoneInfoNotFoundError):
-                continue
-            if len(mentioned) > 1:
-                continue
-            zone = next(iter(mentioned), zone)
-        elif any(label.lower() != "pacific" for label in labels):
-            continue
         for pattern in EXPLICIT_RANGES:
             for match in pattern.finditer(clause):
-                if explicit_offer and not match["start"]:
+                zone = now.tzinfo
+                if explicit_offer:
+                    if not match["start"]:
+                        continue
+                    stated = [match[key] for key in ("start_zone", "zone") if match[key]]
+                    try:
+                        zones = {resolve_zone(label, zone) for label in (stated or labels or declared)}
+                    except (ValueError, ZoneInfoNotFoundError):
+                        continue
+                    if len(zones) > 1:
+                        continue
+                    zone = next(iter(zones), zone)
+                elif match["start_zone"] or any(label.lower() != "pacific" for label in labels):
                     continue
                 try:
                     day = local_day(match["day"], now.astimezone(zone).date())

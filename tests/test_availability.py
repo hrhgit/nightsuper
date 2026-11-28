@@ -157,3 +157,17 @@ async def test_vendor_window_inherits_a_separate_zone_declaration(separator):
     result, _ = await verified_vendor_offer(FakeModel(), body, NOW, [intended, wrong],
                                             day_start=time(8), day_end=time(20))
     assert result == [intended.model_dump(mode="json")]
+
+
+async def test_cited_vendor_windows_each_resolve_their_own_zone():
+    from nightsuper.availability import verified_vendor_offer
+
+    source = ("February 18 from 2pm Eastern to 3pm Eastern, or "
+              "February 18 from 4pm to 5pm Pacific.")
+    windows = [Window.model_validate(dict(start=f"2027-02-18T{hour:02}:00:00-08:00",
+                                          end=f"2027-02-18T{hour + 1:02}:00:00-08:00"))
+               for hour in (11, 16)]
+    result, citations = await verified_vendor_offer(FakeModel(), source, NOW, windows,
+                                                   day_start=time(8), day_end=time(20))
+    assert result == [window.model_dump(mode="json") for window in windows]
+    assert len(citations) == 2
