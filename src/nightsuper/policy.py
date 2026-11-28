@@ -17,7 +17,7 @@ from .actions import (
     Escalate, ResolveDuplicate, WorkAction, parse_action,
 )
 from .workflow import (
-    confirmation_templates, contains, message_key, booking_withdrawn, outbounds, owned_event_uid,
+    confirmation_templates, contains, message_key, booking_withdrawn, needs_reschedule, outbounds, owned_event_uid,
     since_booking, tenant_availability, vendor_offer, visit_windows,
 )
 from .world import Spec, read_yaml
@@ -421,11 +421,13 @@ def withdrawn_visit(db, order, now, calendar):
     if not order["slot_start"] or not order["vendor_id"]:
         return None
     uid = owned_event_uid(db, order["id"])
-    if not uid or not calendar.owns(uid) or now >= datetime.fromisoformat(order["slot_start"]):
+    if not uid or not calendar.owns(uid):
         return None
-    basis, _, tentative = tenant_availability(db, order)
-    windows, _ = visit_windows(db, order)
-    if not basis or not booking_withdrawn(db, order, now, [*windows, *tentative]):
+    end = order["slot_end"]
+    as_of = end if end and now >= datetime.fromisoformat(end) else None
+    basis, _, tentative = tenant_availability(db, order, as_of=as_of)
+    windows, _ = visit_windows(db, order, as_of=as_of)
+    if not basis or not needs_reschedule(order, [*windows, *tentative]):
         return None
     change = db.execute("SELECT received_at, fields FROM inputs WHERE id=?", (basis,)).fetchone()
     latest_booking = next((item for item in reversed(outbounds(db, order["id"]))

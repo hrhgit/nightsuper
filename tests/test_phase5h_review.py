@@ -273,3 +273,45 @@ async def test_accepted_reply_with_missed_narrow_hazard_cannot_book(tmp_path):
         assert runner.db.execute("SELECT 1 FROM work_orders WHERE urgency='immediate_emergency'").fetchone()
     finally:
         close(runner)
+
+
+def add_tenant_windows(runner, order, windows):
+    return runner.db.execute("""
+        INSERT INTO inputs(sha256,raw_path,source,received_at,sender_id,work_order,fields,processed)
+        VALUES ('tenant-' || ?, 'unused', 'email', ?, 'tenant-2a', ?, ?, 1) RETURNING id
+    """, (runner.clock.now.isoformat(), runner.clock.now.isoformat(), order, json.dumps(dict(
+        message_kind="availability", sender_id="tenant-2a", availability_action="replace", time_windows=windows,
+        corroborated_tenant_windows=windows)))).fetchone()[0]
+
+
+@pytest.mark.parametrize("seconds_before_start", [1, 10, 20, 21, -1, -120])
+async def test_owned_withdrawal_survives_crossing_visit_start(tmp_path, seconds_before_start):
+    from test_faults import install_fixtures
+    from test_phase6 import open_order
+
+    runner = setup_run(tmp_path, FakeModel())
+    install_fixtures(runner)
+    try:
+        order = open_order(runner, "SCHEDULED")
+        start = runner.clock.now + timedelta(seconds=seconds_before_start)
+        end = start + timedelta(hours=1)
+        runner.db.execute("UPDATE work_orders SET slot_start=?,slot_end=?,booking_revision=2 WHERE id=?",
+                          (start.isoformat(), end.isoformat(), order))
+        uid = "orchard-pump-visit"
+        runner.db.execute("INSERT INTO calendar_events VALUES (?,?,?,?,?)",
+                          (uid, order, runner.calendar.calendar_id, start.isoformat(), end.isoformat()))
+        add_tenant_windows(runner, order, [])
+        removed = []
+        runner.calendar.owns = lambda value: value == uid
+        runner.calendar.remove_event = removed.append
+        runner.calendar.record_deletion = lambda value: runner.db.execute(
+            "DELETE FROM calendar_events WHERE uid=?", (value,))
+        runner._escalate(order, "missing_information")
+        while due := runner.outbox.next_due():
+            runner.clock.now = due
+            await runner._release_due()
+        assert removed == [uid]
+        assert any("cancelled" in msg.get_content() for dest, msg in runner.mail.sent
+                   if dest == runner.property.contact("rapidflow").email)
+    finally:
+        close(runner)
