@@ -36,7 +36,7 @@ from .rules import (
 )
 from .simulation import deliver
 from .storage import migrate_outbox, save_runtime
-from .workflow import (confirmation_templates, contains, needs_reschedule, outbounds, owned_event_uid, tenant_availability,
+from .workflow import (confirmation_templates, contains, booking_withdrawn, outbounds, owned_event_uid, tenant_availability,
                        visit_windows)
 from .world import Property, Script, SimClock, read_yaml
 
@@ -499,7 +499,7 @@ class Runner:
             elif reading.message_kind in {"quote", "vendor_reply"}:
                 price = cents(reading.amount)
                 rescheduling = (order["state"] == State.SCHEDULED
-                                and needs_reschedule(order, visit_windows(self.db, order)[0]))
+                                and booking_withdrawn(self.db, order, self.clock.now, visit_windows(self.db, order)[0]))
                 if order["state"] in {State.SCHEDULED, State.INVOICED} and not rescheduling:
                     if reading.message_kind == "vendor_reply" and price is None:
                         return
@@ -525,7 +525,7 @@ class Runner:
             if current_basis == incoming.id:
                 booked_for, _ = visit_windows(self.db, current_order)
                 obsolete_templates = {"confirm_slot"}
-                if needs_reschedule(current_order, booked_for):
+                if booking_withdrawn(self.db, current_order, self.clock.now, booked_for):
                     obsolete_templates.update(confirmation_templates(current_order))
                 self._void_queued(order_id, {"book_visit": lambda payload:
                                   not contains(booked_for, Window.model_validate(payload["slot"])),

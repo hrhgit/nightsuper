@@ -25,12 +25,15 @@ def message_id(key: str) -> str:
     return f"<{key}@maple-street.test>"
 
 
-def latest_request(db, order_id, basis_input_id):
+def latest_request(db, order_id, basis_input_id, *, as_of=None):
     return db.execute("""
         SELECT slot_requests.*, payload, release_at FROM slot_requests JOIN outbox
         ON outbox_id=outbox.id WHERE work_order=? AND basis_input_id=? AND status='sent'
+        AND (? IS NULL OR EXISTS (
+            SELECT 1 FROM inputs WHERE id=reply_input_id AND julianday(received_at)<=julianday(?)
+        ))
         ORDER BY outbox.rowid DESC LIMIT 1
-    """, (order_id, basis_input_id)).fetchone()
+    """, (order_id, basis_input_id, as_of, as_of)).fetchone()
 
 
 def request_slot(request):

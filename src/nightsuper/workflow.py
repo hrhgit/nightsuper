@@ -1,16 +1,17 @@
 import json
+from datetime import datetime
 from sqlite3 import Connection
 
 from .confirmation import latest_request, request_slot
 from .reader import Window
 
 
-def tenant_availability(db, order):
+def tenant_availability(db, order, *, as_of=None):
     for row in db.execute("""
         SELECT inputs.id, fields FROM inputs JOIN contacts ON sender_id=contacts.id
         WHERE work_order=? AND role='tenant' AND unit=? AND fields IS NOT NULL
-        ORDER BY inputs.id DESC
-    """, (order["id"], order["unit"])):
+        AND (? IS NULL OR julianday(received_at)<=julianday(?)) ORDER BY inputs.id DESC
+    """, (order["id"], order["unit"], as_of, as_of)):
         field = json.loads(row["fields"])
         if field["message_kind"] == "availability" or (
                 field["message_kind"] in {"repair_request", "slot_reply"} and field["time_windows"]):
@@ -23,9 +24,9 @@ def tenant_availability(db, order):
     return None, [], []
 
 
-def visit_windows(db: Connection, order) -> tuple[list[Window], list[Window]]:
-    basis, tenant, _ = tenant_availability(db, order)
-    request = latest_request(db, order["id"], basis)
+def visit_windows(db: Connection, order, *, as_of=None) -> tuple[list[Window], list[Window]]:
+    basis, tenant, _ = tenant_availability(db, order, as_of=as_of)
+    request = latest_request(db, order["id"], basis, as_of=as_of)
     if request and request["accepted"]:
         tenant.append(request_slot(request))
     return tenant, [Window.model_validate(slot) for slot in vendor_offer(db, order)[1].get("time_windows", [])]
@@ -47,6 +48,13 @@ def needs_reschedule(order, tenant_windows) -> bool:
         return False
     booked = Window(start=order["slot_start"], end=order["slot_end"])
     return not contains(tenant_windows, booked)
+
+
+def booking_withdrawn(db, order, now, windows):
+    end = order["slot_end"]
+    if end and now >= datetime.fromisoformat(end):
+        windows, _ = visit_windows(db, order, as_of=end)
+    return needs_reschedule(order, windows)
 
 
 def owned_event_uid(db, order_id):

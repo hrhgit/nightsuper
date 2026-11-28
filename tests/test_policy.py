@@ -45,9 +45,11 @@ def order_context(tmp_path):
     visit = dict(start=(NOW - timedelta(hours=1)).isoformat(), end=NOW.isoformat())
     db.execute("UPDATE work_orders SET slot_start=?,slot_end=?",
                (visit["start"], visit["end"]))
-    db.execute("UPDATE inputs SET sender_id='t',fields=? WHERE id=1", (json.dumps(dict(
-        message_kind="repair_request", time_windows=[visit], corroborated_tenant_windows=[visit],
-    )),))
+    db.execute("UPDATE inputs SET sender_id='t',received_at=?,fields=? WHERE id=1", (
+        visit["start"], json.dumps(dict(
+            message_kind="repair_request", time_windows=[visit], corroborated_tenant_windows=[visit],
+        )),
+    ))
     yield db
     db.close()
 

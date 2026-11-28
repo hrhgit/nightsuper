@@ -1,7 +1,7 @@
 """Offline regressions for the workflow handoff."""
 import json
 from collections import deque
-from datetime import timedelta
+from datetime import UTC, timedelta
 
 import pytest
 
@@ -383,3 +383,17 @@ async def test_invoiced_order_rechecks_payment_after_a_lower_quote(make_runner):
         "held", "amount_exceeds_quote_or_unverified")
     await runner._plan_order(identifier)
     assert events(runner, "owner_action_required")[0]["reason_code"] == "conflicting_facts"
+
+
+async def test_completed_reschedule_can_be_invoiced_after_new_tenant_availability(make_runner):
+    runner = make_runner(reader("availability"), reader("invoice", amount=98, account="0000011201"))
+    identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
+    with runner.db:
+        runner.db.execute("UPDATE work_orders SET booking_revision=2 WHERE id=?", (identifier,))
+        runner.db.execute("UPDATE inputs SET received_at=? WHERE work_order=?",
+                          (runner.clock.now.astimezone(UTC).isoformat(), identifier))
+    runner.clock.now += timedelta(hours=1)
+    await ingest(runner, identifier, "I am available next week for another visit.")
+    await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
+    assert tuple(runner.db.execute("SELECT status,hold_reason FROM invoices").fetchone()) == ("verified", None)

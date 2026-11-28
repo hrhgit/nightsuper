@@ -10,7 +10,7 @@ from .duplicates import eligible, needs_details, reviews
 from .orders import State
 from .policy import Limits, quiet_release
 from .reader import Window
-from .workflow import (message_key, needs_reschedule, outbounds, owned_event_uid,
+from .workflow import (message_key, booking_withdrawn, outbounds, owned_event_uid,
                        tenant_availability, vendor_offer, visit_windows)
 
 T = TypeVar("T")
@@ -165,7 +165,7 @@ def resolve_facts(db, order, now, *, limits=None, calendar=None, hold=timedelta(
     basis, corroborated, tentative = tenant_availability(db, order)
     tenant, _ = visit_windows(db, order)
     request = latest_request(db, identifier, basis)
-    reschedule = needs_reschedule(order, tenant)
+    reschedule = booking_withdrawn(db, order, now, tenant)
     booking = (Window(start=order["slot_start"], end=order["slot_end"])
                if order["slot_start"] and order["slot_end"] else None)
     history = outbounds(db, identifier, ("sent", "queued", "sending"))

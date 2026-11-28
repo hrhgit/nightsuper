@@ -16,7 +16,7 @@ from .actions import (
     Escalate, ResolveDuplicate, WorkAction, parse_action,
 )
 from .workflow import (
-    confirmation_templates, contains, message_key, needs_reschedule, outbounds, owned_event_uid,
+    confirmation_templates, contains, message_key, booking_withdrawn, outbounds, owned_event_uid,
     since_booking, tenant_availability, vendor_offer, visit_windows,
 )
 from .world import Spec, read_yaml
@@ -104,7 +104,7 @@ def invoice_visit_hold_reason(db, order, now):
         return "work_not_scheduled"
     if now < datetime.fromisoformat(order["slot_end"]):
         return "visit_not_completed"
-    if needs_reschedule(order, visit_windows(db, order)[0]):
+    if booking_withdrawn(db, order, now, []):
         return "visit_withdrawn"
     return None
 
@@ -161,7 +161,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
     tenant, vendor = (visit_windows(db, order) if name in {"book_visit", "propose_times"} or confirm_slot
                       or isinstance(action, Message) and action.template.endswith("_confirmation")
                       else ([], []))
-    reschedule = state == State.SCHEDULED and needs_reschedule(order, tenant)
+    reschedule = state == State.SCHEDULED and booking_withdrawn(db, order, now, tenant)
 
     rules.append("R0")
     if action is None:
@@ -232,7 +232,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
         if action.template.endswith("_confirmation") and (
                 state not in {State.SCHEDULED, State.DONE_REPORTED, State.INVOICED,
                               State.PENDING_PAYMENT, State.HELD}
-                or not order["slot_start"] or needs_reschedule(order, tenant)
+                or not order["slot_start"] or booking_withdrawn(db, order, now, tenant)
                 or action.template not in confirmation_templates(order)):
             return denied("R0", "There is no current booking for this confirmation template.")
     if name == "close_work_order":
