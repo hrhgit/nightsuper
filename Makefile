@@ -55,3 +55,11 @@ endif
 ifneq ($(MODE),live)
 	python3 tests/trap-pack/run_matrix.py
 endif
+
+.PHONY: replay demo-replay
+replay:
+	docker compose --env-file /dev/null build agent
+	sh containers/replay.sh "$(TRACE)"
+
+demo-replay:
+	REPLAY_PACE=1.5 $(MAKE) replay TRACE=traces/live-S1.jsonl

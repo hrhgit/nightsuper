@@ -22,7 +22,7 @@ from .runner import RunIncomplete, Runner
 from .storage import connect, create_store, restore_runtime
 from .world import Property, Script, SimClock, load_scenario, read_yaml
 
-DATA = Path("data")
+DATA = Path(os.getenv("NIGHTSUPER_DATA_DIR", "data"))
 
 
 @contextmanager
@@ -36,14 +36,14 @@ def run_lock():
         yield
 
 
-async def run(selection: str | None, api_key: str, provider, *, resume=False):
+async def run(selection: str | None, api_key: str, provider, *, resume=False, tape=None):
     latest = DATA / "latest-run"
     if resume:
         run_id = selection or (latest.read_text().strip() if latest.exists() else "")
         if not re.fullmatch(r"[a-f0-9]{12}", run_id):
             raise ValueError("Supply a saved run ID or stop an active run first.")
     else:
-        run_id = uuid4().hex[:12]
+        run_id = tape.start["run_id"] if tape else uuid4().hex[:12]
     state = DATA / run_id
     db_path = state / "state.sqlite3"
     if resume and not db_path.is_file():
@@ -53,6 +53,8 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False):
     traces = Path("traces")
     traces.mkdir(exist_ok=True)
     trace = traces / f"{run_id}.jsonl"
+    limits = Limits.load()
+    hold_seconds = tape.start["hold_seconds"] if tape else int(os.getenv("HOLD_SECONDS") or "20")
 
     with closing(connect(db_path) if resume else create_store(db_path)) as db:
         saved = restore_runtime(db) if resume else None
@@ -68,19 +70,26 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False):
         model = runner = None
         status = "incomplete"
         try:
-            model = provider(api_key, audit)
+            if tape:
+                from .replay import RecordedClient
+                model = RecordedClient(tape, audit, limits)
+            else:
+                model = provider(api_key, audit)
             runner = Runner(db=db, clock=clock, script=script, property_=property_,
                             mail=Mailpit(), calendar=calendar, bank=BankAdapter(), model=model,
-                            audit=audit, limits=Limits.load(),
-                            hold_seconds=int(os.getenv("HOLD_SECONDS") or "20"),
+                            audit=audit, limits=limits, hold_seconds=hold_seconds,
                             hold_wall_seconds=float(os.getenv("HOLD_WALL_SECONDS") or "0"),
                             drop=Path("inbox"), raw=state / "raw")
+            if tape:
+                runner.outbox.key_factory = tape.key
             latest.write_text(run_id)
             if saved:
                 model.restore_cost(db)
                 runner.resume(saved)
             else:
-                audit("run_started", scenario=scenario_id, note=f"{scenario_id} {run_id}")
+                audit("run_started", scenario=scenario_id, hold_seconds=hold_seconds,
+                      run_budget_usd=float(model.budget.run_cap),
+                      mode="replay" if tape else "scripted", note=f"{scenario_id} {run_id}")
             status = await serve_run(runner)
             if status == "complete":
                 if db.execute("SELECT 1 FROM work_orders WHERE state='ESCALATED'").fetchone():
@@ -93,7 +102,7 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False):
             cost = float(model.cost) if model else 0
             audit("run_finished", status=status, model_calls=calls, cost_usd=cost,
                   note=f"{status} · {calls} model calls · ${cost:.5f} · {trace}")
-            if model:
+            if model and not tape:
                 await model.client.close()
             calendar.close()
             audit.close()
@@ -101,7 +110,7 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False):
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["idle", "run", "stop", "resume"])
+    parser.add_argument("command", choices=["idle", "run", "stop", "resume", "replay"])
     parser.add_argument("selection", nargs="?")
     args = parser.parse_args()
     if args.command == "idle":
@@ -113,6 +122,30 @@ def main() -> None:
         except httpx.HTTPError:
             parser.exit(1, "No stoppable run is listening in the agent container.\n")
         return
+    if args.command == "replay":
+        from .replay import ReplayMismatch, Tape, compare
+
+        try:
+            tape = Tape(Path(args.selection))
+            failure = None
+            with run_lock():
+                try:
+                    asyncio.run(run(tape.start["scenario"], "", None, tape=tape))
+                except (ReplayMismatch, RunIncomplete) as error:
+                    failure = str(error)
+            actual_path = Path("traces") / (tape.start["run_id"] + ".jsonl")
+            actual = [json.loads(line) for line in actual_path.read_text().splitlines()]
+            matched, divergence = compare(tape.rows, actual)
+            if divergence:
+                print(f"First divergence at step {matched + 1}: "
+                      f"expected {divergence[0]!r}, replayed {divergence[1]!r}")
+            elif failure or tape.responses or tape.keys:
+                print(f"Replay incomplete: {failure or 'recorded calls or outbox items remain'}")
+            print(f"{matched} steps matched · {int(bool(divergence or failure or tape.responses or tape.keys))} "
+                  "divergences · total cost $0.00")
+            return sys.exit(int(bool(divergence or failure or tape.responses or tape.keys)))
+        except (ValueError, OSError, TypeError) as error:
+            parser.exit(1, f"Replay unavailable: {error}\n")
     try:
         provider, api_key = provider_config()
     except ValueError as error:

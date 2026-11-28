@@ -20,11 +20,12 @@ class Outbox:
         self.db = db
         self.hold = timedelta(seconds=hold_seconds)
         self.record = record
+        self.key_factory = lambda: uuid4().hex
 
     def queue(self, now: datetime, work_order: str | None, action: str, payload: dict, *, release_at=None, hold_rule="R5") -> str:
         base_release = now + self.hold
         release_at = release_at or base_release
-        key = uuid4().hex
+        key = self.key_factory()
         with self.db:
             self.db.execute("INSERT INTO outbox VALUES (?, ?, ?, ?, ?, 'queued')",
                             (key, work_order, action, json.dumps(payload), release_at.isoformat()))

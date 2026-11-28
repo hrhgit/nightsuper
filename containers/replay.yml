@@ -1,0 +1,24 @@
+services:
+  mailpit:
+    ports: !reset []
+    networks: !override [sandbox]
+  radicale:
+    ports: !reset []
+    networks: !override [sandbox]
+  agent:
+    command: ["python", "-m", "nightsuper", "idle"]
+    ports: !reset []
+    environment:
+      NIGHTSUPER_DATA_DIR: /app/traces/state
+      OPENAI_API_KEY: ""
+      ANTHROPIC_API_KEY: ""
+      OPENAI_BASE_URL: ""
+      HOLD_WALL_SECONDS: ${REPLAY_PACE:-0}
+    networks: !override [sandbox]
+    volumes: !override
+      - replay-inbox:/app/inbox
+      - ${REPLAY_OUTPUT:?}:/app/traces
+      - ${REPLAY_INPUT:?}:/recording.jsonl:ro
+      - bank-agent-token:/run/bank-agent:ro
+volumes:
+  replay-inbox:

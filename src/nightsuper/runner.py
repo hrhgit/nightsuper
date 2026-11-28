@@ -289,6 +289,9 @@ class Runner:
 
         fields = reading.safe_fields(incoming.id)
         fields["sender_id"] = sender["id"] if sender else None
+        if sender and sender["role"] == "vendor" and reading.unit and not re.search(
+                rf"\b(?:unit|apt\.?)\s*#?\s*{re.escape(reading.unit)}\b", incoming.text, re.I):
+            fields["unit"] = None
         if sender and sender["role"] == "tenant" and reading.time_windows:
             verified = corroborate_windows(
                 incoming.text.partition("\n")[2] if suffix == ".eml" else incoming.text,

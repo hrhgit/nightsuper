@@ -122,7 +122,9 @@ class MeteredClient:
                         error=type(error).__name__, request_id=getattr(error, "request_id", None),
                         note=f"{role} HTTP {status}" + (f": {message}" if message else "")
                         if status else f"{role} {type(error).__name__}")
-            raise ModelError(f"{self.provider} {role} call failed ({status or type(error).__name__})") from None
+            failure = f"{self.provider} {role} call failed ({status or type(error).__name__})"
+            self.record("model_response", role=role, failure=None, model_error=failure)
+            raise ModelError(failure) from None
 
         usage = response.usage.model_dump(exclude_none=True) if response.usage else {}
         result, details = self._result(response, usage)
@@ -143,6 +145,10 @@ class MeteredClient:
                         reported_usd=float(cost))
             raise BudgetReached("Provider usage exceeded the reserved spend.")
         self.budget.check(order_id)
+        if hasattr(self.record, "safe_text"):
+            from .replay import record_response
+
+            record_response(self.record, role, result)
         return result
 
     def restore_cost(self, db):
