@@ -259,10 +259,10 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             return denied("R1", "The recipient is not an eligible contact on this order.")
         if isinstance(action, Message):
             for handle in action.handles:
-                row = db.execute("SELECT 1 FROM inputs WHERE '$T' || id=? AND work_order=?",
+                row = db.execute("SELECT sender_id FROM inputs WHERE '$T' || id=? AND work_order=?",
                                  (handle, order_id)).fetchone()
-                if not row:
-                    return denied("R1", "A quoted handle does not belong to this work order.")
+                if not row or (role == "tenant" and row["sender_id"] != recipient_id):
+                    return denied("R1", "The recipient is not authorized to receive this quotation.")
 
     if isinstance(action, (Dispatch, BookVisit)):
         rules.append("R2")

@@ -201,3 +201,16 @@ def test_r0_timer_must_be_future_and_unique(order_context):
     assert check(db, "set_timer", {**args, "delay_seconds": 0}).deny == "R0"
     db.execute("INSERT INTO timers(work_order,due_at,reason) VALUES ('wo','later','invoice')")
     assert check(db, "set_timer", args).deny == "R0"
+
+
+def test_tenant_updates_quote_only_the_recipient(order_context):
+    db = order_context
+    db.execute("UPDATE work_orders SET state='DISPATCHED'")
+    db.execute("UPDATE inputs SET sender_id='t' WHERE id=1")
+    db.execute("""
+        INSERT INTO inputs(sha256,raw_path,source,received_at,work_order,sender_id)
+        VALUES ('linked','path','mail','now','wo','another')
+    """)
+    update = {**MESSAGE, "template": "update"}
+    assert check(db, "message", {**update, "handles": ["$T1"]}).deny is None
+    assert check(db, "message", {**update, "handles": ["$T2"]}).deny == "R1"
