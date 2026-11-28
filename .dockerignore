@@ -16,3 +16,4 @@ tests/trap-pack/
 
 tests/hpd-eval/
 tests/hpd-eval.md
+tests/live-recheck-5c/

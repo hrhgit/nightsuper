@@ -107,7 +107,8 @@ make trap-hijacked            # both live prompt and scripted reader tests
 | Urgency vs. NYC HPD's labels | The only blind run (4c, held-out): 35/100 exact agreement. Later reruns use the same, now seen, set: 38 (5a), 42 (6b), 39 (5b). In 5b, 7 of 35 immediate cases routed non-emergency and 1 was unrouted. [HPD report](tests/hpd-eval.md), [6b](docs/phase6b-validation.md) |
 | Fault handling | Six checked behaviours, including S3. See [faults](tests/faults.md). |
 | Independent bug hunt | All 16 findings fixed. [Findings](docs/bug-hunt-5b.md) |
-| Kill switch | Stop to cancellation of an in-flight model call: median 0.6 ms, max 0.7 ms over 20 trials (`make stop-latency`). |
+| Phase 5c recheck | 11 of 12 live scenarios matched the recorded outcome and main actions. S2 asked for confirmation and escalated when the independent availability check returned no windows. All 12 keyless replays matched. [Runs](tests/live-recheck-5c/README.md) |
+| Kill switch | Stop returned within 26 ms in 10 trials with blocked mail, calendar, or bank calls. Model cancellation took a median 1.0 ms and max 4.2 ms across 20 trials. [Validation](docs/phase5c-validation.md) |
 
 The [Trap Pack report](tests/trap-pack/RESULTS.md) includes per-input outcomes, mixed results, costs, and trace links.
 
