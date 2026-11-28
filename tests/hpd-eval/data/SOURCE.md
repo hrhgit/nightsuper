@@ -15,3 +15,5 @@ GROUP BY type, major_category, minor_category, problem_code
 | IMMEDIATE EMERGENCY | 24 | 19,691 |
 | EMERGENCY | 83 | 218,291 |
 | NON EMERGENCY | 79 | 185,717 |
+
+SHA-256 of the supplied `combos.csv` is `0d0549f097adb404ec54454090970f694349fb08b522cd47bb149e5c67860951`.
