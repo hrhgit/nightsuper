@@ -11,6 +11,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from caldav.lib.error import DAVError
+from httpx import TimeoutException
+from niquests.exceptions import Timeout as CalendarTimeout
 from pypdf.errors import PyPdfError
 
 from .adapters.bank import BankAdapter
@@ -46,6 +48,7 @@ from .workflow import (confirmation_templates, contains, booking_withdrawn, outb
 from .world import Property, Script, SimClock, read_yaml
 
 GENERATED_DROP = re.compile(r"^[a-f0-9]{12}-")
+SERVICE_TIMEOUTS = (TimeoutError, TimeoutException, CalendarTimeout)
 
 
 class RunIncomplete(Exception):
@@ -91,6 +94,14 @@ class Runner:
         self._model = RedactedModel(client, self.audit, self.property.contacts)
 
     async def run(self):
+        try:
+            return await self._run()
+        except SERVICE_TIMEOUTS as error:
+            self.audit("service_timeout", error=type(error).__name__)
+            self.stop(None, [], 0)
+            return "stopped"
+
+    async def _run(self):
         self.drop.mkdir(parents=True, exist_ok=True)
         if self.resuming:
             await self._settle_releases()
@@ -130,11 +141,16 @@ class Runner:
                 continue
             current, self.dirty = self.dirty, {}
             if not self.budget_stop:
-                for order_id in current:
+                while current:
+                    order_id = next(iter(current))
+                    del current[order_id]
                     if order_id in self.budget_orders:
                         continue
                     try:
                         await self._plan_order(order_id)
+                    except SERVICE_TIMEOUTS:
+                        self.dirty.update({order_id: None, **current})
+                        raise
                     except BudgetReached as error:
                         self._stop_for_budget(error)
                         if self.budget_stop:
@@ -302,8 +318,12 @@ class Runner:
 
     async def _poll_world(self):
         for delivery, reference in self.clock.ready():
-            await self.outbox.call(deliver, delivery, reference, property_=self.property, drop=self.drop,
-                                   mail=self.mail, run_id=self.audit.run_id)
+            try:
+                await self.outbox.call(deliver, delivery, reference, property_=self.property, drop=self.drop,
+                                       mail=self.mail, run_id=self.audit.run_id)
+            except SERVICE_TIMEOUTS:
+                self.clock.schedule(self.clock.now, (delivery, reference))
+                raise
 
         self.checkpoint()
         for path in sorted(self.drop.iterdir()):
@@ -750,7 +770,7 @@ class Runner:
     async def _filed_free_windows(self, start, end):
         try:
             return await self.outbox.call(self.calendar.free_windows, start, end)
-        except DAVError as error:
+        except (DAVError, *SERVICE_TIMEOUTS) as error:
             raise ValueError("Owner calendar is unavailable") from error
 
     def _triage(self, incoming, order_id, category, disposition, reason, *, embedded=0, digest=None):
@@ -1399,7 +1419,11 @@ class Runner:
         verdict = evaluate(self.db, order, Proposal(item.action, args), self.limits, now=now,
                            calendar=self.calendar, releasing_id=item.id, calendar_checks=checks)
         denial, explanation = verdict.deny, verdict.explanation
-        if not denial and checks and not await self.outbox.call(self._calendar_available, checks):
+        try:
+            free = not checks or bool(denial) or await self.outbox.call(self._calendar_available, checks)
+        except SERVICE_TIMEOUTS:
+            raise ReleaseUnconfirmed from None
+        if not free:
             denial, explanation = "R6", "The slot overlaps an existing calendar event."
         if denial:
             rules = verdict.rules[:verdict.rules.index(denial) + 1] if denial in verdict.rules else verdict.rules

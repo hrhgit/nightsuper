@@ -16,6 +16,8 @@ from nightsuper.redaction import Redaction
 from nightsuper.storage import restore_runtime
 from test_filed_mail import deliver, filed_reading, mail
 from test_scenarios import reader
+from test_stop import close, setup_run
+from test_scenarios import reader
 
 
 @pytest.mark.parametrize("hidden", [
@@ -51,3 +53,22 @@ def test_currency_exception_cannot_expose_same_line_pin(source):
     assert "PIN: ⟦S" in safe
     if "fee:" in source.lower():
         assert "437159 USD" in safe
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, httpx.ReadTimeout])
+async def test_inbox_timeout_is_resumable(tmp_path, monkeypatch, failure):
+    runner = setup_run(tmp_path, FakeModel())
+    runner.clock._scheduled.clear()
+    try:
+        def stall(*args):
+            raise failure("Synthetic read timeout")
+        monkeypatch.setattr(runner.mail, "inbox", stall)
+        assert await runner.run() == "stopped"
+        saved = restore_runtime(runner.db)
+        assert saved["status"] == "stopped"
+        monkeypatch.setattr(runner.mail, "inbox", lambda *_: ())
+        runner.resume(saved)
+        assert await runner.run() is None
+    finally:
+        await runner.outbox.drain()
+        close(runner)
