@@ -31,7 +31,7 @@ from .outbox import DeferredRelease, EffectAbsent, Outbound, Outbox, ReleaseUnco
 from .actions import Proposal
 from .planner import plan
 from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
-                     linked_report_recipient, mail_capacity_release, owner_digest_release, quiet_release,
+                     linked_report_recipient, mail_capacity_release, owner_mail_release, quiet_release,
                      system_mail_release, withdrawn_visit)
 from .redaction import RedactedModel
 from .reader import ReaderBudgetReached, ReaderFailure, Window, cents, read
@@ -308,7 +308,7 @@ class Runner:
                 continue
             release = self.clock.now + self.outbox.hold
             if template == "filed_digest":
-                release = owner_digest_release(self.db, self.owner.id, release, self.limits)
+                release = owner_mail_release(self.db, self.owner.id, release, self.limits, quiet=True)
             elif item["work_order"] and item["action"] == "system_mail":
                 release = system_mail_release(
                     self.db, self.orders.get(item["work_order"]), release, self.limits,
@@ -853,7 +853,7 @@ class Runner:
         """).fetchone()[0]
         if identifiers[-1] <= attempted:
             return False
-        release = owner_digest_release(self.db, self.owner.id, self.clock.now + self.outbox.hold, self.limits)
+        release = owner_mail_release(self.db, self.owner.id, self.clock.now + self.outbox.hold, self.limits, quiet=True)
         self.outbox.queue(self.clock.now, None, "system_mail",
                           dict(recipient_id=self.owner.id, template="filed_digest", digest_ids=identifiers,
                                subject="Filed mail for your review", text=body),
@@ -1162,6 +1162,7 @@ class Runner:
                            template=template)
                 return
             release = system_mail_release(self.db, self.orders.get(order_id), release, self.limits)
+        release = owner_mail_release(self.db, self.owner.id, release, self.limits)
         payload = dict(recipient_id=self.owner.id, template=template, subject=subject, text=body)
         if fact_key:
             payload["fact_key"] = fact_key
@@ -1284,6 +1285,14 @@ class Runner:
         if (not settling and template not in {"filed_digest", "life_safety"}
                 and self._release_blocked(item.work_order)):
             raise ValueError("An earlier release remains unconfirmed")
+        to_owner = name == "close_work_order" or (
+            name in {"message", "system_mail"} and data.get("recipient_id") == self.owner.id
+        )
+        if to_owner and not settling:
+            release = owner_mail_release(self.db, self.owner.id, now, self.limits,
+                                         releasing_id=item.id, quiet=template == "filed_digest")
+            if release > now:
+                return DeferredRelease(release, "R4")
         if name == "cancel_visit":
             order = self.orders.get(item.work_order)
             if (order["state"] != State.ESCALATED
@@ -1316,10 +1325,6 @@ class Runner:
                 if (contact.id != self.owner.id or item.work_order is not None
                         or not contact.email.casefold().endswith(".test")):
                     raise ValueError("Filed digest can only go to the owner on file")
-                if not settling:
-                    release = owner_digest_release(self.db, self.owner.id, now, self.limits, releasing_id=item.id)
-                    if release > now:
-                        return DeferredRelease(release, "R4")
             if data["template"] == "life_safety":
                 order = self.orders.get(item.work_order)
                 report = self.db.execute("""
@@ -1436,7 +1441,7 @@ class Runner:
             else:
                 identifiers, digest = self._pending_digest()
                 if identifiers and self.owner.email.casefold().endswith(".test"):
-                    release = owner_digest_release(self.db, self.owner.id, now, self.limits, releasing_id=item.id)
+                    release = owner_mail_release(self.db, self.owner.id, now, self.limits, releasing_id=item.id, quiet=True)
                     if release > now:
                         return DeferredRelease(release, "R4")
                     # Save exactly which entries go with this outbox receipt before attempting SMTP.

@@ -137,17 +137,20 @@ def mail_capacity_release(history, order, release, limits, *, tenant_quiet=False
     return release
 
 
-def owner_digest_release(db, owner_id, release, limits, *, releasing_id=None):
-    """Apply quiet hours and the owner's hourly mail cap across work orders."""
+def owner_mail_release(db, owner_id, release, limits, *, releasing_id=None, quiet=False):
+    """Apply the owner's hourly mail cap across all work orders and intake."""
     times = [datetime.fromisoformat(row[0]) for row in db.execute("""
         SELECT release_at FROM outbox
-        WHERE status IN ('sent','sending') AND id IS NOT ?
+        WHERE status IN ('sent','sending','in_doubt') AND id IS NOT ?
           AND (action='close_work_order' OR
-               (action='system_mail' AND json_extract(payload, '$.recipient_id')=?))
+               (action IN ('system_mail','message') AND json_extract(payload, '$.recipient_id')=?))
     """, (releasing_id, owner_id))]
-    release = quiet_release(release, limits)
+    if quiet:
+        release = quiet_release(release, limits)
     while len(conflicts := [at for at in times if abs(at - release) < timedelta(hours=1)]) >= limits.hourly_mail_cap:
-        release = quiet_release(min(at + timedelta(hours=1) for at in conflicts), limits)
+        release = min(at + timedelta(hours=1) for at in conflicts)
+        if quiet:
+            release = quiet_release(release, limits)
     return release
 
 

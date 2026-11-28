@@ -116,3 +116,29 @@ async def test_later_digest_repeats_only_unconfirmed_entries(tmp_path, monkeypat
         assert not runner._queue_digest()
     finally:
         close(runner)
+
+
+async def test_owner_hourly_limit_is_shared_by_notices_and_plain_closure(tmp_path, monkeypatch):
+    runner = setup_run(tmp_path, FakeModel())
+    sent = []
+    monkeypatch.setattr(runner.mail, "send", lambda message, address: sent.append((message, address)))
+    monkeypatch.setattr(runner, "_release_policy", _approved)
+    try:
+        runner.limits.hourly_mail_cap = 1
+        runner.clock.now += timedelta(hours=10)
+        original = runner.clock.now
+        order = runner._open("2A", "plumbing", "non_emergency")
+        other = runner._open("2B", "electrical", "non_emergency")
+        runner.db.execute("UPDATE work_orders SET state='PENDING_PAYMENT' WHERE id=?", (other,))
+        runner._owner_mail(order, "New work", "Please review.")
+        runner.outbox.queue(original, other, "close_work_order", {})
+        runner._owner_mail(None, "Intake update", "Please check the monitor.")
+        for expected in ("New work", f"Closed {other}", "Intake update"):
+            due = runner.outbox.next_due()
+            runner.clock.now = due
+            await runner._release_due()
+            assert [item[0]["Subject"] for item in sent][-1] == expected
+            assert len(sent) == 1 + (due - original) // timedelta(hours=1)
+            assert sent[-1][1] == runner.owner.email
+    finally:
+        close(runner)
