@@ -161,3 +161,14 @@ def test_audit_hides_configured_key_and_endpoint(tmp_path, monkeypatch, capsys):
     finally:
         audit.close()
         db.close()
+
+
+async def test_provider_sdk_does_not_submit_unmetered_retries():
+    from nightsuper.llm import Claude
+
+    for provider in (GPT, Claude):
+        model = provider("test-placeholder", Mock())
+        try:
+            assert model.client.max_retries == 0
+        finally:
+            await model.client.close()

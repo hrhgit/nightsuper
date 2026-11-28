@@ -184,7 +184,7 @@ class Claude(MeteredClient):
 
     def __init__(self, api_key, record):
         super().__init__(record)
-        self.client = AsyncAnthropic(api_key=api_key, timeout=90, max_retries=2)
+        self.client = AsyncAnthropic(api_key=api_key, timeout=90, max_retries=0)
 
     def _parameters(self, model, role, system, content, max_tokens, effort, schema, tools):
         output = {"effort": effort}
@@ -243,7 +243,7 @@ class GPT(MeteredClient):
         # An explicitly empty environment variable must still use the official endpoint.
         if configured_url is not None and not base_url:
             base_url = "https://api.openai.com/v1"
-        self.client = AsyncOpenAI(base_url=base_url or None, api_key=api_key, timeout=90, max_retries=2)
+        self.client = AsyncOpenAI(base_url=base_url or None, api_key=api_key, timeout=90, max_retries=0)
 
     def _parameters(self, model, role, system, content, max_tokens, effort, schema, tools):
         params = dict(model=model, instructions=system, input=content, max_output_tokens=max_tokens,
