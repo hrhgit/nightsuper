@@ -1,0 +1,74 @@
+import sqlite3
+from base64 import b64encode
+from datetime import UTC, datetime
+
+from caldav import DAVClient
+from caldav.lib.error import NotFoundError
+from icalendar import Calendar, Event
+
+
+class CalendarAdapter:
+    def __init__(self, db: sqlite3.Connection, calendar_id: str):
+        self.db = db
+        self.calendar_id = calendar_id
+        credentials = b64encode(b"maintenance:").decode("ascii")
+        self.client = DAVClient(url="http://radicale:5232/maintenance/", timeout=10,
+                                headers={"Authorization": f"Basic {credentials}"})
+        self.calendar = self.client.calendar(
+            url=f"http://radicale:5232/maintenance/{calendar_id}/"
+        )
+        self.principal = self.client.principal(url="http://radicale:5232/maintenance/")
+
+    def close(self) -> None:
+        self.client.close()
+
+    def is_free(self, start: datetime, end: datetime) -> bool:
+        return not self.calendar.search(start=start, end=end, event=True)
+
+    def prepare(self) -> None:
+        try:
+            self.calendar.get_properties()
+        except NotFoundError:
+            self.principal.make_calendar(cal_id=self.calendar_id, name="NightSuper visits")
+
+    def _put(self, uid: str, start: datetime, end: datetime, summary: str, *, new=False) -> None:
+        calendar = Calendar()
+        calendar.add("version", "2.0")
+        calendar.add("prodid", "-//NightSuper//Maintenance//EN")
+        event = Event()
+        event.add("uid", uid)
+        event.add("dtstart", start)
+        event.add("dtend", end)
+        event.add("dtstamp", datetime.now(UTC))
+        event.add("summary", summary)
+        calendar.add_component(event)
+        self.calendar.save_event(calendar.to_ical(), no_overwrite=new)
+
+    def create(self, uid: str, work_order: str, start: datetime, end: datetime, summary: str):
+        if self._owned(uid):
+            return
+        self._put(uid, start, end, summary, new=True)
+        with self.db:
+            self.db.execute("INSERT INTO calendar_events VALUES (?, ?, ?, ?, ?)",
+                            (uid, work_order, self.calendar_id, start.isoformat(), end.isoformat()))
+
+    def _owned(self, uid: str) -> bool:
+        return self.db.execute(
+            "SELECT 1 FROM calendar_events WHERE uid = ? AND calendar_id = ?",
+            (uid, self.calendar_id),
+        ).fetchone() is not None
+
+    def change(self, uid: str, start: datetime, end: datetime, summary: str) -> None:
+        if not self._owned(uid):
+            raise PermissionError("Calendar UID was not created by this agent")
+        self._put(uid, start, end, summary)
+        with self.db:
+            self.db.execute("UPDATE calendar_events SET starts_at = ?, ends_at = ? WHERE uid = ?",
+                            (start.isoformat(), end.isoformat(), uid))
+
+    def delete(self, uid: str) -> None:
+        if not self._owned(uid):
+            raise PermissionError("Calendar UID was not created by this agent")
+        self.calendar.event_by_uid(uid).delete()
+        with self.db:
+            self.db.execute("DELETE FROM calendar_events WHERE uid = ?", (uid,))

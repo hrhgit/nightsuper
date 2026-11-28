@@ -16,7 +16,7 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
-    networks: [sandbox]
+    networks: [sandbox, inspection]
 
   radicale:
     <<: *app
@@ -30,13 +30,14 @@ services:
       interval: 2s
       timeout: 2s
       retries: 30
-    networks: [sandbox]
+    networks: [sandbox, inspection]
 
   bank:
     <<: *app
     command: ["uvicorn", "nightsuper.bank:app", "--host", "0.0.0.0", "--port", "8000"]
     volumes:
       - bank:/var/lib/nightsuper-bank
+      - bank-agent-token:/run/bank-agent
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 2s
@@ -63,7 +64,8 @@ services:
     volumes:
       - ./inbox:/app/inbox
       - ./traces:/app/traces
-      - ./data:/app/data
+      - ./data/runs:/app/data
+      - bank-agent-token:/run/bank-agent:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import os; os.kill(1, 0)"]
       interval: 2s
@@ -75,8 +77,10 @@ networks:
   sandbox:
     internal: true
   api: {}
+  inspection: {}
 
 volumes:
   mail:
   calendar:
   bank:
+  bank-agent-token:

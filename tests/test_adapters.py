@@ -1,0 +1,76 @@
+from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from nightsuper.adapters.bank import BankAdapter
+from nightsuper.adapters.calendar import CalendarAdapter
+from nightsuper.adapters.mail import Mailpit
+from nightsuper.storage import create_store
+
+
+def test_external_smtp_guard(monkeypatch):
+    monkeypatch.delenv("ALLOW_EXTERNAL_MAIL", raising=False)
+    with pytest.raises(ValueError, match="pinned"):
+        Mailpit("other.test")
+
+
+@pytest.mark.integration
+def test_smtp_and_rest_inbox():
+    tag = uuid4().hex
+    address = f"{tag}@maple-street.test"
+    mail = Mailpit()
+    message = EmailMessage()
+    message["From"] = "tenant-2a@maple-street.test"
+    message["To"] = address
+    message["Subject"] = tag
+    message.set_content("Sandbox integration message")
+    mail.send(message, address)
+    assert any(tag.encode() in raw for _, raw in mail.inbox(address))
+
+
+@pytest.mark.integration
+def test_calendar_create_change_and_delete_owned_only(tmp_path):
+    tag = uuid4().hex
+    with create_store(tmp_path / "calendar.db") as db:
+        db.execute("INSERT INTO work_orders(id, unit, category, urgency, state, opened_at) "
+                   "VALUES ('wo', '2A', 'plumbing', 'emergency', 'TRIAGED', 'now')")
+        adapter = CalendarAdapter(db, f"test-{tag}")
+        try:
+            adapter.prepare()
+            begin = datetime.now(UTC).replace(microsecond=0)
+            end = begin + timedelta(hours=1)
+            assert adapter.is_free(begin, end)
+            with pytest.raises(PermissionError):
+                adapter.delete("somebody-elses-event")
+            adapter.create(tag, "wo", begin, end, "Visit")
+            assert not adapter.is_free(begin, end)
+            adapter.change(tag, end, end + timedelta(hours=1), "Later visit")
+            assert adapter.is_free(begin, end)
+            adapter.delete(tag)
+            assert adapter.is_free(end, end + timedelta(hours=1))
+        finally:
+            adapter.close()
+
+
+@pytest.mark.integration
+def test_bank_idempotency_destination_and_approval_boundary():
+    adapter = BankAdapter()
+    invoice_id = uuid4().hex
+    payment = adapter.create_pending("northside", invoice_id, 38000)
+    assert payment["status"] == "pending"
+    assert payment["bank_last4"] == "2402"
+    assert adapter.create_pending("northside", invoice_id, 38000) == payment
+    headers = {"Authorization": f"Bearer {Path('/run/bank-agent/token').read_text()}"}
+    base = "http://bank:8000/payments"
+    response = httpx.post(f"{base}/{payment['id']}/approve", headers=headers)
+    assert response.status_code == 403
+    response = httpx.post(base, headers=headers, json={
+        "vendor_id": "northside", "invoice_id": invoice_id, "amount_cents": 38000,
+        "bank_account": "9999",
+    })
+    assert response.status_code == 422
+    assert not Path("/var/lib/nightsuper-bank/owner.key").exists()

@@ -1,0 +1,40 @@
+import os
+import smtplib
+from email.message import EmailMessage
+from typing import Protocol
+
+import httpx
+
+
+class MailAdapter(Protocol):
+    def send(self, message: EmailMessage, recipient: str) -> None: ...
+    def inbox(self, address: str): ...
+
+
+class Mailpit:
+    def __init__(self, smtp_host: str = "mailpit"):
+        if smtp_host != "mailpit" and os.getenv("ALLOW_EXTERNAL_MAIL") != "1":
+            raise ValueError("SMTP is pinned to the mailpit sandbox")
+        self.smtp_host = smtp_host
+
+    def send(self, message: EmailMessage, recipient: str) -> None:
+        with smtplib.SMTP(self.smtp_host, 1025, timeout=10) as smtp:
+            smtp.send_message(message, to_addrs=[recipient])
+
+    def inbox(self, address: str):
+        with httpx.Client(base_url="http://mailpit:8025", trust_env=False) as client:
+            start = 0
+            while True:
+                page = client.get("/api/v1/search",
+                                  params={"query": f"to:{address}", "start": start, "limit": 50})
+                page.raise_for_status()
+                messages = page.json().get("messages") or []
+                if not messages:
+                    return
+                for message in messages:
+                    raw = client.get(f"/api/v1/message/{message['ID']}/raw")
+                    raw.raise_for_status()
+                    yield message["ID"], raw.content
+                start += len(messages)
+                if len(messages) < 50:
+                    return
