@@ -95,8 +95,8 @@ def check_trial(db, rng, limits, denials):
         fields = dict(sender_id=sender, message_kind=kind, time_windows=[visit or SLOT])
         if sender == "t":
             fields["corroborated_tenant_windows"] = fields["time_windows"]
-        db.execute("UPDATE inputs SET sender_id=?,fields=? WHERE id=?",
-                   (sender, json.dumps(fields), input_id))
+        db.execute("UPDATE inputs SET sender_id=?,received_at=?,fields=? WHERE id=?",
+                   (sender, PRIOR_VISIT["start"], json.dumps(fields), input_id))
     history = rng.randrange(4)
     if history:
         db.execute("INSERT INTO outbox VALUES ('d','wo','dispatch_vendor',?,?,'sent')",

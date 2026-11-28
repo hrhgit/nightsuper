@@ -390,9 +390,11 @@ async def test_completed_reschedule_can_be_invoiced_after_new_tenant_availabilit
     identifier = open_order(runner, "SCHEDULED")
     set_prior_visit(runner, identifier)
     with runner.db:
-        runner.db.execute("UPDATE work_orders SET booking_revision=2 WHERE id=?", (identifier,))
-        runner.db.execute("UPDATE inputs SET received_at=? WHERE work_order=?",
-                          (runner.clock.now.astimezone(UTC).isoformat(), identifier))
+        from zoneinfo import ZoneInfo
+
+        local_end = runner.clock.now.astimezone(ZoneInfo(runner.limits.time_zone)).isoformat()
+        runner.db.execute("UPDATE work_orders SET booking_revision=2,slot_end=? WHERE id=?",
+                          (local_end, identifier))
     runner.clock.now += timedelta(hours=1)
     await ingest(runner, identifier, "I am available next week for another visit.")
     await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
