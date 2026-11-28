@@ -437,10 +437,19 @@ class Runner:
             elif order["state"] in TERMINAL or reading.message_kind == "other":
                 self._vendor_review(order_id, False)
                 return
-            elif reading.message_kind in {"quote", "vendor_reply"} and (
-                    order["state"] == State.DISPATCHED or order["state"] == State.SCHEDULED
-                    and needs_reschedule(order, visit_windows(self.db, order)[0])):
+            elif reading.message_kind in {"quote", "vendor_reply"}:
                 price = cents(reading.amount)
+                rescheduling = (order["state"] == State.SCHEDULED
+                                and needs_reschedule(order, visit_windows(self.db, order)[0]))
+                if order["state"] in {State.SCHEDULED, State.INVOICED} and not rescheduling:
+                    if reading.message_kind == "vendor_reply" and price is None:
+                        return
+                    if not price or not order["quote_cents"] or price > order["quote_cents"]:
+                        self._escalate(order_id, EscalationReason.CONFLICTING_FACTS,
+                                       "The vendor withdrew or increased the booked quote.")
+                        return
+                elif order["state"] != State.DISPATCHED and not rescheduling:
+                    return
                 if price is None and reading.message_kind == "vendor_reply":
                     price = order["quote_cents"]
                 with self.db:

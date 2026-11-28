@@ -247,3 +247,14 @@ async def test_invoice_before_the_visit_is_held(make_runner):
     invoice, = runner.db.execute("SELECT status,hold_reason FROM invoices").fetchall()
     assert tuple(invoice) == ("held", "visit_not_completed")
     assert not any(role == "payment_change_screen" for role, _ in runner.model.requests)
+
+
+async def test_invoice_uses_the_revised_quote_after_booking(make_runner):
+    runner = make_runner(reader("quote", amount=70),
+                         reader("invoice", amount=98, account="0000011201"))
+    identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
+    await ingest(runner, identifier, "The revised estimate is $70.", vendor=True)
+    await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
+    invoice, = runner.db.execute("SELECT status,hold_reason FROM invoices").fetchall()
+    assert tuple(invoice) == ("held", "amount_exceeds_quote_or_unverified")
