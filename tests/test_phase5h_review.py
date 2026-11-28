@@ -27,13 +27,17 @@ from test_scenarios import reader
     "<html><body><p class='private'>Private note</p></body></html>",
     "<p style='display:var(--missing, var(--also-missing, none))'>Private note</p>",
     "<p style='--v:var(--v);display:var(--v)'>Private note</p>",
+    "<p style='--v:initial;display:var(--v, none)'>Private note</p>",
+    "<section style='--v:none'><p style='--v:inherit;display:var(--v)'>Private note</p></section>",
+    "<section style='--v:none'><p style='--v:unset;display:var(--v)'>Private note</p></section>",
     "<p style='opacity:calc(1 - 1)'>Private note</p>",
     "<p style='font-size:clamp(0px,0vw,0px)'>Private note</p>",
     "<p style='content-visibility:hidden'>Private note</p>",
     "<p style='clip-path:inset(50%)'>Private note</p>",
 ])
 def test_visibility_values_resolve_or_quarantine(hidden):
-    raw = f"{hidden}<div style='--v:block;display:var(--v)'>Public note</div>".encode()
+    visible = "<div style='--V:initial;display:var(--V, var(--V, block))'>Public note</div>"
+    raw = (hidden + visible).encode()
     for suffix, payload in ((".html", raw), (".eml", b"Content-Type: text/html\r\n\r\n" + raw)):
         result = decode(payload, suffix)
         assert result.text.strip() == "Public note"

@@ -48,8 +48,10 @@ def resolve_value(value, variables, *, preserve_case=False):
         name, fallback = match.groups()
         if name in seen:
             return None
-        seen.add(name)
-        value = variables.get(name, fallback)
+        resolved = variables.get(name)
+        if resolved is not None:
+            seen.add(name)
+        value = resolved if resolved is not None else fallback
         if not value:
             return None
     return value.strip() if preserve_case else value.strip().lower()
@@ -59,9 +61,14 @@ def css_visibility(cascade, inherited):
     variables = dict(inherited)
     # Resolve at the defining element, before child overrides are applied.
     defined = {key: value for key, (_, value) in cascade.items() if key.startswith("--")}
-    definitions = variables | defined
-    variables.update({key: resolve_value(value, definitions, preserve_case=True)
-                      for key, value in defined.items()})
+    definitions = dict(inherited)
+    for key, value in defined.items():
+        keyword = value.lower()
+        if keyword not in {"inherit", "unset"}:
+            definitions[key] = None if keyword == "initial" else value
+    for key in defined:
+        value = definitions.get(key)
+        variables[key] = resolve_value(value, definitions, preserve_case=True) if value is not None else None
     values, uncertain = {}, False
     for key, (_, value) in cascade.items():
         if key in UNSUPPORTED_VISIBILITY or "\\" in key:
