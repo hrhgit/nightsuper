@@ -113,6 +113,22 @@ class CalendarAdapter:
     def delete(self, uid: str) -> None:
         if not self.owns(uid):
             raise PermissionError("Calendar UID was not created by this agent")
-        self.calendar.event_by_uid(uid).delete()
+        self.remove_event(uid)
+        self.record_deletion(uid)
+
+    def event_missing(self, uid):
+        try:
+            self.calendar.event_by_uid(uid)
+        except NotFoundError:
+            return True
+        return False
+
+    def remove_event(self, uid):
+        try:
+            self.calendar.event_by_uid(uid).delete()
+        except NotFoundError:
+            pass
+
+    def record_deletion(self, uid):
         with self.db:
             self.db.execute("DELETE FROM calendar_events WHERE uid = ?", (uid,))

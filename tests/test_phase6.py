@@ -438,3 +438,41 @@ async def test_late_send_counts_toward_capacity_in_its_actual_hour(make_runner):
     assert items == {first: "sent", second: "queued"}
     assert runner.outbox.next_due() == runner.clock.now + timedelta(hours=1)
     assert len(runner.mail.sent) == 1
+
+
+async def test_escalation_cancels_owned_withdrawn_visit_and_notifies_vendor(make_runner):
+    from nightsuper.reader import Window
+
+    runner = make_runner()
+    order = open_order(runner, "SCHEDULED")
+    start = runner.clock.now + timedelta(days=1)
+    end = start + timedelta(hours=1)
+    uid = "porch-visit-calendar"
+    runner.db.execute("UPDATE work_orders SET slot_start=?,slot_end=? WHERE id=?",
+                      (start.isoformat(), end.isoformat(), order))
+    runner.db.execute("INSERT INTO calendar_events VALUES (?,?,?,?,?)",
+                      (uid, order, runner.calendar.calendar_id, start.isoformat(), end.isoformat()))
+    runner.db.execute("""INSERT INTO inputs (sha256,raw_path,source,received_at,sender_id,work_order,fields,processed)
+                         VALUES ('withdrawal','unused','fixture',?,'tenant-2a',?,?,1)""",
+                      (runner.clock.now.isoformat(), order, json.dumps(dict(
+                          message_kind="availability", sender_id="tenant-2a", time_windows=[],
+                          availability_action="replace",
+                          corroborated_tenant_windows=[Window(start=start + timedelta(days=1),
+                                                               end=end + timedelta(days=1)).model_dump(mode="json")],
+                      ))))
+    existing = {uid}
+    runner.calendar.owns = lambda uid: bool(runner.db.execute("SELECT 1 FROM calendar_events WHERE uid=?", (uid,)).fetchone())
+    runner.calendar.remove_event = existing.remove
+    runner.calendar.event_missing = lambda uid: uid not in existing
+    runner.calendar.record_deletion = lambda uid: runner.db.execute("DELETE FROM calendar_events WHERE uid=?", (uid,))
+    runner._escalate(order, "missing_information")
+    assert existing == {uid}
+    runner.stop(None, [], 0)
+    from nightsuper.storage import restore_runtime
+    runner.resume(restore_runtime(runner.db))
+    await runner.run()
+    assert not existing
+    assert not runner.db.execute("SELECT 1 FROM calendar_events").fetchone()
+    supplier = "service@rapidflow-plumbing.test"
+    assert sum(address == supplier and "cancelled" in message.get_content()
+               for address, message in runner.mail.sent) == 1

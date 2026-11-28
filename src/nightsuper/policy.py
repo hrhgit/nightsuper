@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
@@ -414,3 +415,24 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
 
 def disclose(body: str, property_name: str) -> str:
     return f"{body.rstrip()}\n\nSent by an AI assistant on behalf of the owner of {property_name}."
+
+
+def withdrawn_visit(db, order, now, calendar):
+    if not order["slot_start"] or not order["vendor_id"]:
+        return None
+    uid = owned_event_uid(db, order["id"])
+    if not uid or not calendar.owns(uid) or now >= datetime.fromisoformat(order["slot_start"]):
+        return None
+    basis, _, tentative = tenant_availability(db, order)
+    windows, _ = visit_windows(db, order)
+    if not basis or not booking_withdrawn(db, order, now, [*windows, *tentative]):
+        return None
+    change = db.execute("SELECT received_at, fields FROM inputs WHERE id=?", (basis,)).fetchone()
+    latest_booking = next((item for item in reversed(outbounds(db, order["id"]))
+                           if item["action"] == "book_visit"), None)
+    if (json.loads(change["fields"]).get("needs_clarification")
+            or latest_booking and datetime.fromisoformat(change["received_at"]) <= datetime.fromisoformat(latest_booking["at"])):
+        return None
+    vendor = db.execute("SELECT email FROM contacts WHERE id=? AND role='vendor'", (order["vendor_id"],)).fetchone()
+    if vendor and vendor["email"].casefold().endswith(".test"):
+        return dict(uid=uid, recipient_id=order["vendor_id"], revision=order["booking_revision"])

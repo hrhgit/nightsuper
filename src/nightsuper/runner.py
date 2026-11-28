@@ -29,7 +29,7 @@ from .outbox import DeferredRelease, EffectAbsent, Outbound, Outbox, ReleaseUnco
 from .actions import Proposal
 from .planner import plan
 from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
-                     mail_capacity_release, owner_digest_release, quiet_release, system_mail_release)
+                     mail_capacity_release, owner_digest_release, quiet_release, system_mail_release, withdrawn_visit)
 from .redaction import RedactedModel
 from .reader import ReaderBudgetReached, ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
@@ -183,7 +183,7 @@ class Runner:
         async for item, outcome in self.outbox.settle(self._execute):
             if outcome == "unavailable":
                 self._quarantine_release(item.work_order)
-            elif outcome == "absent" and item.action == "system_mail":
+            elif outcome == "absent" and item.action in {"system_mail", "cancel_visit"}:
                 with self.db:
                     self.db.execute("INSERT OR IGNORE INTO paused_notices VALUES (?)", (item.id,))
             if item.work_order and outcome != "unavailable":
@@ -231,7 +231,7 @@ class Runner:
             unresolved.update(self.dirty)
             unresolved.add(active_order)
             self.db.executemany("INSERT OR IGNORE INTO paused_notices VALUES (?)",
-                                [(item["id"],) for item in voided if item["action"] == "system_mail"])
+                                [(item["id"],) for item in voided if item["action"] in {"system_mail", "cancel_visit"}])
             orders = self.db.execute("""
                 SELECT id, state, NOT EXISTS(
                     SELECT 1 FROM timers WHERE work_order=work_orders.id AND NOT fired
@@ -267,26 +267,27 @@ class Runner:
     def _restore_notices(self):
         with self.db:
             notices = self.db.execute(
-                "SELECT outbox.* FROM paused_notices JOIN outbox USING(id)"
+                "SELECT outbox.* FROM paused_notices JOIN outbox USING(id) ORDER BY outbox.rowid"
             ).fetchall()
             self.db.execute("DELETE FROM paused_notices")
         for item in notices:
             payload = json.loads(item["payload"])
-            if (payload["template"] not in {"life_safety", "filed_digest"}
+            template = payload.get("template")
+            if (template not in {"life_safety", "filed_digest"}
                     and self._release_blocked(item["work_order"])):
                 continue
             if (item["work_order"] and payload["recipient_id"] != self.owner.id
-                    and payload["template"] != "life_safety"
+                    and template not in {"life_safety", "visit_cancelled", None}
                     and self.orders.get(item["work_order"])["state"] == State.ESCALATED):
                 continue
             release = self.clock.now + self.outbox.hold
-            if payload["template"] == "filed_digest":
+            if template == "filed_digest":
                 release = owner_digest_release(self.db, self.owner.id, release, self.limits)
-            elif item["work_order"]:
+            elif item["work_order"] and item["action"] == "system_mail":
                 release = system_mail_release(
                     self.db, self.orders.get(item["work_order"]), release, self.limits,
                 )
-            self.outbox.queue(self.clock.now, item["work_order"], "system_mail", payload,
+            self.outbox.queue(self.clock.now, item["work_order"], item["action"], payload,
                               release_at=release, hold_rule="R4")
         self.checkpoint()
 
@@ -1130,8 +1131,15 @@ class Runner:
         self.audit("owner_action_required", work_order=order_id, action="escalation",
                    reason_code=reason, **({"detail": detail} if detail else {}))
         order = self.orders.get(order_id)
+        cancellation = withdrawn_visit(self.db, order, self.clock.now, self.calendar)
+        if cancellation:
+            self.outbox.queue(self.clock.now, order_id, "cancel_visit", cancellation)
+            release = system_mail_release(self.db, order, self.clock.now + self.outbox.hold, self.limits)
+            self.outbox.queue(self.clock.now, order_id, "system_mail",
+                              dict(cancellation, template="visit_cancelled"), release_at=release, hold_rule="R4")
+        visit_note = "\nCancellation of the withdrawn visit is queued." if cancellation else ""
         self._owner_mail(order_id, "Maintenance needs your review",
-                         f"{order_id} requires your review. {reason}\n\n{self._summary(order)}")
+                         f"{order_id} requires your review. {reason}{visit_note}\n\n{self._summary(order)}")
         self._record_touches(order_id)
 
     def _refer_duplicate_reviews(self, order_id, reason):
@@ -1217,8 +1225,28 @@ class Runner:
         if (not settling and template not in {"filed_digest", "life_safety"}
                 and self._release_blocked(item.work_order)):
             raise ValueError("An earlier release remains unconfirmed")
+        if name == "cancel_visit":
+            order = self.orders.get(item.work_order)
+            if (order["state"] != State.ESCALATED
+                    or data != withdrawn_visit(self.db, order, now, self.calendar) and not settling
+                    or data["uid"] != owned_event_uid(self.db, item.work_order)
+                    or not self.calendar.owns(data["uid"]) or data["revision"] != order["booking_revision"]):
+                raise ValueError("The calendar event is not an eligible withdrawn visit")
+            uid = data["uid"]
+            await self._effect(lambda: self.calendar.remove_event(uid),
+                               lambda: self.calendar.event_missing(uid), settling)
+            self.calendar.record_deletion(uid)
+            return dict(uid=uid, cancelled=True)
         if name == "system_mail":
             contact = self.property.contact(data["recipient_id"])
+            if template == "visit_cancelled":
+                order = self.orders.get(item.work_order)
+                cancelled = any(row["action"] == "cancel_visit" and row["payload"] == {
+                    key: data[key] for key in ("uid", "recipient_id", "revision")
+                } for row in outbounds(self.db, item.work_order))
+                if (not cancelled or contact.role != "vendor" or contact.id != order["vendor_id"]
+                        or not contact.email.casefold().endswith(".test")):
+                    raise ValueError("The vendor or cancelled visit is unconfirmed")
             if data["template"] == "filed_digest":
                 if (contact.id != self.owner.id or item.work_order is not None
                         or not contact.email.casefold().endswith(".test")):
@@ -1250,8 +1278,12 @@ class Runner:
                                                      self.limits, tenant_quiet=tenant_quiet)
                 if next_release > now:
                     return DeferredRelease(next_release, "R4" if next_release > release else "R5")
-            return await self._send(item, contact,
-                                    data["subject"], data["text"], data["template"], settling)
+            if template == "visit_cancelled":
+                subject = f"Visit cancelled for {item.work_order}"
+                text = "The previously scheduled maintenance visit has been cancelled. Please do not attend."
+            else:
+                subject, text = data["subject"], data["text"]
+            return await self._send(item, contact, subject, text, template, settling)
         order_id = item.work_order
         order = self.orders.get(order_id)
         if not settling:
