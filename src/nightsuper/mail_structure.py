@@ -82,6 +82,12 @@ def temporal_value(value, kind):
     return date_value(value) if kind == "date" else time_value(value)
 
 
+def time_display(value):
+    if match := ISO_DATE_TIME.fullmatch(value):
+        return match[1].replace("-", "/") + " " + match[2]
+    return value.replace("-", "/") if DATE.fullmatch(value) else value
+
+
 def check_cells(header, rows, location):
     """Rows carry their original locations, including rows with missing cells."""
     totals = {index: total_label(row) for index, row in rows}
@@ -106,7 +112,7 @@ def check_cells(header, rows, location):
                 try:
                     temporal_value(text, actual)
                 except ValueError:
-                    yield finding("impossible_time", where, f"{text!r} is an impossible {actual}.")
+                    yield finding("impossible_time", where, f"{time_display(text)!r} is an impossible {actual}.")
             compatible = actual == predominant or {actual, predominant} == {"currency", "number"}
             if predominant and not compatible:
                 yield finding("invalid_value", where, f"{text!r} does not match the column's {predominant} format.")
@@ -288,8 +294,12 @@ def check_calendar(part):
                     date_shape = re.fullmatch(r"(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z?)?",
                                               invalid_value)
                     if date_shape:
+                        year, month, day, hour, minute, second = date_shape.groups()
+                        shown = f"{year}/{month}/{day}"
+                        if hour is not None:
+                            shown += f" {hour}:{minute}:{second}"
                         findings.append(finding("impossible_time", where,
-                                                "The property contains an invalid date or clock time."))
+                                                f"{shown} is not a valid calendar date or time."))
         if "DTSTART" not in event and "DTSTART" not in invalid:
             findings.append(finding("invalid_calendar", f"{location}, DTSTART", "The event has no start."))
         values = {}

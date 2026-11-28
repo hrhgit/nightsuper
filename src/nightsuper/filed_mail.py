@@ -9,7 +9,7 @@ from urllib.parse import unquote
 
 from pydantic import FiniteFloat
 
-from .mail_structure import CLOCK, DATE, ISO_DATE_TIME, date_value, finding, inspect, money, time_value
+from .mail_structure import CLOCK, DATE, ISO_DATE_TIME, date_value, finding, inspect, money, time_display, time_value
 from .reader_checks import check
 from .world import Spec
 
@@ -18,10 +18,12 @@ ROLE = "filed_reader"
 ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+\.[a-z]+", re.I)
 URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>\"']+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"']*", re.I)
 OPAQUE = re.compile(r"\b(?:[A-Z0-9]+[-_]){2,}[A-Z0-9]+\b|\b[A-Za-z0-9_+/=-]{24,}\b")
-ACCOUNT = re.compile(r"(?<![\w.])(?:\d[ -]?){7,}\d(?!\w|\.\d)")
+ACCOUNT = re.compile(r"(?<![\w.])(?:\d[ -]?){7,}\d(?!\w)")
 IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]){11,30}\b")
 WORDS = re.compile(r"[^\W_]+(?:['’][^\W_]+)?", re.UNICODE)
 MONEY_IN_TEXT = re.compile(r"(?<![\w.])[+-]?[$£€¥]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\d.])")
+SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
+SUMMARY_FALLBACK = "Open the original message in the monitor."
 
 
 class Identity(Spec):
@@ -147,6 +149,14 @@ class CopyGuard:
             return fallback
         return " ".join(value.split())
 
+    def clean_summary(self, value):
+        reasons = self.reasons(value)
+        if reasons:
+            self.rejected("summary", reasons)
+            value = " ".join(sentence for sentence in SENTENCE_BOUNDARY.split(value.strip())
+                             if not self.reasons(sentence))
+        return self.clean(value, "summary")
+
 
 def source_text(subject, body):
     return f"{subject}\n{body}"
@@ -177,9 +187,8 @@ def record_reading(response, content, safe_text):
     source = evidence_source(content)
     guard = CopyGuard(reading_source(content), safe_text=safe_text)
     fields = parsed.model_dump()
-    for field in ("summary", "reply_text"):
-        fallback = "Open the original message in the monitor." if field == "summary" else ""
-        fields[field] = guard.clean(fields[field], field, fallback)
+    fields["summary"] = guard.clean_summary(fields["summary"])
+    fields["reply_text"] = guard.clean(fields["reply_text"], "reply_text")
     # Store indices into the evidence. The model could mistake an account
     # or reference number for a charge.
     for item in fields["amounts"]:
@@ -329,7 +338,8 @@ def body_times(reading, source, rejected):
             # A made-up value cannot introduce a warning about the source.
             compact = re.sub(r"\s+", "", item.evidence)
             if time_format(value) and re.sub(r"\s+", "", value) in compact:
-                findings.append(finding("impossible_time", location, f"{value!r} is not a valid date or time."))
+                shown = time_display(value)
+                findings.append(finding("impossible_time", location, f"{shown!r} is not a valid date or time."))
             else:
                 rejected("times", ["unverified_time"])
             continue
@@ -475,8 +485,7 @@ async def build_digest(client, incoming, contacts, audit):
     guard = CopyGuard(raw_source, safe_text=audit.safe_text, allowed=allowed, rejected=rejected)
     # Suggested prose is never a channel for contact details, including allowed ones.
     prose = CopyGuard(source, safe_text=audit.safe_text, rejected=rejected)
-    summary = (prose.clean(reading.summary, "summary", "Open the original message in the monitor.")
-               or "Open the original message in the monitor.")
+    summary = prose.clean_summary(reading.summary)
 
     findings, slots = inspect(decoded)
     amounts = verified_amounts(reading, source)
@@ -491,4 +500,4 @@ async def build_digest(client, incoming, contacts, audit):
                 for row in findings]
     findings = list({(row["kind"], row["location"], row["detail"]): row for row in findings}.values())
     drafts = owner_draft(reading, decoded, summary, source, findings, amounts, times, guard, prose)
-    return dict(summary=summary, findings=findings, drafts=drafts)
+    return dict(summary=summary or SUMMARY_FALLBACK, findings=findings, drafts=drafts)

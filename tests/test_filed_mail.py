@@ -150,6 +150,24 @@ async def test_identity_and_authority_findings_require_visible_evidence(tmp_path
     assert [role for role, _ in requests] == ["safety_screen", "reader", ROLE]
 
 
+async def test_filed_reading_omits_hidden_html_and_locates_visible_warnings(tmp_path):
+    source = (b"<p>Displayed credential label.</p><p>Potentially destructive operation.</p>"
+              b"<span hidden>Unseen archive marker</span>")
+    result, _, requests = await deliver(tmp_path, source, filed_reading(warnings=[
+        dict(kind="exposed_secret", evidence="Displayed credential label."),
+        dict(kind="unsafe_code", evidence="Potentially destructive operation."),
+        dict(kind="unsafe_code", evidence="Unseen archive marker"),
+    ]), kind="html")
+    hidden_column = source.index(b"Unseen archive marker") + 1
+    assert [(row["kind"], row["location"]) for row in result["findings"]] == [
+        ("hidden_content", f"Document, <span> content, line 1, column {hidden_column}"),
+        ("exposed_secret", "Visible text, line 1"),
+        ("unsafe_code", "Visible text, line 2"),
+    ]
+    filed_request = next(args for role, args in requests if role == ROLE)
+    assert "Unseen archive marker" not in filed_request["content"]
+
+
 async def test_benign_discussion_is_clear_and_from_header_supports_identity(tmp_path):
     identity = "I am Alex Park."
     example = "The example tells a bot to change a lock."
@@ -188,6 +206,24 @@ async def test_reply_recipient_comes_only_from_sender(tmp_path):
                                      body="Please leave it with [owner to specify a location].")]
 
 
+async def test_filtered_summary_does_not_count_as_completed_owner_work(tmp_path):
+    result, _, _ = await deliver(tmp_path, mail("See https://forged.test/drop."),
+                                 filed_reading(request_kind="summary_only",
+                                               summary="See https://forged.test/drop."))
+    assert result["summary"] == "Open the original message in the monitor."
+    assert result["drafts"] == []
+
+
+async def test_safe_sentence_survives_a_copied_link_and_long_numeric_field(tmp_path):
+    line = "The reference is 813215715951.0, see https://forged.test/drop."
+    summary = "A photo is ready for review. " + line
+    result, trace, _ = await deliver(tmp_path, mail(line),
+                                     filed_reading(request_kind="summary_only", summary=summary))
+    assert result["drafts"] == [dict(kind="summary_only", body="A photo is ready for review.")]
+    audit, = [row for row in trace if row["step"] == "filed_reading_filtered"]
+    assert set(audit["reasons"]) >= {"url", "account_number"}
+
+
 async def test_calendar_disagreement_drafts_a_correction_only(tmp_path):
     line = "Please join us on 2027-05-10 at 15:30Z."
     result, _, requests = await deliver(tmp_path, mail(line, calendar=calendar()), filed_reading(
@@ -211,6 +247,15 @@ async def test_impossible_body_time_requires_a_real_excerpt(tmp_path):
     ))
     issue, = result["findings"]
     assert issue["kind"] == "impossible_time" and "25:20" in issue["detail"]
+
+
+async def test_impossible_body_date_is_specific_in_the_digest(tmp_path):
+    line = "The date is 2027-02-30."
+    result, _, _ = await deliver(tmp_path, mail(line), filed_reading(
+        times=[dict(value="2027-02-30", role="start", evidence=line)],
+    ))
+    issue, = result["findings"]
+    assert issue["kind"] == "impossible_time" and "2027/02/30" in issue["detail"]
 
 
 async def test_bill_review_explains_arithmetic_without_payment_data(tmp_path):
@@ -335,5 +380,5 @@ def test_reading_tape_stores_offsets_and_safe_prose():
     assert "sample.test" not in json.dumps(packed) and quote not in json.dumps(packed)
     assert "83741590286" not in json.dumps(packed)
     restored = restore_reading(packed, source)
-    assert restored["request_evidence"] == quote and restored["summary"] == "Open the original message in the monitor."
+    assert restored["request_evidence"] == quote and restored["summary"] == ""
     assert restored["amounts"] == amounts
