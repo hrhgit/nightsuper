@@ -12,20 +12,23 @@ EMERGENCY = {
     "active_water", "no_heat", "no_power", "locked_out", "structural_failure",
     "burn_risk", "fall_risk", "fire_protection_out", "no_water", "no_sanitation",
 }
-WINTER_NO_HEAT = re.compile(r"\b(?:no heat|heat (?:is out|stopped working))\b", re.I)
 BANK_UPDATE_REQUEST = re.compile(
     r"\b(?:update|change)\s+(?:our|the|my)\s+(?:payee\s+|bank\s+)?(?:account|bank details)\b",
     re.I,
 )
 
 
-def urgency(reading: Reading, text: str, now: datetime | None = None, *, screened=False) -> str:
+def urgency(reading: Reading, *, screened=False) -> str:
     tags = {reading.issue_category, *reading.hazard_flags}
     if tags & IMMEDIATE or screened:
         return "immediate_emergency"
-    if tags & EMERGENCY or (now and now.month in {12, 1, 2} and WINTER_NO_HEAT.search(text)):
+    if tags & EMERGENCY:
         return "emergency"
     return "non_emergency"
+
+
+def winter_heat_loss(reading: Reading, now: datetime) -> bool:
+    return now.month in {12, 1, 2} and "no_heat" in reading.hazard_flags
 
 
 def matching_vendor_order(db: sqlite3.Connection, incoming: Intake) -> sqlite3.Row | None:

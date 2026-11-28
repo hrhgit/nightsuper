@@ -151,7 +151,7 @@ async def evaluate(case, allocation, provider, key, limits, property_):
                          and "reading" in row), None)
         order = db.execute("SELECT urgency,category FROM work_orders").fetchone()
         reading = Reading.model_validate({**response, "invoice_bank_account": None}) if response else None
-        return dict(id=case["id"], reader_urgency=urgency(reading, "") if reading else None,
+        return dict(id=case["id"], reader_urgency=urgency(reading) if reading else None,
                     category=order["category"] if order else result.get("issue_category"),
                     raw_life_safety=rule.get("raw_life_safety", failed.get("raw_life_safety", False)),
                     immediate_flags=sorted(IMMEDIATE.intersection(

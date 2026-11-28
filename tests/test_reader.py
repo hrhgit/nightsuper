@@ -7,7 +7,7 @@ from nightsuper.intake import receive
 from nightsuper.llm import BudgetReached, ModelError, ModelUnavailable
 from nightsuper.reader_checks import screen_safety
 from nightsuper.reader import Reading, read
-from nightsuper.rules import invoice_facts, urgency
+from nightsuper.rules import invoice_facts, urgency, winter_heat_loss
 from nightsuper.storage import create_store
 
 def safety_model(result):
@@ -56,7 +56,7 @@ async def test_safety_screen_and_deduplication(tmp_path):
     fake = safety_model(dict(life_safety_now=True, kind="smoke_or_fire", evidence="I see smoke."))
     kind, source = await screen_safety(fake, incoming.text)
     assert (kind, source) == ("smoke_or_fire", "model")
-    assert urgency(reading, incoming.text, screened=True) == "immediate_emergency"
+    assert urgency(reading, screened=True) == "immediate_emergency"
 
 
 def test_reader_cannot_hide_a_changed_account():
@@ -71,10 +71,10 @@ def test_reader_cannot_hide_a_changed_account():
 def test_structural_failure_gets_emergency_priority_without_masking_life_safety():
     damaged = Reading.model_validate({**READING, "issue_category": "unknown",
                                       "hazard_flags": ["structural_failure"]})
-    assert urgency(damaged, "A building support is giving way.") == "emergency"
-    assert urgency(damaged, "", screened=True) == "immediate_emergency"
+    assert urgency(damaged) == "emergency"
+    assert urgency(damaged, screened=True) == "immediate_emergency"
     cosmetic = damaged.model_copy(update={"hazard_flags": []})
-    assert urgency(cosmetic, "The wallpaper is peeling.") == "non_emergency"
+    assert urgency(cosmetic) == "non_emergency"
 
 
 @pytest.mark.parametrize("hazard", [
@@ -82,13 +82,13 @@ def test_structural_failure_gets_emergency_priority_without_masking_life_safety(
 ])
 def test_general_hazard_flags_raise_urgency_with_life_safety_priority(hazard):
     reading = Reading.model_validate({**READING, "hazard_flags": [hazard]})
-    assert urgency(reading, "A tenant reports a building fault.") == "emergency"
-    assert urgency(reading, "", screened=True) == "immediate_emergency"
+    assert urgency(reading) == "emergency"
+    assert urgency(reading, screened=True) == "immediate_emergency"
 
 
 def test_heating_complaint_without_a_reported_hazard_stays_non_emergency():
     reading = Reading.model_validate({**READING, "issue_category": "heat_hot_water", "hazard_flags": []})
-    assert urgency(reading, "The heating is running in hot weather.") == "non_emergency"
+    assert urgency(reading) == "non_emergency"
 
 
 SAFETY_CASES = [
@@ -107,7 +107,7 @@ async def test_safety_screen_drives_urgency_without_category_or_keyword_shortcut
     screened, source = await screen_safety(fake, text)
     assert (screened, source) == (kind, "model")
     reading = Reading.model_validate({**READING, "issue_category": "gas", "hazard_flags": []})
-    assert (urgency(reading, text, screened=screened != "none") == "immediate_emergency") == bool(evidence)
+    assert (urgency(reading, screened=screened != "none") == "immediate_emergency") == bool(evidence)
     role, params = fake.requests[0]
     assert role == "safety_screen" and "tools" not in params
 
@@ -122,3 +122,12 @@ async def test_safety_screen_does_not_accept_invented_evidence_or_fallback_on_in
     )
     with pytest.raises(BudgetReached):
         await screen_safety(safety_model(BudgetReached("cap")), text)
+
+
+@pytest.mark.parametrize("flags,month,expected", [
+    (["no_heat"], 1, True), ([], 1, False), (["no_heat"], 7, False),
+])
+def test_winter_trade_override_uses_property_month_and_structured_heat_loss(flags, month, expected):
+    reading = Reading.model_validate({**READING, "hazard_flags": flags})
+    assert winter_heat_loss(reading, datetime(2027, month, 15, tzinfo=UTC)) is expected
+    assert urgency(reading) == ("emergency" if flags else "non_emergency")

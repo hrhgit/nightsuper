@@ -25,9 +25,9 @@ from .policy import disclose, evaluate, invoice_hold_reason, quiet_release, syst
 from .reader import cents, read
 from .reader_checks import screen_safety
 from .rules import (
-    BANK_UPDATE_REQUEST, WINTER_NO_HEAT, duplicate_order, inconsistent_invoice_total,
+    BANK_UPDATE_REQUEST, duplicate_order, inconsistent_invoice_total,
     invoice_facts,
-    matching_tenant_order, matching_vendor_order, urgency,
+    matching_tenant_order, matching_vendor_order, urgency, winter_heat_loss,
 )
 from .simulation import deliver
 from .storage import save_runtime
@@ -322,10 +322,10 @@ class Runner:
             if unconfirmed:
                 self.audit("tenant_windows_unconfirmed", work_order=order_id, input_id=incoming.id,
                            rule_ids=["R6"], corroborated=len(verified), unconfirmed=len(unconfirmed))
-        urgency_level = urgency(reading, incoming.text, local_now, screened=raw_hazard)
+        urgency_level = urgency(reading, screened=raw_hazard)
         category = reading.issue_category
-        winter_no_heat = (sender and sender["role"] == "tenant" and local_now.month in {12, 1, 2}
-                          and WINTER_NO_HEAT.search(incoming.text) and urgency_level == "emergency")
+        winter_no_heat = (sender and sender["role"] == "tenant" and winter_heat_loss(reading, local_now)
+                          and urgency_level == "emergency")
         if winter_no_heat:
             category = "heat_hot_water"
             fields["issue_category"] = category

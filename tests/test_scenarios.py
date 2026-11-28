@@ -106,9 +106,10 @@ def assert_touches(records, owner, expected):
 async def test_s2_winter_no_heat_dispatches_overnight(run_scenario):
     day = "2027-01-14"
     slot = window(day, "05:30", "07:00")
-    # The raw winter report must produce an emergency even without the no_heat flag.
+    # The typed winter hazard selects the heating trade even if the category is unknown.
     readings = [
-        reader("repair_request", unit="1A", category="unknown", windows=[window(day, "05:00", "08:00")]),
+        {**reader("repair_request", unit="1A", category="unknown",
+                  windows=[window(day, "05:00", "08:00")]), "hazard_flags": ["no_heat"]},
         reader("quote", unit="1A", category="heat_hot_water", windows=[slot], amount=310),
         reader("invoice", unit="1A", category="heat_hot_water", amount=310, account="0000044404"),
     ]
