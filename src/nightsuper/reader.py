@@ -4,9 +4,9 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import Literal
 
-from pydantic import AwareDatetime, ValidationError, field_validator, model_validator
+from pydantic import AwareDatetime, TypeAdapter, ValidationError, field_validator, model_validator
 
-from .llm import ModelClient, ModelError, strict_schema
+from .llm import BudgetReached, ModelClient, ModelError, strict_schema
 from .world import Spec
 
 Category = Literal["plumbing", "heat_hot_water", "electrical", "gas", "smoke_co_detector",
@@ -18,6 +18,24 @@ AffectedArea = Literal[
 Hazard = Literal["active_water", "no_heat", "gas_smell", "smoke_or_co_alarm", "active_fire", "no_power", "locked_out",
                  "structural_failure", "burn_risk", "fall_risk", "fire_protection_out",
                  "no_water", "no_sanitation", "blocked_egress"]
+
+
+HAZARD_FLAGS = TypeAdapter(list[Hazard])
+
+
+class ReaderFailure(ModelError):
+    def __init__(self, message: str, hazard_flags: set[Hazard]):
+        super().__init__(message)
+        self.hazard_flags = frozenset(hazard_flags)
+
+
+def hazard_hints(text: str) -> list[Hazard]:
+    """Retain only a valid hazard field from otherwise unreadable structured output."""
+    try:
+        data = json.loads(text)
+        return HAZARD_FLAGS.validate_python(data.get("hazard_flags"), strict=True) if isinstance(data, dict) else []
+    except (ValueError, RecursionError):
+        return []
 
 
 class Window(Spec):
@@ -202,19 +220,26 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
         "destination or directs payment to new bank details. A routine invoice listing unchanged "
         "details or a quotation about changing accounts is not such a request."
     )
+    hazards = set()
     for attempt in range(2):
-        response = await client.request(
-            "reader", max_tokens=8000, system=prompt,
-            effort="low", schema=strict_schema(schema), content=json.dumps({
-                **({"sender_role": sender_role} if schema is not Reading else {}),
-                "property_time": now.isoformat(), "input": text, "intake_facts": intake_facts or {},
-            }),
-        )
+        try:
+            response = await client.request(
+                "reader", max_tokens=8000, system=prompt,
+                effort="low", schema=strict_schema(schema), content=json.dumps({
+                    **({"sender_role": sender_role} if schema is not Reading else {}),
+                    "property_time": now.isoformat(), "input": text, "intake_facts": intake_facts or {},
+                }),
+            )
+        except BudgetReached:
+            raise
+        except ModelError as error:
+            raise ReaderFailure(str(error), hazards) from None
         if response.failure:
-            raise ModelError(f"Reader failed: {response.failure}")
+            raise ReaderFailure(f"Reader failed: {response.failure}", hazards)
         try:
             reading = schema.model_validate_json(response.text, strict=True)
         except ValidationError as error:
+            hazards.update(hazard_hints(response.text))
             if attempt == 0:
                 failures = sorted({issue["field"] for issue in reading_issues(error)})
                 prompt += (
@@ -229,4 +254,4 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
             if record_normalization is not None:
                 record_normalization(reason)
         return reading
-    raise ModelError("Reader returned invalid structured output twice")
+    raise ReaderFailure("Reader returned invalid structured output twice", hazards)

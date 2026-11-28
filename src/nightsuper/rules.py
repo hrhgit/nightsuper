@@ -12,11 +12,16 @@ EMERGENCY = {
     "active_water", "no_heat", "no_power", "locked_out", "structural_failure",
     "burn_risk", "fall_risk", "fire_protection_out", "no_water", "no_sanitation", "blocked_egress",
 }
+
+
 def urgency(reading: Reading, *, screened=False) -> str:
-    tags = {reading.issue_category, *reading.hazard_flags}
-    if tags & IMMEDIATE or screened:
+    return hazard_urgency({reading.issue_category, *reading.hazard_flags}, screened=screened)
+
+
+def hazard_urgency(tags, *, screened=False) -> str:
+    if screened or IMMEDIATE.intersection(tags):
         return "immediate_emergency"
-    if tags & EMERGENCY:
+    if EMERGENCY.intersection(tags):
         return "emergency"
     return "non_emergency"
 

@@ -124,7 +124,7 @@ async def test_calendar_conflict_after_queue_blocks_booking_and_escalates(tmp_pa
 
 
 @pytest.mark.parametrize("failure", ["server", "timeout"])
-async def test_provider_failure_records_reader_failure_and_takes_no_action(
+async def test_provider_failure_records_reader_failure_and_routes_to_owner(
         tmp_path, monkeypatch, failure):
     monkeypatch.setenv("READER_MODEL", "gpt-6-luna")
     monkeypatch.setenv("PLANNER_MODEL", "gpt-6.2-sol")
@@ -147,14 +147,14 @@ async def test_provider_failure_records_reader_failure_and_takes_no_action(
             assert logged["error"] == type(error).__name__
         assert events(runner, "safety_screen")[0]["source"] == "unavailable_keyword_fallback"
         assert events(runner, "triage")[0]["disposition"] == "reader_failed"
-        assert not runner.mail.attempts
-        assert not runner.db.execute("SELECT 1 FROM work_orders").fetchone()
+        assert_owner_review(runner)
+        assert runner.mail.attempts == ["owner@maple-street.test"]
     finally:
         await model.client.close()
         close(runner)
 
 
-async def test_reader_retries_malformed_json_once_then_files_failure(tmp_path):
+async def test_reader_retries_malformed_json_once_then_routes_to_owner(tmp_path):
     model = FakeModel(ModelResult(text="{"), ModelResult(text="not JSON"))
     runner = setup_run(tmp_path, model)
     install_fixtures(runner)
@@ -163,8 +163,8 @@ async def test_reader_retries_malformed_json_once_then_files_failure(tmp_path):
         assert [role for role, _ in model.requests] == ["safety_screen", "reader", "reader"]
         assert "twice" in events(runner, "reader_failed")[0]["error"]
         assert events(runner, "triage")[0]["disposition"] == "reader_failed"
-        assert not runner.mail.attempts
-        assert not runner.db.execute("SELECT 1 FROM work_orders").fetchone()
+        assert_owner_review(runner)
+        assert runner.mail.attempts == ["owner@maple-street.test"]
     finally:
         close(runner)
 
@@ -204,5 +204,42 @@ async def test_bank_change_reader_false_negative_is_reviewed_or_held(
             assert events(runner, "vendor_message_needs_review")
         else:
             assert tuple(invoice) == (("verified", None) if expected == "verified" else ("held", expected))
+    finally:
+        close(runner)
+
+
+
+@pytest.mark.parametrize("screen,flags,expected", [
+    ("gas_leak", [], "immediate_emergency"),
+    ("none", ["structural_failure"], "emergency"),
+    ("none", [], "non_emergency"),
+])
+async def test_unreadable_tenant_report_routes_safely(tmp_path, screen, flags, expected):
+    malformed = {**READINGS[0], "hazard_flags": flags, "description": None}
+    screen_result = dict(life_safety_now=screen != "none", kind=screen,
+                         evidence="I smell gas" if screen != "none" else "")
+    model = FakeModel(malformed, malformed, checks={"safety_screen": [screen_result]})
+    runner = setup_run(tmp_path, model)
+    install_fixtures(runner)
+    runner.clock._scheduled.clear()
+    body = "I smell gas" if screen != "none" else "Please review my report."
+    raw = f"From: tenant-2a@maple-street.test\n\n{body}".encode()
+    try:
+        await runner._intake(raw, ".txt", "drop")
+        await runner.run()
+        assert [role for role, _ in model.requests] == ["safety_screen", "reader", "reader"]
+        assert_owner_review(runner)
+        order = runner.db.execute("SELECT id,urgency FROM work_orders").fetchone()
+        assert order["urgency"] == expected
+        assert runner.db.execute("SELECT work_order FROM inputs").fetchone()[0] == order["id"]
+        sent = events(runner, "tool_result")
+        assert all(row["result"]["recipient_id"] == "owner" for row in sent
+                   if row["result"]["template"] != "life_safety")
+        safety = [row for row in sent if row["result"]["template"] == "life_safety"]
+        assert len(safety) == (expected == "immediate_emergency")
+        if safety:
+            assert safety[0]["result"]["recipient_id"] == "tenant-2a"
+            assert runner.safety_texts["gas"] in next(mail for address, mail in runner.mail.sent
+                                                     if address.startswith("tenant-2a@")).get_content()
     finally:
         close(runner)

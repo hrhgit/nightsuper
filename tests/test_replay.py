@@ -78,3 +78,27 @@ def test_archived_format_is_rejected_before_replaying(tmp_path):
     path.write_text("\n".join(map(json.dumps, rows)))
     with pytest.raises(ValueError, match="predates the current replay format"):
         Tape(path)
+
+
+async def test_unreadable_tape_retains_only_valid_hazard_hints(tmp_path):
+    from nightsuper.reader import ReaderFailure, read
+    from datetime import UTC, datetime
+
+    class Recorder:
+        @staticmethod
+        def __call__(step, **row):
+            rows.append(dict(step=step, **row))
+
+    rows = [{"step": "run_started", "run_id": "abcdef123456", "hold_seconds": 20, "workflow_version": 1}]
+    for flags in (["fall_risk"], ["invented private flag"]):
+        rows.append({"step": "model_request", "role": "reader"})
+        malformed = ModelResult(text=json.dumps({"hazard_flags": flags, "description": "private wording"}))
+        record_response(Recorder(), "reader", malformed, '{"sender_role":"tenant"}')
+    rows.append({"step": "run_finished"})
+    path = tmp_path / "tape.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)))
+    assert "private" not in path.read_text()
+    model = RecordedClient(Tape(path), lambda *args, **kwargs: None, Limits.load())
+    with pytest.raises(ReaderFailure) as failure:
+        await read(model, "Fixture report", datetime.now(UTC), sender_role="tenant")
+    assert failure.value.hazard_flags == {"fall_risk"}

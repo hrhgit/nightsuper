@@ -11,7 +11,7 @@ from .availability import AvailabilityReading
 from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .confirmation import Confirmation
 from .llm import ModelResult, ToolCall
-from .reader import account_fingerprint, reading_issues, reading_schema
+from .reader import account_fingerprint, hazard_hints, reading_issues, reading_schema
 from .reader_checks import PaymentChangeScreen, SafetyScreen
 
 
@@ -38,6 +38,8 @@ def record_response(record, role, result, content):
             reading = reading_schema(json.loads(content).get("sender_role")).model_validate_json(result.text, strict=True)
         except ValueError as error:
             row.update(invalid_reading=True, issues=reading_issues(error))
+            if hints := hazard_hints(result.text):
+                row["hazard_flags"] = hints
         else:
             fields = reading.model_dump(mode="json", exclude={"invoice_bank_account", "description"})
             fields["description"] = record.safe_text(reading.description)
@@ -114,7 +116,8 @@ class RecordedClient:
         if role == "planner":
             return ModelResult(calls=tuple(ToolCall(**call) for call in row["calls"]))
         if row.get("invalid_reading"):
-            return ModelResult(text="{}")
+            fields = {"hazard_flags": row["hazard_flags"]} if "hazard_flags" in row else {}
+            return ModelResult(text=json.dumps(fields))
         if role == "safety_screen":
             fields = dict(row["screen"])
             offset, length = fields.pop("offset"), fields.pop("length")

@@ -26,10 +26,10 @@ from .outbox import Outbound, Outbox
 from .actions import Proposal
 from .planner import plan
 from .policy import disclose, evaluate, invoice_hold_reason, quiet_release, system_mail_release
-from .reader import Window, cents, read
+from .reader import ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
 from .rules import (
-    duplicate_order, invoice_unit_mismatch, has_invoice_total, inconsistent_invoice_total,
+    duplicate_order, hazard_urgency, has_invoice_total, inconsistent_invoice_total, invoice_unit_mismatch,
     invoice_facts,
     matching_tenant_order, matching_vendor_order, urgency, winter_heat_loss,
 )
@@ -291,26 +291,22 @@ class Runner:
         except BudgetReached:
             raise
         except ModelError as error:
-            with self.db:
-                self.db.execute("UPDATE inputs SET processed=1,work_order=? WHERE id=?",
-                                (order_id, incoming.id))
             self.audit("reader_failed", input_id=incoming.id, error=str(error), raw_life_safety=raw_hazard)
-            self._triage(incoming, order_id, "unknown", "reader_failed",
-                         "Reader output was unavailable or invalid.")
-            if order_id:
-                if sender["role"] == "vendor" and order["state"] == State.CLOSED:
-                    self._vendor_review(order_id, False)
-                elif order["state"] not in TERMINAL:
-                    self._escalate(order_id, EscalationReason.UNREADABLE_INPUT,
-                                   "An input on this order could not be read.")
+            if sender and sender["role"] == "tenant":
+                hints = error.hazard_flags if isinstance(error, ReaderFailure) else ()
+                self._route_unreadable_tenant(incoming, order, safety_kind, hints)
             else:
-                if raw_hazard and sender and sender["role"] == "tenant":
-                    safety = self.safety_texts["gas" if safety_kind == "gas_leak" else "smoke_fire_co"]
-                    self.outbox.queue(self.clock.now, None, "system_mail",
-                                      dict(template="life_safety", recipient_id=sender["id"],
-                                           subject="Immediate safety instructions", text=safety))
-                    self._owner_mail(None, "Maintenance input needs review",
-                                     "The reader could not process a tenant safety report.")
+                with self.db:
+                    self.db.execute("UPDATE inputs SET processed=1,work_order=? WHERE id=?",
+                                    (order_id, incoming.id))
+                self._triage(incoming, order_id, "unknown", "reader_failed",
+                             "Reader output was unavailable or invalid.")
+                if order_id and sender["role"] == "vendor":
+                    if order["state"] == State.CLOSED:
+                        self._vendor_review(order_id, False)
+                    elif order["state"] not in TERMINAL:
+                        self._escalate(order_id, EscalationReason.UNREADABLE_INPUT,
+                                       "An input on this order could not be read.")
             return
         finally:
             self.audit.active_order = None
@@ -457,6 +453,43 @@ class Runner:
                 self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason IN "
                                 "('tenant_response','visit_completion','invoice')", (order_id,))
         self.dirty[order_id] = None
+
+    def _route_unreadable_tenant(self, incoming, order, safety_kind, hints):
+        """Keep the safety evidence and give the owner the unreadable report for review."""
+        screened = safety_kind != "none"
+        detected = hazard_urgency(hints, screened=screened)
+        immediate = detected == "immediate_emergency"
+        sender = incoming.sender
+        if order is None or (immediate and order["urgency"] != detected):
+            order_id = self._open(sender["unit"], "unknown", detected)
+            order = self.orders.get(order_id)
+        else:
+            order_id = order["id"]
+
+        urgency_level = order["urgency"]
+        if detected == "emergency" and urgency_level == "non_emergency":
+            urgency_level = detected
+        fields = dict(message_kind="other", sender_id=sender["id"], time_windows=[],
+                      hazard_flags=sorted(hints))
+        if immediate:
+            fields["safety_template"] = "gas" if safety_kind == "gas_leak" or "gas_smell" in hints else "smoke_fire_co"
+        with self.db:
+            self.db.execute("UPDATE inputs SET processed=1,work_order=?,fields=? WHERE id=?",
+                            (order_id, json.dumps(fields), incoming.id))
+            if urgency_level != order["urgency"] and order["state"] != State.ESCALATED:
+                self.db.execute("UPDATE work_orders SET urgency=? WHERE id=?", (urgency_level, order_id))
+        self.audit("rules_result", work_order=order_id, input_id=incoming.id, urgency=urgency_level,
+                   raw_life_safety=screened, routed=True, reader_fallback=True)
+        self._triage(incoming, order_id, order["category"], "reader_failed",
+                     "Reader output was unavailable or invalid. Routed for owner review.")
+        if order["state"] == State.ESCALATED:
+            self._owner_fact(order_id, ("unreadable_input", urgency_level, sorted(hints)),
+                             "A tenant report needs your review because the reader could not process it.")
+        elif urgency_level == "immediate_emergency":
+            self.dirty[order_id] = None
+        else:
+            self._escalate(order_id, EscalationReason.UNREADABLE_INPUT,
+                           "A tenant report could not be read.")
 
     def _attribute_intake(self, amount, order_id):
         self.model.budget.attribute(amount, order_id)
