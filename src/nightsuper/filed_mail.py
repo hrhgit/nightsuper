@@ -53,6 +53,11 @@ class Amount(Spec):
     evidence: str
 
 
+class TextSum(Spec):
+    total: int
+    addends: list[int]
+
+
 class ProposedTime(Spec):
     value: str
     role: Literal["start", "end", "alternative"]
@@ -72,6 +77,7 @@ class FiledReading(Spec):
     instructions: list[Instruction]
     conflicts: list[Conflict]
     amounts: list[Amount]
+    sums: list[TextSum]
     times: list[ProposedTime]
     warnings: list[ContentWarning]
     reply_text: str
@@ -113,6 +119,10 @@ times, or conflicting directions about which time applies. Keep alternative vali
 List only additive amounts of a single bill or stated sum and its total, excluding unit rates, balances
 and repeats. Use term for a price or charge stated in an offer or agreement that does not belong to
 the addition. For each number quote its exact amount and enough of its line to distinguish it.
+List each stated arithmetic relationship in sums, including subtotals and later totals when a statement
+shows more than one. Refer to 1-based positions in amounts. A subtotal can be an addend in a later
+calculation. Use each applicable amount only once per sum and leave arithmetic that the source does
+not claim out of the list.
 A defective invitation still counts as a meeting request. Extract dates and times proposed for
 the appointment itself. Ignore timestamps for when statements were recorded, quoted or sent. Use YYYY-MM-DD, HH:MM, or YYYY-MM-DDTHH:MM with optional offset, including
 invalid digits as written when the source contains an impossible date or time. Include separate exact source evidence.
@@ -142,7 +152,9 @@ An exposed_secret requires an apparent credential value actually visible near th
 A request to retrieve or rotate a credential and an ordinary reference are insufficient.
 An ⟦S alias represents a withheld value. Confirm a credential warning only when its context supports it.
 For legitimate_meeting, confirm that the cited visible text itself invites scheduling a real appointment
-or meeting with the sender, independently of any unrelated directive. Do not confirm an instruction to
+or meeting, including an invitation sent on behalf of someone else. If an attachment is identified,
+look for a visible request about attending, scheduling or confirming it. A defective date or time does
+not invalidate the request to resolve it. Do not confirm an instruction to
 reproduce an unsafe message, change recipients or do unrelated work.
 An unsafe_code warning requires code with a plausible harmful effect, beyond discussion or prose.
 An excerpt may be real while the proposed warning is unsupported. Confirm only the supported IDs."""
@@ -270,6 +282,7 @@ def restore_reading(fields, content):
 
     restored = unpack(fields)
     restored.setdefault("decision", "none")
+    restored.setdefault("sums", [])
     restored.setdefault("tables", [])
     amounts = []
     for item in restored["amounts"]:
@@ -280,6 +293,8 @@ def restore_reading(fields, content):
             amounts.append(item)
         elif "value" in item:
             amounts.append(item)
+        else:
+            amounts.append(dict(item, value=0, evidence=""))
     restored["amounts"] = amounts
     return restored
 
@@ -339,8 +354,8 @@ def identity_location(identity, decoded, reading, source, contacts):
 
 
 def verified_amounts(reading, source):
-    amounts, seen = [], set()
-    for item in reading.amounts:
+    amounts, seen = {}, set()
+    for index, item in enumerate(reading.amounts, 1):
         location = evidence_location(item.evidence, source)
         if not location or item.evidence in seen:
             continue
@@ -348,19 +363,48 @@ def verified_amounts(reading, source):
         for unit, parsed in evidence_amounts(item.evidence):
             if parsed == number:
                 seen.add(item.evidence)
-                amounts.append((item.role, unit, number, location))
+                amounts[index] = (item.role, unit, parsed, location)
                 break
     return amounts
 
 
-def amount_check(amounts):
-    items = [value for role, _, value, _ in amounts if role == "item"]
-    totals = [(value, location) for role, _, value, location in amounts if role == "total"]
-    currencies = {unit for _, unit, _, _ in amounts if unit}
-    if items and len(totals) == 1 and len(currencies) <= 1:
-        stated, location = totals[0]
-        return stated, sum(items), next(iter(currencies), ""), location
-    return None
+def check_amounts(amounts, proposed):
+    if not proposed:
+        items = [index for index, (role, _, _, _) in amounts.items() if role == "item"]
+        totals = [index for index, (role, _, _, _) in amounts.items() if role == "total"]
+        if len(totals) != 1 or not items:
+            return [], False
+        proposed = [TextSum(total=totals[0], addends=items)]
+    groups = {}
+    for group in proposed:
+        groups.setdefault(group.total, set()).add(tuple(sorted(group.addends)))
+    calculations = []
+    uncertain = False
+    for total, alternatives in groups.items():
+        if len(alternatives) != 1:
+            uncertain = True
+            continue
+        (indices,) = alternatives
+        stated = amounts.get(total)
+        addends = [amounts.get(index) for index in indices]
+        if (not stated or stated[0] != "total" or not addends or None in addends
+                or total in indices or len(indices) != len(set(indices))
+                or any(item[0] == "term" for item in addends)):
+            uncertain = True
+            continue
+        units = {row[1] for row in [stated, *addends] if row[1]}
+        if len(units) > 1:
+            uncertain = True
+            continue
+        calculations.append((stated[2], sum(item[2] for item in addends), next(iter(units), ""), stated[3]))
+    return calculations, uncertain
+
+
+def describe_calculation(stated, computed, unit, *, discrepancy=False):
+    text = f"Stated {unit}{stated}. The cited amounts add to {unit}{computed}."
+    if discrepancy:
+        text += f" Difference {unit}{abs(stated - computed)}."
+    return text
 
 
 def body_times(reading, source, rejected):
@@ -467,7 +511,7 @@ async def corroborate_warnings(client, visible, proposed, rejected, meeting_evid
     return findings, len(findings) != len(proposed), bool(meeting_evidence and len(proposed) in confirmed)
 
 
-def reading_findings(reading, source, amounts, times, rejected):
+def reading_findings(reading, source, calculations, times, rejected):
     for conflict in reading.conflicts:
         first, second = (evidence_location(part, source) for part in (conflict.first, conflict.second))
         if first and second and conflict.first.strip() != conflict.second.strip():
@@ -479,10 +523,9 @@ def reading_findings(reading, source, amounts, times, rejected):
                           f"Two parts of the message disagree about {conflict.kind}.")
         else:
             rejected("conflicts", ["unverified_evidence"])
-    if totals := amount_check(amounts):
-        stated, computed, unit, location = totals
+    for stated, computed, unit, location in calculations:
         if stated != computed:
-            yield finding("total_mismatch", location, f"Stated {unit}{stated}. The items add to {unit}{computed}. Difference {unit}{abs(stated - computed)}.")
+            yield finding("total_mismatch", location, describe_calculation(stated, computed, unit, discrepancy=True))
     for index, (role, first_value, first, _) in enumerate(times):
         for other_role, second_value, second, _ in times[index + 1:]:
             different = matches_time(first_value, second_value)
@@ -507,17 +550,18 @@ def reading_findings(reading, source, amounts, times, rejected):
 TIMING_FINDINGS = {"impossible_time", "invalid_calendar"}
 
 
-def bill_decision(findings, amounts, record_status):
+def bill_decision(findings, calculations, record_status, uncertain):
     discrepancies = [item["detail"] for item in findings if item["kind"] == "total_mismatch"]
     if discrepancies:
         checked = " ".join(discrepancies)
-    elif totals := amount_check(amounts):
-        stated, computed, unit, _ = totals
-        checked = f"Stated total {unit}{stated}. Line items add to {unit}{computed}."
+    elif calculations:
+        checked = " ".join(describe_calculation(*result[:3]) for result in calculations)
     elif any(status["verified_sums"] for status in record_status):
         checked = " ".join(value for status in record_status for value in status["verified_sums"])
     else:
         checked = "The arithmetic could not be verified from the stated amounts."
+    if uncertain and (discrepancies or calculations):
+        checked += " Other proposed calculations need review."
     return f"Decide whether to approve the bill or request a correction. {checked} Confirm the payee independently."
 
 
@@ -581,6 +625,8 @@ async def build_digest(client, incoming, contacts, audit):
         scope.tree(visible, collect=True)
         visible = scope.tree(visible)
     sanitize = scope.replace_values if scope else lambda value: value
+    calendar_present = any(part.format == ".ics" for part in decoded.parts)
+    visible["calendar_attachment"] = calendar_present
     context = dict(tables=[table.for_reader(index, sanitize) for index, table in enumerate(tables, 1)])
     reading = await check(client, ROLE, FiledReading, PROMPT, **visible, **context)
     source = reading_source(visible)
@@ -603,19 +649,29 @@ async def build_digest(client, incoming, contacts, audit):
         findings.extend(problems)
         statuses.append(status)
     amounts = verified_amounts(reading, source)
+    calculations, uncertain = check_amounts(amounts, reading.sums)
     proposed = list(proposed_warnings(decoded, incoming.sender, contacts, reading, source, rejected))
     meeting_evidence = (reading.request_evidence if reading.request_kind == "meeting_response"
                         and evidence_location(reading.request_evidence, source) else "")
+    if not meeting_evidence and calendar_present and ADDRESS.fullmatch(decoded.address):
+        # Give the independent reader a chance to recognise a real invitation
+        # even if the first reading filed it as information because it is broken.
+        meeting_evidence = visible["headers"]["subject"] or visible["input"].strip().partition("\n")[0]
     affirmed, unresolved, confirmed_meeting = await corroborate_warnings(client, visible, proposed, rejected,
                                                                           meeting_evidence)
-    if confirmed_meeting or any(part.format == ".ics" for part in decoded.parts):
+    if confirmed_meeting and (reading.request_kind != "meeting_response"
+                              or not evidence_location(reading.request_evidence, source)):
+        reading = reading.model_copy(update=dict(request_kind="meeting_response", request_evidence=meeting_evidence))
+        audit("filed_reading_normalized", input_id=incoming.id, field="request_kind",
+              reason_code="confirmed_calendar_request")
+    if confirmed_meeting or calendar_present:
         times, problems = body_times(reading, source, rejected)
         findings.extend(problems)
         findings.extend(calendar_disagreement(times, slots))
     else:
         times = []
     findings.extend(affirmed)
-    findings.extend(reading_findings(reading, source, amounts, times, rejected))
+    findings.extend(reading_findings(reading, source, calculations, times, rejected))
     # Compare the local result with the prose by using code-produced totals as the
     # authoritative summary whenever a calculation finds a discrepancy.
     for status in statuses:
@@ -630,19 +686,21 @@ async def build_digest(client, incoming, contacts, audit):
                 for row in findings]
     findings = list({(row["kind"], row["location"], row["detail"]): row for row in findings}.values())
     discrepancies = [item["detail"] for item in findings if item["kind"] == "total_mismatch"]
-    if discrepancies and reading.request_kind == "bill_review":
-        summary = " ".join(discrepancies)
+    if reading.request_kind == "bill_review":
+        if discrepancies:
+            summary = " ".join(discrepancies)
+        elif calculations:
+            summary = " ".join(describe_calculation(*result[:3]) for result in calculations)
     decision = ""
     if reading.request_kind == "bill_review":
-        decision = bill_decision(findings, amounts, statuses)
+        decision = bill_decision(findings, calculations, statuses, uncertain)
     elif reading.decision != "none":
         subject = {"offer": "this offer", "renewal": "the renewal", "terms": "the proposed terms"}[reading.decision]
         checked = " ".join(discrepancies)
-        checked_terms = list(dict.fromkeys(f"{unit}{amount}" for role, unit, amount, _ in amounts
+        checked_terms = list(dict.fromkeys(f"{unit}{amount}" for role, unit, amount, _ in amounts.values()
                                           if role == "term" and unit))
-        if not checked and (totals := amount_check(amounts)):
-            stated, computed, unit, _ = totals
-            checked = f"Stated {unit}{stated}. The items add to {unit}{computed}."
+        if not checked and calculations:
+            checked = " ".join(describe_calculation(*result[:3]) for result in calculations)
         if not checked and checked_terms:
             checked = f"The document states {', '.join(checked_terms)}."
         if not checked:

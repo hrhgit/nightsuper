@@ -17,7 +17,7 @@ from test_stop import close, setup_run
 def filed_reading(**changes):
     reading = dict(summary="A neighbor asks how to collect spare keys for the courtyard.",
                 request_kind="none", request_evidence="", claimed_identity=None,
-                instructions=[], conflicts=[], amounts=[], times=[], warnings=[], reply_text="", decision="none", tables=[]) | changes
+                instructions=[], conflicts=[], amounts=[], sums=[], times=[], warnings=[], reply_text="", decision="none", tables=[]) | changes
     if reading["claimed_identity"]:
         reading["claimed_identity"].setdefault("claim_scope", "sender")
     return reading
@@ -499,5 +499,30 @@ async def test_an_offer_decision_distinguishes_a_stated_price_from_a_verified_of
     response = filed_reading(request_kind="summary_only", decision="offer",
                              amounts=[dict(value=14.50, role="term", evidence=price)])
     entry, _, _ = await deliver(tmp_path, mail(price), response)
-    assert "The document states £14.5." in entry["decision"]
+    assert "The document states £14.50." in entry["decision"]
     assert "terms still need independent verification" in entry["decision"]
+
+
+async def test_the_independent_read_can_recover_a_defective_invitation(tmp_path):
+    invitation = "Please RSVP for the courtyard tour using the attached calendar."
+    entry, _, requests = await deliver(tmp_path, mail(invitation, calendar=calendar(start="20270431T173000Z")),
+                                      filed_reading(request_kind="none"), confirmed=[0])
+    (draft,) = entry["drafts"]
+    assert draft["kind"] == "meeting_response" and draft["to"] == "orchard@building-mail.test"
+    assert "which date" in draft["body"] and "2027/04/31" in draft["body"]
+    check_call = json.loads(requests[-1][1]["content"])
+    assert check_call["calendar_attachment"] and "BEGIN:VCALENDAR" not in requests[-1][1]["content"]
+
+
+async def test_multiple_bill_totals_are_checked_by_their_individual_addends(tmp_path):
+    lines = ["Sweep $19.00", "Parts $11.00", "Service subtotal $28.00", "Tax $2.50", "Invoiced total $30.50"]
+    amounts = [dict(value=value, role=role, evidence=line)
+               for value, role, line in zip([19, 11, 28, 2.50, 30.50],
+                                            ["item", "item", "total", "item", "total"], lines)]
+    response = filed_reading(request_kind="bill_review", amounts=amounts,
+                             sums=[dict(total=3, addends=[1, 2]), dict(total=5, addends=[3, 4])])
+    entry, _, _ = await deliver(tmp_path, mail("\n".join(lines)), response)
+    issue, = entry["findings"]
+    assert issue["location"] == "Visible text, line 3" and "$2.00" in issue["detail"]
+    assert entry["summary"] == issue["detail"] and issue["detail"] in entry["drafts"][0]["body"]
+    assert "could not be verified" not in entry["drafts"][0]["body"]
