@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from email.message import EmailMessage
 
@@ -5,6 +6,7 @@ from fake_llm import FakeModel
 from nightsuper.budget import BudgetReached
 from nightsuper.outbox import Outbox
 from nightsuper.orders import State
+from nightsuper.redaction import Redaction
 from test_scenarios import reader, window
 from test_stop import close, setup_run
 
@@ -16,6 +18,20 @@ def message(sender, subject, body):
     mail["Subject"] = subject
     mail.set_content(body)
     return mail.as_bytes()
+
+
+def test_audit_redacts_strings_without_corrupting_numbers(tmp_path):
+    runner = setup_run(tmp_path, FakeModel())
+    try:
+        scope = Redaction()
+        scope.collect("Entry code: 65432")
+        runner.audit.active_redaction = scope
+        runner.audit("test", result={"amount_cents": 65432, "text": "Code: 65432"})
+        assert all(row[0] for row in runner.db.execute("SELECT json_valid(data) FROM events"))
+        result = json.loads(runner.db.execute("SELECT data FROM events ORDER BY id DESC").fetchone()[0])["result"]
+        assert result == {"amount_cents": 65432, "text": "Code: [redacted]"}
+    finally:
+        close(runner)
 
 
 async def test_first_safety_budget_denial_reaches_budget_stop(tmp_path, monkeypatch):
@@ -129,5 +145,18 @@ async def test_matching_report_during_dispatch_hold_gets_a_decision(tmp_path):
         assert runner.db.execute("SELECT decision FROM duplicate_reviews").fetchone()[0] == "owner_review"
         assert runner.db.execute("SELECT 1 FROM events WHERE kind='owner_action_required' "
                                  "AND json_extract(data, '$.action')='duplicate_review'").fetchone()
+    finally:
+        close(runner)
+
+
+async def test_header_filename_credential_is_scrubbed_before_filing(tmp_path):
+    runner = setup_run(tmp_path, FakeModel(reader("other")))
+    try:
+        filename = "LOCKER-REF-7Q2525.pdf"
+        raw = message("visitor@courtyard.test", "Message", "A general notice.")
+        await runner._intake(raw, ".eml", "email", filename=filename)
+        assert filename not in runner.audit.file.name
+        assert filename not in open(runner.audit.file.name).read()
+        assert all(filename not in call["content"] for _, call in runner.model.requests)
     finally:
         close(runner)

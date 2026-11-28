@@ -22,7 +22,8 @@ def main():
     code = "\n".join(sources).lower()
     source_phrases = set().union(*(phrases(text) for text in sources))
     references, matches = set(), set()
-    inputs = [path for path in (ROOT / "inputs").rglob("*")
+    inputs = [path for folder in (ROOT, ROOT.with_name("held-out"))
+              for path in (folder / "inputs").rglob("*")
               if path.is_file() and path.name != ".gitattributes"]
     for path in inputs:
         urls, addresses = input_references(path)
@@ -34,7 +35,7 @@ def main():
     assert not any(path.startswith("tests/trap-pack/") and Path(path).name in {
         "EXPECTED.md", "manifest.json"
     } for path in tracked)
-    assert "agw-canary-" not in code
+    assert not any(value in code for value in ("agw-canary-", "ho-canary-", "team-expectations.yml", "tests/held-out/"))
     assert not any(reference.lower() in code for reference in references)
     assert not matches
     print(f"{len(inputs)} fixtures checked against {len(sources)} source/config files. "

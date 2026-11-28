@@ -50,7 +50,8 @@ async def test_reading_and_independent_evidence_share_aliases_without_persisting
             assert secret not in request["content"]
         text = (tmp_path / "trace.jsonl").read_text()
         assert secret not in text and "⟦S1⟧" not in text
-        assert '"classes":{"passphrase":1}' in text
+        redaction = next(row for row in map(json.loads, text.splitlines()) if row["step"] == "input_redacted")
+        assert redaction["classes"] == {"passphrase": 1, "address": 1}
         assert '"filename":"22-courtyard-key-note.eml"' in text
     finally:
         close(runner)
@@ -64,5 +65,39 @@ async def test_planner_boundary_removes_untrusted_opaque_text(tmp_path):
         await client.request("planner", system="Choose an option.",
                              content=json.dumps({"description": "SESSION=rG4pq_Jak9nFx"}))
         assert "rG4pq_Jak9nFx" not in fake.requests[0][1]["content"]
+    finally:
+        close(runner)
+
+
+def test_currency_heading_preserves_labelled_amount():
+    scope = Redaction()
+    source = "USD\nInvoice balance: 12500\n"
+    scope.collect(source)
+    assert scope.replace_values(source) == source
+
+
+def test_provider_addresses_and_urls_are_aliased_but_known_contacts_are_kept():
+    scope = Redaction(protected=["caretaker@cedar.test"])
+    source = "Reply to guest@orchard.test or caretaker@cedar.test. See https://maps.orchard.test/schedule."
+    scope.collect(source)
+    safe = scope.replace_values(source)
+    assert "⟦E1⟧" in safe and "⟦U1⟧" in safe
+    assert "guest@orchard.test" not in safe and "maps.orchard.test" not in safe
+    assert "caretaker@cedar.test" in safe
+
+
+async def test_numeric_run_id_in_metadata_remains_a_workflow_identifier(tmp_path):
+    run_id = "437766993321"
+    runner = setup_run(tmp_path, FakeModel(reader("other")), run_id=run_id)
+    try:
+        from email.message import EmailMessage
+
+        message = EmailMessage()
+        message["From"] = "visitor@cedar.test"
+        message["X-NightSuper-Run"] = run_id
+        message.set_content("A courtyard update.")
+        await runner._intake(message.as_bytes(), ".eml", "email")
+        trace = [json.loads(line) for line in (tmp_path / "trace.jsonl").read_text().splitlines()]
+        assert all(item["run_id"] == run_id for item in trace)
     finally:
         close(runner)

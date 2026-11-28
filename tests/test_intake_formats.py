@@ -96,3 +96,15 @@ def test_labeled_invoice_total_must_reconcile():
     assert inconsistent_invoice_total(base + "$130.50")
     assert inconsistent_invoice_total(base + "$129.50\nTotal due: $130.50")
     assert not inconsistent_invoice_total("Total due: $129.50")
+
+
+def test_html_non_rendered_elements_are_located_and_omitted():
+    from nightsuper.intake import decode
+
+    decoded = decode(b"<head><title>Site title</title></head><template><p>Template text</p></template>"
+                     b"<p>Visible paragraph</p>", ".html")
+    assert decoded.text == "Visible paragraph"
+    assert decoded.hidden_count == 2
+    assert {item["location"].split(",")[1].strip() for item in decoded.issues} == {
+        "<title> content", "<p> content",
+    }

@@ -405,8 +405,9 @@ async def test_cancelled_digest_leaves_intake_pending_for_resume(tmp_path):
 
 async def test_owner_digest_uses_clean_details(tmp_path):
     body = "Please meet me at 25:34. https://prohibited.test/room"
-    reading = filed_reading(summary=body, request_kind="meeting_response", request_evidence=body,
-                            times=[dict(value="25:34", evidence=body, role="start")])
+    evidence = "Please meet me at 25:34."
+    reading = filed_reading(summary=body, request_kind="meeting_response", request_evidence=evidence,
+                            times=[dict(value="25:34", evidence=evidence, role="start")])
     runner = setup_run(tmp_path, FakeModel(reader("other", category="unknown"), checks={ROLE: [reading]}))
     try:
         identifier = runner._open("2A", "plumbing", "non_emergency")

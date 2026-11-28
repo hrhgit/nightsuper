@@ -325,7 +325,7 @@ class Runner:
         if incoming is None:
             return
         handles = [row[0] for row in self.db.execute("SELECT id FROM outbox")]
-        with self._model.intake(incoming, protected=handles):
+        with self._model.intake(incoming, protected=[self.audit.run_id, *handles]):
             await self._process_input(raw, suffix, channel, incoming)
 
     async def _process_input(self, raw, suffix, channel, incoming):
@@ -1151,10 +1151,20 @@ class Runner:
         message["Message-ID"] = message_id(item.id)
         message["X-NightSuper-Run"] = self.audit.run_id
         message.set_content(disclose(text, self.property.name))
+        body = message.get_content()
+        if template in {"summary", "owner_review"} and item.work_order:
+            # The sandbox issues a fresh payment ID on every replay. Keep the invoice
+            # reference in the comparison so different payment references still differ.
+            for row in self.db.execute("""
+                SELECT payments.id, payments.invoice_id FROM payments JOIN invoices
+                ON invoices.id=payments.invoice_id WHERE invoices.work_order=?
+            """, (item.work_order,)):
+                body = body.replace(row["id"], f"payment:{row['invoice_id']}")
         await self._effect(lambda: self.mail.send(message, contact.email),
                            lambda: self.mail.has_message(message["Message-ID"]), settling)
         self.script.sent(template, contact.id, item.work_order, item.id, visit_end=visit_end)
-        return dict(template=template, recipient_id=contact.id, to=contact.email, subject=subject)
+        return dict(template=template, recipient_id=contact.id, to=contact.email, subject=subject,
+                    body_sha256=sha256(body.encode()).hexdigest())
 
     async def _execute(self, item: Outbound, *, settling=False) -> dict | DeferredRelease:
         name, data = item.action, item.payload

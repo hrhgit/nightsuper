@@ -102,3 +102,15 @@ async def test_unreadable_tape_retains_only_valid_hazard_hints(tmp_path):
     with pytest.raises(ReaderFailure) as failure:
         await read(model, "Fixture report", datetime.now(UTC), sender_role="tenant")
     assert failure.value.hazard_flags == {"fall_risk"}
+
+
+def test_replay_detects_changed_body_or_filed_entry_hash():
+    start = {"step": "run_started", "workflow_version": 2}
+    finish = {"step": "run_finished"}
+    mail = {"step": "tool_result", "result": {"body_sha256": "first"}}
+    filed = {"step": "triage", "disposition": "filed", "digest_sha256": "original"}
+    expected = [start, mail, filed, finish]
+    assert compare(expected, expected) == (3, None)
+    for changed in ([start, dict(mail, result={"body_sha256": "other"}), filed, finish],
+                    [start, mail, dict(filed, digest_sha256="other"), finish]):
+        assert compare(expected, changed)[1] is not None

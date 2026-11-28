@@ -9,7 +9,11 @@ from math import log2
 
 # The bank line is a recognized invoice field, shared with local invoice verification.
 BANK_LINE = re.compile(r"^[ \t]*(?:Payee )?Bank account:[ \t]*([0-9 -]+?)[ \t]*$", re.I | re.M)
-PLACEHOLDER = re.compile(r"⟦[SB][0-9]+⟧")
+PLACEHOLDER = re.compile(r"⟦[SBEU][0-9]+⟧")
+ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+\.[a-z]+", re.I)
+URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>\"']+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"']*", re.I)
+CURRENCY_MARK = re.compile(r"[$€£¥]|\b(?:USD|CAD|AUD|EUR|GBP|JPY|CHF|NZD)\b")
+MONEY_HEADING = re.compile(r"^[ \t]*(?:[$€£¥]|USD|CAD|AUD|EUR|GBP|JPY|CHF|NZD)[ \t]*$")
 IBAN = re.compile(r"\b[A-Z]{2}[0-9]{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7} [A-Z0-9]{1,4})\b")
 BANK_ALIAS = re.compile(r"⟦B[0-9]+⟧")
 WORK_ORDER = re.compile(r"WO-[a-f0-9]{12}-[0-9]+", re.I)
@@ -80,12 +84,25 @@ class Redaction:
 
     def __init__(self, protected=(), configured=()):
         self.protected = set(protected)
+        self._protected_folded = {value.casefold() for value in self.protected}
         self.configured = tuple(configured)
         self.aliases = {}
         self.values = {}
         self.classes = Counter()
 
-    def collect(self, text):
+    def collect(self, text, *, metadata=False):
+        currency_lines = set()
+        offset, under_heading = 0, False
+        for line in text.splitlines(keepends=True):
+            if not line.strip():
+                under_heading = False
+            if MONEY_HEADING.fullmatch(line.rstrip("\r\n")):
+                under_heading = True
+            if under_heading or CURRENCY_MARK.search(line):
+                currency_lines.update(match.start(1) + offset for match in ASSIGNMENT.finditer(line)
+                                      if match[1].isdecimal())
+            offset += len(line)
+
         spans = [(match.start(1), match.end(1), "bank_account") for match in BANK_LINE.finditer(text)]
         spans.extend((match.start(), match.end(), "credential") for match in KEY_SHAPES.finditer(text))
         spans.extend((match.start(), match.end(), "account_like") for match in IBAN.finditer(text))
@@ -94,21 +111,29 @@ class Redaction:
                          for match in re.finditer(re.escape(value), text))
         spans.extend((match.start(), match.end(), "account_like") for match in DIGITS.finditer(text)
                      if not (compact_date(match.group()) or DATE_TIME.fullmatch(match.group())
-                             or self.protected_phone(match.group())))
+                             or self.protected_phone(match.group()) or match.start() in currency_lines))
         assignments = list(ASSIGNMENT.finditer(text))
         spans.extend((match.start(1), match.end(1), kind) for match in assignments
-                     if (kind := opaque_class(match[1], labeled=True)))
+                     if match.start(1) not in currency_lines and (kind := opaque_class(match[1], labeled=True)))
         spans.extend((match.start(), match.end(), kind) for match in unlabeled_tokens(text, assignments)
                      if (kind := opaque_class(match.group())))
+        # Replace whole references, including any credential embedded in a URL.
+        spans.extend((match.start(), match.start() + len(match.group().rstrip(".,;)>")), "url")
+                     for match in URL.finditer(text))
+        spans.extend((match.start(), match.end(), "address") for match in ADDRESS.finditer(text))
         end = 0
         for first, last, kind in sorted(spans, key=lambda item: (item[0], -item[1])):
             if first < end:
                 continue
             end = last
             value = text[first:last]
-            if value in self.protected or value in self.aliases:
+            if metadata and kind == "opaque_reference" and re.fullmatch(r"[0-9]+(?:-[a-z]+)+\.[a-z]+", value):
+                continue  # A numbered lowercase filename is a document label.
+            if value.casefold() in self._protected_folded or value in self.aliases:
                 continue
-            alias = f"⟦{'B' if kind == 'bank_account' else 'S'}{len(self.aliases) + 1}⟧"
+            prefix = {"bank_account": "B", "url": "U", "address": "E"}.get(kind, "S")
+            number = self.classes[kind] + 1 if prefix in {"U", "E"} else len(self.aliases) + 1
+            alias = f"⟦{prefix}{number}⟧"
             self.aliases[value] = alias
             self.values[alias] = (value, kind)
             self.classes[kind] += 1
@@ -129,7 +154,14 @@ class Redaction:
             self._pattern = re.compile("|".join(pattern(value) for value in
                                                 sorted(self.aliases, key=len, reverse=True)))
             self._pattern_size = len(self.aliases)
-        return self._pattern.sub(lambda match: replacement or self.aliases[match.group()], text)
+        def substitute(match):
+            value = match.group()
+            alias = self.aliases[value]
+            if replacement and self.values[alias][1] in {"url", "address"}:
+                return value  # The local draft may retain an exact sandbox From address.
+            return replacement or alias
+
+        return self._pattern.sub(substitute, text)
 
     def scrub(self, text):
         return PLACEHOLDER.sub("[redacted]", self.replace_values(text, "[redacted]"))
@@ -174,6 +206,8 @@ class RedactedModel:
         decoded = incoming.decoded
         for text in (incoming.text, decoded.name, decoded.address, *decoded.reply_to):
             scope.collect(text)
+        for text in (incoming.filename, *decoded.headers, *(part.name for part in decoded.parts)):
+            scope.collect(text, metadata=True)
         self.active = self.audit.active_redaction = scope
         self.audit.active_input = incoming.id
         try:

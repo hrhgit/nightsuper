@@ -93,7 +93,7 @@ class Tape:
                 or "hold_seconds" not in self.start
                 or self.rows[-1].get("step") != "run_finished"):
             raise ReplayMismatch("This trace lacks the settings or final record required for replay.")
-        if self.start.get("workflow_version") != 1:
+        if self.start.get("workflow_version") not in {1, 2}:
             raise ReplayMismatch("This recording predates the current replay format.")
         self.responses = deque(row for row in self.rows if row["step"] == "model_response")
         if len(self.responses) != sum(row["step"] == "model_request" for row in self.rows):
@@ -166,9 +166,12 @@ class RecordedClient:
         return ModelResult(text=json.dumps(fields))
 
 
-def effects(records):
+def effects(records, *, digest_and_body=False):
     payments = {}
     for record in records:
+        if record["step"] == "triage" and record.get("disposition") == "filed" and digest_and_body:
+            yield {key: record[key] for key in ("step", "input_id", "digest_sha256") if key in record}
+            continue
         if record["step"] not in EFFECTS:
             continue
         row = {key: value for key, value in record.items()
@@ -177,6 +180,8 @@ def effects(records):
             row.pop("model_calls", None)
             row.pop("cost_usd", None)
         result = row.get("result", {})
+        if not digest_and_body and "body_sha256" in result:
+            result = row["result"] = {key: value for key, value in result.items() if key != "body_sha256"}
         if row.get("action") == "create_pending_payment" and "id" in result:
             label = f"payment:{result['invoice_id']}"
             payments[result["id"]] = label
@@ -188,7 +193,9 @@ def effects(records):
 
 def compare(expected, actual):
     matched = 0
-    for before, after in zip_longest(effects(expected), effects(actual)):
+    strict = bool(expected and expected[0].get("workflow_version") == 2)
+    for before, after in zip_longest(effects(expected, digest_and_body=strict),
+                                     effects(actual, digest_and_body=strict)):
         if before != after:
             return matched, (before, after)
         matched += 1

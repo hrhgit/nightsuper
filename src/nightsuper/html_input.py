@@ -2,6 +2,7 @@ import re
 from html.parser import HTMLParser
 
 VOID = set("area base br col embed hr img input link meta param source track wbr".split())
+NON_RENDERED = {"head", "title", "template", "script", "style", "noscript", "datalist"}
 STYLE = re.compile(r"<style\b[^>]*>(.*?)</style\s*>", re.I | re.S)
 RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 ZERO = re.compile(r"(?:0(?:\.0+)?)(?:px|em|rem|pt|%)?")
@@ -63,7 +64,7 @@ class HtmlInput(HTMLParser):
                   or (ZERO.fullmatch(css.get("width", "")) and css.get("overflow") == "hidden")
                   or any(OFFSCREEN.fullmatch(css.get(key, "")) for key in ("left", "top", "text-indent"))
                   or foreground == background)
-        ignored = tag if tag in {"style", "script"} else parent_tag
+        ignored = tag if tag in NON_RENDERED else parent_tag
         if tag not in VOID:
             self.stack.append((tag, bool(hidden), ignored, background, foreground))
         if tag == "table":

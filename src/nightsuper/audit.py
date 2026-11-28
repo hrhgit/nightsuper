@@ -4,6 +4,7 @@ import re
 import sqlite3
 import time
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -45,12 +46,15 @@ class Audit:
         return ACCOUNT_LIKE.sub("[redacted account]", self.redact(value))
 
     def safe_data(self, value):
+        return self._redact_data(value, self.safe_text)
+
+    def _redact_data(self, value, redact):
         if isinstance(value, str):
-            return self.safe_text(value)
+            return redact(value)
         if isinstance(value, dict):
-            return {self.safe_text(key): self.safe_data(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [self.safe_data(item) for item in value]
+            return {redact(key): self._redact_data(item, redact) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self._redact_data(item, redact) for item in value]
         return value
 
     def __call__(self, kind: str, *, work_order=None, **data):
@@ -59,12 +63,11 @@ class Audit:
         record = dict(run_id=self.run_id, step=kind, work_order=work_order,
                       sim_time=now.isoformat(), wall_time=datetime.now(UTC).isoformat(),
                       elapsed_seconds=round(self.elapsed_before + time.monotonic() - self.started, 3), **data)
-        if self.active_redaction:
-            from .redaction import scrub_tree
-
-            record = scrub_tree(self.active_redaction, record)
-        line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
-        line = self.redact(line)
+        record = self._redact_data(record, self.redact)
+        if kind == "triage" and record.get("disposition") == "filed":
+            entry = self._redact_data(data, self.redact)
+            record["digest_sha256"] = sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+        line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         self.file.write(line + "\n")
         self.file.flush()
         with self.db:

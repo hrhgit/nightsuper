@@ -14,6 +14,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 
 from pypdf import PdfReader
+from pypdf.generic import ContentStream, DecodedStreamObject, DictionaryObject, NameObject
 
 from .html_input import HtmlInput
 
@@ -42,10 +43,69 @@ class Decoded:
     subject: str
     parts: tuple[InputPart, ...]
     issues: tuple[dict[str, str], ...]
+    headers: tuple[str, ...] = ()
+
+
+def pdf_visible_text(raw):
+    reader = PdfReader(BytesIO(raw))
+    pages, omissions = [], []
+    text_operators = {b"TJ", b"Tj", b"'", b'"'}
+
+    def filter_stream(stream, resources, mode, location, ancestors):
+        objects = resources.get("/XObject", DictionaryObject()).get_object()
+        visible_objects = DictionaryObject()
+        operations, states = [], []
+        for index, (operands, operator) in enumerate(stream.operations, 1):
+            where = f"{location}, operation {index}"
+            if operator == b"q":
+                states.append(mode)
+            elif operator == b"Q" and states:
+                mode = states.pop()
+            elif operator == b"Tr":
+                mode = operands[0]
+            elif operator in text_operators and mode in {3, 7}:
+                omissions.append(where)
+                continue
+            elif operator == b"Do" and operands[0] in objects:
+                form = objects[operands[0]]
+                if form.get("/Subtype") == "/Form":
+                    if id(form) in ancestors:
+                        continue
+                    form_resources = form.get("/Resources", resources).get_object()
+                    data, safe_resources = filter_stream(ContentStream(form, reader), form_resources,
+                                                         mode, where, {*ancestors, id(form)})
+                    safe_form = DecodedStreamObject()
+                    safe_form.update({key: form[key] for key in map(NameObject, ("/Type", "/Subtype", "/BBox", "/Matrix"))
+                                      if key in form})
+                    safe_form[NameObject("/Resources")] = safe_resources
+                    safe_form.set_data(data)
+                    name = NameObject(f"/VisibleForm{index}")
+                    visible_objects[name] = safe_form
+                    operands = [name]
+                else:
+                    visible_objects[operands[0]] = form
+            operations.append((operands, operator))
+        stream.operations = operations
+        safe_resources = DictionaryObject(resources)
+        safe_resources[NameObject("/XObject")] = visible_objects
+        return stream.get_data(), safe_resources
+
+    for index, page in enumerate(reader.pages, 1):
+        stream = page.get_contents()
+        if stream is None:
+            continue
+        data, resources = filter_stream(stream, page.get("/Resources", DictionaryObject()).get_object(),
+                                        0, f"PDF page {index}", set())
+        safe_stream = DecodedStreamObject()
+        safe_stream.set_data(data)
+        page[NameObject("/Contents")] = safe_stream
+        page[NameObject("/Resources")] = resources
+        pages.append(page.extract_text())
+    return "\n".join(pages), omissions
 
 
 def pdf_text(raw: bytes) -> str:
-    return "\n".join(page.extract_text() for page in PdfReader(BytesIO(raw)).pages)
+    return pdf_visible_text(raw)[0]
 
 
 def decode(raw: bytes, suffix: str) -> Decoded:
@@ -53,6 +113,7 @@ def decode(raw: bytes, suffix: str) -> Decoded:
     visible, hidden, body, parts, issues = [], [], [], [], []
     address, name, parse_error = "", "", None
     reply_to, subject = (), ""
+    metadata = []
 
     def decode_text(blob, location):
         try:
@@ -105,8 +166,18 @@ def decode(raw: bytes, suffix: str) -> Decoded:
                                        detail=f"{len(matches)} invisible Unicode {noun}."))
                 offset += len(content)
 
+    def add_pdf(blob, location):
+        text, omissions = pdf_visible_text(blob)
+        add_text(text, location)
+        for where in omissions:
+            hidden.append("")
+            issues.append(dict(kind="hidden_content", location=f"{location}, {where}",
+                               detail="A text operation uses an invisible rendering mode."))
+
     if suffix == ".eml":
         message = BytesParser(policy=policy.default).parsebytes(raw)
+        metadata.extend(str(value) for part in message.walk() for value in part.values())
+        metadata.extend(part.get_filename() for part in message.walk() if part.get_filename())
         headers = message.get_all("From", [])
         addresses = getattr(headers[0], "addresses", ()) if len(headers) == 1 else ()
         if len(addresses) == 1 and not headers[0].defects:
@@ -133,7 +204,7 @@ def decode(raw: bytes, suffix: str) -> Decoded:
             if blob is None:
                 continue
             if mime == "application/pdf":
-                add_text(pdf_text(blob), label)
+                add_pdf(blob, label)
             elif mime == "text/html":
                 add_html(decode_text(blob, label), label)
             elif mime in {"text/plain", "text/calendar", "text/csv", "text/tab-separated-values",
@@ -148,8 +219,10 @@ def decode(raw: bytes, suffix: str) -> Decoded:
                 if format_ in {".ics", ".csv", ".tsv", ".json"}:
                     parts.append(InputPart(label, format_, text))
                 add_text(text, label, attachment=format_ == ".ics")
+    elif suffix == ".pdf":
+        add_pdf(raw, "Document")
     else:
-        text = pdf_text(raw) if suffix == ".pdf" else decode_text(raw, "Document")
+        text = decode_text(raw, "Document")
         # Only the transcript header can identify a sender in plain text.
         if suffix == ".txt" and (header := FROM_LINE.match(text)):
             name, address = parseaddr(header[1].strip())
@@ -184,7 +257,7 @@ def decode(raw: bytes, suffix: str) -> Decoded:
         flags.add("parse_error")
     return Decoded(address, INVISIBLE.sub("", name), text, tuple(sorted(flags)), parse_error, len(hidden),
                    INVISIBLE.sub("", "\n".join(body)), reply_to, INVISIBLE.sub("", subject),
-                   tuple(parts), tuple(issues))
+                   tuple(parts), tuple(issues), tuple(metadata))
 
 
 def resembles_contact(decoded, contacts):
