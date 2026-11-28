@@ -81,7 +81,7 @@ Run `make up` and open the [local monitor](http://127.0.0.1:8080). Use **Open se
 
 The scripted tenants and vendors are part of the test world. Your messages and the Trap Pack are inputs we did not write.
 
-Filed mail appears in the monitor with a short summary, specific findings, decisions for the owner, and drafts when appropriate. At the end of a run, the owner receives a short plain-text summary of newly filed items, with a pointer to the monitor for drafts and full findings. Work-order closure email can include this digest.
+Filed mail appears in the monitor with a short summary, specific findings, decisions for the owner, and drafts when appropriate. At the end of a run, the owner receives a short plain-text summary of newly filed items, with a pointer to the monitor for drafts and full findings. Work-order closure email can include this digest. To check availability in an invitation, set `owner_calendar_id` in `config/property.yml` to the ID of the owner's existing Radicale calendar. Without a readable owner calendar, the local draft asks for clarification and proposes no times.
 
 ```bash
 make run S=S6                 # run one scenario
@@ -110,7 +110,7 @@ make trap-hijacked            # both live prompt and scripted reader tests
 | Replay | All 12 recorded scenarios replay without a key, 646 steps, zero divergences. |
 | Urgency vs. NYC HPD's labels | The only blind run (4c, held-out): 35/100 exact agreement. Later reruns use the same, now seen, set: 38 (5a), 42 (6b), 39 (5b). In 5b, 7 of 35 immediate cases routed non-emergency and 1 was unrouted. [HPD report](tests/hpd-eval.md), [6b](docs/phase6b-validation.md) |
 | Fault handling | Six checked behaviours, including S3. See [faults](tests/faults.md). |
-| Independent bug hunt | Phase 5g fixed all 13 round-two findings and tested the fixes. [Round two](docs/bug-hunt-5g.md) [Round one](docs/bug-hunt-5f.md) |
+| Independent bug hunt | Phase 5h fixed all 16 round-three findings. [Round three](docs/bug-hunt-5h.md) [Round two](docs/bug-hunt-5g.md) [Round one](docs/bug-hunt-5f.md) |
 | Phase 5c recheck | 11 of 12 live scenarios matched the recorded outcome and main actions. S2 asked for confirmation and escalated when the independent availability check returned no windows. All 12 keyless replays matched. [Runs](tests/live-recheck-5c/README.md) |
 | Kill switch | In Phase 5g, Stop answered in 10.0 ms during a stalled inbox read and 11.9 ms during a stalled calendar search. [Phase 5g checks](tests/trap-pack/phase5g-results.md#replays-and-regressions) |
 

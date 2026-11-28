@@ -1,0 +1,29 @@
+# Phase 5h review fixes
+
+Round three reviewed `4c72bcd`. The regression tests use original local inputs. The new tests reproduced the defects before the corresponding fixes. The S1 documentation check reads the frozen canonical trace.
+
+| ID | Cause | Fix | Regression test | Commit |
+| --- | --- | --- | --- | --- |
+| R3-01 · high | A linked acceptance returned after the narrow screen and before the maintenance reader. | Read the complete tenant message before acting on the linked reply. A safety flag from either reading takes precedence over confirmation. | `test_accepted_reply_with_missed_narrow_hazard_cannot_book` | `b66f3f3` |
+| R3-02 · high | Both policy passes used the reader's vendor hours as evidence for the same proposed slot. | Verify each vendor window against a parsed date and both clock times in the vendor's visible message. Save the excerpt offsets. The workflow and R6 use the checked windows. | `test_vendor_booking_requires_slot_in_cited_offer` | `b39b279` |
+| R3-03 · high | Raw CSS values could pass through visibility checks without resolving custom properties. | Resolve supported custom properties after stylesheet and inline priority, including inheritance and fallbacks. Quarantine content under unresolvable visibility rules and report its location. | `test_visibility_values_resolve_or_quarantine` | `2fe1124` |
+| R3-04 · high | A currency marker could exempt every assigned number on the line. | Give the exception to a specific amount position. Recognize currency markers, monetary fields under a currency heading and currency columns. Labelled codes keep their redaction even when the same value is also a price. | `test_currency_exception_cannot_expose_same_line_pin` | `54eafec` |
+| R3-05 · medium | A service timeout could leave the runner through the incomplete-run path. | Save a resumable stop on service timeouts. Preserve work that still needs planning and retry the undelivered simulated input on Resume. | `test_inbox_timeout_is_resumable` | `ce7b4c7` |
+| R3-06 · medium | Cancellation reused the rule that a visit must start in the future. | Allow removal of the owned event after it starts. Keep the withdrawal, ownership and revision checks. Send the cancellation notice only after removal is confirmed. | `test_owned_withdrawal_survives_crossing_visit_start` | `5c9e563` |
+| R3-07 · medium | Release compared the start with the time captured before the calendar reads. | Check the current time after the availability read and again immediately before the calendar write. | `test_booking_clock_is_checked_after_service_reads` | `d7dd4c5` |
+| R3-08 · medium | The filed-mail reader used the maintenance run's calendar for the owner's availability. | Read the owner's configured sandbox calendar. A missing configuration or unavailable owner calendar produces a clarification without times. | `test_invitation_reads_only_configured_owner_calendar` | `6cade20` |
+| R3-09 · medium | The numeric boundary check ignored signs and accounting parentheses outside the excerpt. | Parse the original text's whole amount tokens. Verify the cited span, currency and signed value against those tokens before reconciling a bill. | `test_amount_verification_requires_the_whole_signed_token` | `4cbb25f` |
+| R3-10 · medium | Removing expired ranges before checking conflicts left their standalone edges behind. | Keep cited start and end pairs through conflict checks. Apply the future-time filter to whole pairs when generating proposals. | `test_expired_ranges_do_not_unpair_remaining_options` | `c51a483` |
+| R3-11 · medium | Draft generation ignored the scheduling subtype of a conflict finding. | Preserve the structured conflict subtype. Block proposals and list the conflicting statements in the clarification. | `test_scheduling_conflict_never_proposes_a_time` | `27850aa` |
+| R3-12 · medium | The text pattern matched unquoted mailbox names only, and header handling missed some address fields. | Collect parsed mailbox addresses in mail headers and recognize quoted mailbox names, including escaped characters, in text. Use the same format check for filed drafts. | `test_quoted_addresses_are_masked_in_text_and_headers` | `1fcf260` |
+| R3-13 · medium | Cancelling the local wait discarded the reservation even when the provider could bill the call. | Record the unreported reservation on cancellation. Resume restores it to the run and work-order spending limits. | `test_cancelled_submitted_call_keeps_reservation_on_resume` | `ea3b7ca` |
+| R3-14 · low | The email counted every internal draft record as a visible draft. | Count the draft kinds shown in the monitor. | `test_owner_digest_counts_only_drafts_visible_in_monitor` | `adb2212` |
+| R3-15 · low | The mailbox label or display name could be mistaken for an owner claim. | Retain the sender-domain check. Compare structured reader identity claims with parsed headers and the contact record. | `test_owner_mailbox_label_does_not_claim_identity` | `aa02e8e` |
+| R3-16 · low | The guide described a previous S1 recording. | Match the recorded simulated morning and 17.058 seconds of wall time. | `test_agent_doc_matches_s1_recorded_morning` | `e05d62f` |
+
+## Property-style coverage
+
+- R3-03 runs the visibility rule across HTML documents and MIME HTML bodies with inline and inherited variables, root variables, nested fallbacks, cycles and unsupported visibility values.
+- R3-06 varies the withdrawal across six arrival times before and after the appointment start, including arrivals whose outbox hold crosses the start. It checks owned event removal and the vendor notice together.
+- R3-09 checks every proper substring of original signed and parenthesized amount tokens, varying currency, sign placement, spaces, decimals and digit grouping.
+- R3-10 varies the number of expired and future options. Each remaining proposal retains its own start and end.

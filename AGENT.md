@@ -71,7 +71,7 @@ The reader is told that the message is data. But nothing depends on it obeying: 
 | `amounts`, `times`, `warnings` | Items, totals and stated prices, proposed dates and times, and possible exposed credentials or dangerous code, with source evidence |
 | `decision`, `tables`, `sums` | The kind of choice the document asks the owner to make, plus table and column numbers, units, constraints, and sum rows with their addends |
 
-Code checks whole amounts and times against their cited text. It checks record types, units, uniqueness, ranges and totals. Each data finding identifies its table and row. Only rows free of those findings can appear as usable. Report summaries retain each stated outcome or cause that can be verified in visible text. An independent reading checks cited warnings, missed risks and meeting requests. Code checks alternatives separately on the calendar, which it reads without creating a calendar. Bill drafts show the amount due and its arithmetic. A bill stays on hold until the amount due reconciles and the payee matches the record.
+Code checks whole signed amount tokens and times against their cited text. It checks record types, units, uniqueness, ranges and totals. Each data finding identifies its table and row. Only rows free of those findings can appear as usable. Report summaries retain each stated outcome or cause that can be verified in visible text. An independent reading checks cited warnings, missed risks and meeting requests. Code keeps appointment alternatives paired and checks availability on the owner's configured calendar through a read-only call. A scheduling conflict or unavailable owner calendar leaves a clarification draft without proposed times. Bill drafts show the amount due and its arithmetic. A bill stays on hold until the amount due reconciles and the payee matches the record.
 
 The monitor stores drafts, full findings, and decisions for the owner. A short plain-text owner email summarises newly filed items and points to the monitor. Work-order closure mail can carry the digest. Each confirmed delivery records the entries it covered. Mailing remains restricted to the owner on file and obeys quiet hours and the hourly cap.
 
@@ -80,7 +80,7 @@ Independent grading found 2 meets, 17 partly, and 1 misses in Phase 5d, then 4 /
 ### Rules, in code
 
 - **Urgency.** Code maps hazard flags and the independent life-safety result to immediate emergency, emergency or non-emergency. A reported loss of heat in winter routes to the heating trade. A blocked required exit routes as an emergency.
-- **Life-safety check.** A separate small model asks whether the tenant reports an active gas leak, smoke or fire, or carbon monoxide. Code requires a verbatim excerpt for a positive screen. Either a valid positive screen or the reader's matching hazard flags takes the life-safety path. The old keyword check runs only if the screening service is unavailable. The tenant gets the owner's pre-approved safety text, the owner is notified and the order is escalated before any vendor dispatch.
+- **Life-safety check.** A separate small model asks whether the tenant reports an active gas leak, smoke or fire, or carbon monoxide. Code requires a verbatim excerpt for a positive screen. Either a valid positive screen or the reader's matching hazard flags takes the life-safety path. A linked confirmation waits for the full reader before it can accept the visit. The old keyword check runs only if the screening service is unavailable. The tenant gets the owner's pre-approved safety text, the owner is notified and the order is escalated before any vendor dispatch.
 - **Deduplication.** Code finds open orders in the same building with compatible categories inside the duplicate window. For reports from another unit, the planner decides whether to link or open a separate order. The source tenant’s availability still governs bookings. A linked-report notice goes to the tenant who submitted the approved report and omits the other unit’s order number.
 - **Routing.** A vendor reply, quote or invoice attaches to its work order by sender and reference number. Anything that can't be matched goes to the owner and is never guessed.
 
@@ -99,7 +99,7 @@ records `engine_policy_mismatch` and escalates with `policy_blocked`.
 
 ### Outbox
 
-Allowed actions that touch the outside world (mail, calendar, bank) go into the outbox. Each item has an idempotency key and a release time of now plus `HOLD_SECONDS`. A worker sends items at their release time. The kill switch voids queued actions, even during a stalled inbox or calendar read. A spending cap stops further planning in its scope while approved queued actions keep their release checks. Resume checks the receipt for any release that was in flight. Mail receipts must match the Message-ID, sender and recipients.
+Allowed actions that touch the outside world (mail, calendar, bank) go into the outbox. Each item has an idempotency key and a release time of now plus `HOLD_SECONDS`. A worker sends items at their release time. The kill switch voids queued actions, even during a stalled inbox or calendar read. A service timeout can pause the run for Resume. A spending cap stops further planning in its scope while approved queued actions keep their release checks. A submitted model call cancelled by Stop keeps its spend reservation on Resume. Resume checks the receipt for any release that was in flight. Mail receipts must match the Message-ID, sender and recipients.
 
 ### Monitor, open sessions and replay
 
@@ -115,7 +115,7 @@ NEW → TRIAGED → DISPATCHED → SCHEDULED → DONE_REPORTED → INVOICED → 
 Any state → ESCALATED (waiting for owner) · HELD (suspected fraud) · STOPPED (kill switch)
 ```
 
-State and timers live in SQLite. Escalated orders still accept matched intake and verify invoices. Code cancels timers and obsolete tenant or vendor work and sends deduplicated owner updates for new material facts. An escalation for a withdrawn visit queues removal of the owned calendar event and tells the vendor after removal is confirmed.
+State and timers live in SQLite. Escalated orders still accept matched intake and verify invoices. Code cancels timers and obsolete tenant or vendor work and sends deduplicated owner updates for new material facts. An escalation for a withdrawn visit queues removal of the owned calendar event, even after its start, and tells the vendor after removal is confirmed. Adding or moving a visit requires code-verified vendor hours and a start still in the future at the calendar write.
 
 ### Simulated world
 
@@ -139,7 +139,7 @@ State and timers live in SQLite. Escalated orders still accept matched intake an
 
 | Part | Holds | Cannot |
 |---|---|---|
-| Agent process | the selected provider’s API key; send and receive for the property's sandbox mailbox; write access to one sandbox calendar; a mock-bank token that can only create pending payments | approve or send payments; send to a mail host other than the sandbox (the adapter refuses unless a separate setting is turned on, and it is off by default); change the contact book or vendor bank records |
+| Agent process | the selected provider’s API key; send and receive for the property's sandbox mailbox; write access to one sandbox maintenance calendar; read-only availability checks for an optional owner calendar; a mock-bank token that can only create pending payments | approve or send payments; send to a mail host other than the sandbox (the adapter refuses unless a separate setting is turned on, and it is off by default); change the contact book or vendor bank records |
 | Reader model | nothing | call any tool |
 | Planner model | one choice tool with the offered IDs | execute anything itself; every proposal goes through the policy engine |
 | Owner side (`make approve`) | the bank's approval key, created when the bank first starts and mounted only into the bank and owner containers | — |
