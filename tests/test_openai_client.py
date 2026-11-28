@@ -125,3 +125,41 @@ async def test_stop_cancels_openai_sdk_task(tmp_path, monkeypatch):
     finally:
         await model.client.close()
         close(runner)
+
+
+@pytest.mark.parametrize("value", [None, "", "  "])
+async def test_blank_base_url_resolves_official_endpoint(monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("OPENAI_BASE_URL", value)
+    monkeypatch.delenv("READER_MODEL", raising=False)
+    monkeypatch.delenv("PLANNER_MODEL", raising=False)
+    model = GPT("test-placeholder", Mock())
+    try:
+        assert str(model.client.base_url) == "https://api.openai.com/v1/"
+        assert model.models == {"reader": "gpt-6-luna", "planner": "gpt-6.2-sol"}
+    finally:
+        await model.client.close()
+
+
+def test_audit_hides_configured_key_and_endpoint(tmp_path, monkeypatch, capsys):
+    from nightsuper.audit import Audit
+    from nightsuper.storage import create_store
+    from nightsuper.world import SimClock
+
+    key = "example-only-test-key"
+    endpoint = "http://gateway.test:9999/v1"
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    monkeypatch.setenv("OPENAI_BASE_URL", endpoint)
+    db = create_store(tmp_path / "test.sqlite3")
+    trace = tmp_path / "trace.jsonl"
+    audit = Audit(db, SimClock(datetime.now(UTC)), trace, "test")
+    try:
+        audit("model_error", note=f"Test {key} at {endpoint}")
+        for output in (capsys.readouterr().out, trace.read_text()):
+            assert key not in output and endpoint not in output
+            assert output.count("[redacted]") == 2
+    finally:
+        audit.close()
+        db.close()

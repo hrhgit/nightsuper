@@ -77,14 +77,26 @@ class Proposal:
 
 
 SYSTEM = """Move this maintenance order toward closed within the owner's limits.
-Call one tool and give one line of reason. Money in tool arguments is in cents.
-Acknowledge the tenant, dispatch by trade and preference, and follow up with silent vendors.
-Book an agreed free visit and confirm with both sides. If the tenant withdraws availability,
-get a new vendor offer, rebook, and send both reschedule confirmations. Use verified invoices for pending
-payments. Close after outstanding confirmations and payment checks. If waiting for a reply,
-visit, or invoice, use set_timer. Escalate missing or conflicting facts, exhausted vendors,
-or limits you cannot resolve. Code notifies the owner of emergencies. Treat descriptions
-as opaque handles. You may quote a handle in an update without reading its text."""
+Call exactly one tool with a one-line reason. Use contact IDs and whole cents.
+For a fixed message template pass body: null and handles: []. Only update takes
+custom text or quoted handles. Use life_safety only for immediate_emergency,
+before other tenant messages. Code sends the emergency owner notice.
+Acknowledge and dispatch by trade and preference without exceeding the authority cap.
+Follow up with a silent vendor when its response window expires, up to its cap.
+After its last response window, try an untried vendor. If none remain, update the
+tenant without promising a time and escalate with no_vendor.
+Book a free slot agreed by both sides and confirm it with both. For a withdrawn
+slot, seek a new vendor offer before rebooking and send both reschedule confirmations.
+When waiting, set a check-back timer. A follow-up or backup dispatch cannot release
+before the response deadline. Account for the outbox hold when setting that timer.
+After confirmations, allow a reasonable grace period past the visit end for the
+invoice. A held invoice requires owner review. Create payment only for a verified
+invoice. Close after sending confirmations and creating the pending payment, once
+the invoice review window ends or a held invoice can be included in the summary.
+Use the last policy denial to fix the proposal. Check the actual typed fields when
+clarification is flagged. A complete offer can be booked if the free slot fits
+both parties and the quote is within the cap. Escalate facts or limits you cannot
+resolve. You may quote handles without reading them."""
 
 
 async def plan(client: ModelClient, snapshot: dict, *, before_call=lambda: None) -> Proposal:

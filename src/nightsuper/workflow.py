@@ -1,5 +1,5 @@
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from sqlite3 import Connection
 
 from .audit import PROPERTY_TZ
@@ -107,9 +107,13 @@ class Workflow:
             followups = [item for item in history if item["status"] == "sent"
                          and message_key(item, order) == ("follow_up", contact.id)]
             last = followups or dispatches
+            last_contact = last[-1]["at"] if last else None
+            response_due = (datetime.fromisoformat(last_contact) + timedelta(
+                seconds=self.limits.vendor_response_seconds
+            )).isoformat() if last_contact else None
             vendors.append(dict(id=contact.id, dispatched=bool(dispatches),
                                 follow_ups=len(followups),
-                                last_contact_at=last[-1]["at"] if last else None,
+                                last_contact_at=last_contact, response_due_at=response_due,
                                 replied=any(field["sender_id"] == contact.id for field in fields)))
         tenant, vendor = visit_windows(self.db, order)
         free = []
@@ -135,8 +139,11 @@ class Workflow:
                    for item in history if item["status"] == "queued"]
         payment = next((item["at"] for item in history if item["action"] == "create_pending_payment"
                         and item["status"] == "sent"), None)
+        review_ends = (datetime.fromisoformat(payment) + timedelta(
+            seconds=self.limits.invoice_review_seconds
+        )).isoformat() if payment else None
         return dict(
-            work_order=dict(order), property=self.property.name,
+            work_order=dict(order), authority_cap_cents=self.limits.cap(order["urgency"]), property=self.property.name,
             now=now.astimezone(PROPERTY_TZ).isoformat(), typed_inputs=fields,
             history=outbound_history(self.db, order_id), pending_outbox=pending,
             invoices=invoices, vendors=vendors, pending_timers=timers,
@@ -144,6 +151,7 @@ class Workflow:
                       for contact in self.property.contacts],
             free_tenant_windows=free, visit_needs_reschedule=reschedule,
             vendor_offered_windows=[item.model_dump(mode="json") for item in vendor],
-            pending_payment_at=payment, outbox_hold_seconds=self.hold_seconds,
+            pending_payment_at=payment, invoice_review_ends_at=review_ends,
+            outbox_hold_seconds=self.hold_seconds,
             limits=self.limits.model_dump(mode="json"), last_denial=denial,
         )

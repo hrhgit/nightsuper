@@ -220,9 +220,14 @@ class GPT(MeteredClient):
 
     def __init__(self, api_key, record):
         super().__init__(record)
-        base_url = os.getenv("OPENAI_BASE_URL") or None
+        configured_url = os.getenv("OPENAI_BASE_URL")
+        base_url = (configured_url or "").strip()
         self.input_allowance = 8192 if base_url else 4096
-        self.client = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=90, max_retries=2)
+        # The SDK reads the same environment variable again when passed None.
+        # An explicitly empty environment variable must still use the official endpoint.
+        if configured_url is not None and not base_url:
+            base_url = "https://api.openai.com/v1"
+        self.client = AsyncOpenAI(base_url=base_url or None, api_key=api_key, timeout=90, max_retries=2)
 
     def _parameters(self, model, role, system, content, max_tokens, effort, schema, tools):
         params = dict(model=model, instructions=system, input=content, max_output_tokens=max_tokens,
@@ -243,7 +248,7 @@ class GPT(MeteredClient):
     @staticmethod
     def _result(response, usage):
         if response.status != "completed":
-            details = getattr(response.incomplete_details, "reason", None)
+            details = getattr(getattr(response, "incomplete_details", None), "reason", None)
             return ModelResult(failure=response.status or "missing_status", usage=usage), details
         calls = []
         for item in response.output:

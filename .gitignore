@@ -26,3 +26,4 @@ var/
 /inbox/*
 !/inbox/.gitkeep
 /traces/*.jsonl
+!/traces/live-S[1-6].jsonl
