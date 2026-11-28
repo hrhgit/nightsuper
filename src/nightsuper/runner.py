@@ -138,20 +138,20 @@ class Runner:
 
             if self.dirty:
                 continue
-            if self.budget_stop:
-                next_due = self.outbox.next_due()
-                if next_due is None:
-                    raise RunIncomplete("Run stopped under the model spending limit (R7).")
-                self.clock.now = max(self.clock.now, next_due)
-                continue
-            outbox_due, timer_due = self.outbox.next_due(), self.orders.next_timer()
+            outbox_due = self.outbox.next_due()
+            if self.budget_stop and outbox_due is None:
+                raise RunIncomplete("Run stopped under the model spending limit (R7).")
+            timer_due = None if self.budget_stop else self.orders.next_timer()
             if self.hold_wall_seconds and outbox_due and outbox_due > self.clock.now and all(
                     due is None or outbox_due <= due for due in (timer_due, self.clock.next_due)):
                 await asyncio.sleep(self.hold_wall_seconds)
             if self.realtime:
-                if not self.db.execute("SELECT 1 FROM work_orders WHERE state NOT IN ('CLOSED','ESCALATED')").fetchone():
+                if not self.budget_stop and not self.db.execute("SELECT 1 FROM work_orders WHERE state NOT IN ('CLOSED','ESCALATED')").fetchone():
                     self._queue_digest()
                 await asyncio.sleep(0.5)
+                continue
+            if self.budget_stop:
+                self.clock.now = max(self.clock.now, outbox_due)
                 continue
             if not self.clock.jump(outbox_due, timer_due):
                 if self._queue_digest():
@@ -1149,15 +1149,24 @@ class Runner:
         self.budget_stop = order_id is None
         with self.db:
             ids = self.db.execute("""
-                UPDATE outbox SET status='voided' WHERE status='queued' AND action <> 'system_mail'
-                AND (? IS NULL OR work_order=?) RETURNING id, work_order
-            """, (order_id, order_id)).fetchall()
+                UPDATE outbox SET status='voided' WHERE status='queued' AND action NOT IN ('system_mail','cancel_visit')
+                AND work_order=? RETURNING id, work_order
+            """, (order_id,)).fetchall()
         for item in ids:
             self.audit("outbox_voided", work_order=item["work_order"], idempotency_key=item["id"])
         candidates = self.db.execute("SELECT * FROM work_orders WHERE (? IS NULL OR id=?)",
                                      (order_id, order_id)).fetchall()
         for order in candidates:
-            if order["state"] not in TERMINAL:
+            if order["state"] in TERMINAL:
+                continue
+            queued = self.budget_stop and any(
+                item["action"] not in {"system_mail", "cancel_visit"}
+                for item in outbounds(self.db, order["id"], ("queued",))
+            )
+            if queued:
+                self._owner_mail(order["id"], "Maintenance needs your review",
+                                 f"{order['id']} needs review. The spending limit stopped further planning.")
+            else:
                 self._escalate(order["id"], EscalationReason.BUDGET_EXHAUSTED, str(error))
         if not candidates:
             self._owner_mail(None, "Maintenance intake stopped", self.audit.safe_text(str(error)))

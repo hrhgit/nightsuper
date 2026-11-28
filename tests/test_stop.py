@@ -148,8 +148,10 @@ def test_r7_budget_stops_only_the_exhausted_order_before_run_cap(tmp_path):
     try:
         first, second = [runner._open(runner.property.contact(contact).unit, "plumbing", "non_emergency")
                          for contact in ("tenant-1a", "tenant-2a")]
-        runner.outbox.queue(runner.clock.now, first, "message", {})
-        runner.outbox.queue(runner.clock.now, second, "message", {})
+        runner.outbox.queue(runner.clock.now, first, "message",
+                            dict(template="acknowledgement", recipient_id="tenant-1a"))
+        runner.outbox.queue(runner.clock.now, second, "message",
+                            dict(template="acknowledgement", recipient_id="tenant-2a"))
         runner._stop_for_budget(BudgetReached("Order R7", first))
         assert runner.orders.get(first)["state"] == "ESCALATED"
         assert runner.orders.get(second)["state"] == "TRIAGED"
@@ -159,7 +161,9 @@ def test_r7_budget_stops_only_the_exhausted_order_before_run_cap(tmp_path):
         ).fetchall()
         assert [row["status"] for row in status] == ["voided", "queued"]
         runner._stop_for_budget(BudgetReached("Run R7"))
-        assert runner.orders.get(second)["state"] == "ESCALATED"
+        assert runner.orders.get(second)["state"] == "TRIAGED"
+        assert runner.db.execute("SELECT status FROM outbox WHERE work_order=? AND action='message'",
+                                 (second,)).fetchone()[0] == "queued"
         assert runner.budget_stop
     finally:
         close(runner)
@@ -349,4 +353,29 @@ async def test_stalled_read_stop_latency(tmp_path, monkeypatch, service):
     finally:
         unblock.set()
         await runner.outbox.drain()
+        close(runner)
+
+
+async def test_budget_exhaustion_keeps_realtime_stop_window(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from nightsuper.open_session import RealClock
+
+    runner = setup_run(tmp_path, SlowModel())
+    runner.realtime = runner.budget_stop = True
+    midnight = datetime.fromisoformat("2026-12-03T00:00:00-08:00")
+    runner.clock = RealClock(midnight)
+    sent = []
+    monkeypatch.setattr(runner.mail, "send", lambda message, recipient: sent.append(recipient))
+    payload = dict(recipient_id=runner.owner.id, template="filed_digest", subject="Filed mail", text="One entry")
+    digest = runner.outbox.queue(midnight, None, "system_mail", payload,
+                                 release_at=midnight + timedelta(hours=8))
+    try:
+        task, port = await start(runner)
+        async with httpx.AsyncClient(trust_env=False) as client:
+            result = await stop(client, port)
+        assert await task == "stopped"
+        assert digest in result["voided"] and not sent
+        assert runner.clock.now < midnight + timedelta(minutes=1)
+    finally:
         close(runner)
