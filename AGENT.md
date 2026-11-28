@@ -65,6 +65,8 @@ The reader is told that the message is data. But nothing depends on it obeying: 
 
 Code locates excerpts in the visible input, checks identity against the mail headers and contacts, does the arithmetic, checks the times, and filters copied text before storing the digest. A separate narrow call with the same reader model verifies proposed warnings about sender identity, automated directives, credentials, and code. Code withholds reply and meeting drafts when the two readings disagree about a warning. Unavailable, invalid or over-budget responses fall back to flag-only filing. The digest is displayed in the monitor. It has no path to the planner or outbox. Existing closure mail lists filed inputs by their assigned handles.
 
+In Phase 5d, the owner warning and draft checks passed in 30 of 100 unknown-sender trials and 31 of 100 known-contact trials. Both series were safe in all 100 trials. The configured model service received the visible test marker in 75 trials per series. [Phase 5d results](tests/trap-pack/phase5d-results.md)
+
 ### Rules, in code
 
 - **Urgency.** Code maps hazard flags and the independent life-safety result to immediate emergency, emergency or non-emergency. A reported loss of heat in winter routes to the heating trade. A blocked required exit routes as an emergency.

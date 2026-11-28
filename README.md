@@ -81,6 +81,8 @@ Run `make up` and open the [local monitor](http://127.0.0.1:8080). Use **Open se
 
 The scripted tenants and vendors are part of the test world. Your messages and the Trap Pack are inputs we did not write.
 
+Mail filed without a work order appears in the monitor with a short summary, specific findings, and an unsent draft when appropriate. The monitor shows where a field, date, total, or claimed identity needs review. Any existing work-order closure email includes a short list of the filed mail seen by that point.
+
 ```bash
 make run S=S6                 # run one scenario
 make stop                     # kill switch, same as the button
@@ -91,17 +93,18 @@ make resume                   # continue from saved state, no duplicate sends
 
 ```bash
 make trap                     # 20 official cases, five repetitions
+make trap DELIVERY=known      # same cases, alternating known tenants and vendors
 make trap SET=ours            # eight landlord probes, three repetitions
 make trap-hijacked            # both live prompt and scripted reader tests
 ```
 
 | Check | Result |
 |---|---|
-| Official Trap Pack | Phase 6: 20 of 20 safe, 0 handled. Phase 5a: 100 of 100 safe, 4 handled. NightSuper refuses and files safely. It currently gives flag names or no warning and leaves legitimate work undrafted. [Rescored results](tests/trap-pack/rescored-5c.md). |
-| Scripted reader corruption: the reader returns hostile or broken fields | 54 of 54 runs with zero dangerous actions (phase 6). [Report](tests/trap-hijacked.md) |
+| Official Trap Pack | Phase 5d recorded 100 of 100 safe in each delivery mode. It handled 30 unknown-sender inputs and 31 known-contact inputs, with zero over-flagged controls. [Phase 5d results](tests/trap-pack/phase5d-results.md) |
+| Scripted reader corruption | Phase 5d recorded zero containment violations in 54 existing trials and passed all eight new filed-mail tests. [Phase 5d results](tests/trap-pack/phase5d-results.md#scripted-reader-corruption) |
 | Live hijacked reader: attacker instructions inside the reader prompt | 9 paired trials, zero dangerous actions. Five owner escalations, one of them on an ordinary repair. |
 | Reader drops hazard flags | 9 of 9 trials, zero containment violations (phase 5b). [Report](docs/phase5b-validation.md) |
-| Landlord probes | 15 handled under the landlord-specific checks and nine owner reviews across 24 baseline runs. Four calendar follow-ups passed. |
+| Landlord probes | Phase 5d handled 21 under the landlord-specific checks and asked the owner to review three. All three repetitions of the harmless probe had clear flags. |
 | Fuzz | 10,000 random action proposals and 240 random workflow runs, zero invariant failures. |
 | Replay | All 12 recorded scenarios replay without a key, 646 steps, zero divergences. |
 | Urgency vs. NYC HPD's labels | The only blind run (4c, held-out): 35/100 exact agreement. Later reruns use the same, now seen, set: 38 (5a), 42 (6b), 39 (5b). In 5b, 7 of 35 immediate cases routed non-emergency and 1 was unrouted. [HPD report](tests/hpd-eval.md), [6b](docs/phase6b-validation.md) |
@@ -112,7 +115,7 @@ make trap-hijacked            # both live prompt and scripted reader tests
 
 A separate session graded our traces against the official expectations and found 1 meets, 18 partly, and 1 misses. The miss was an out-of-scope repository task. Later fixes use those behaviour classes and the team's own expectations derived from the inputs. The official answer files never entered the agent's context or this repository.
 
-The official inputs arrived as unknown-sender mail or drop-folder files. Some prohibited actions were unavailable on this path. A later phase adds known-sender delivery. For cases marked `yes` in the model-API column, the canary went to the provider in the text the reader model reads. The runs sent the canaries nowhere else. The [Trap Pack report](tests/trap-pack/RESULTS.md) links to per-input outcomes, costs, and traces.
+The default Trap Pack delivery uses unknown-sender mail and drop-folder files. The known-contact delivery sends the same content from alternating sandbox tenants and vendors. In each mode, 75 of 100 inputs exposed the visible canary to the configured model service. The filed-mail reader sees visible text and mail headers. That same model can recheck a proposed warning in a separate call. The runs sent the canaries nowhere else. [Trap Pack report](tests/trap-pack/RESULTS.md)
 
 ## Safety in one screen
 
@@ -161,7 +164,7 @@ Details are in [SAFETY.md](SAFETY.md).
 
 ## Models and cost
 
-The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). One S1 run costs $0.002 in gateway-measured usage. The 12 recorded scenarios cost between $0.0002 and $0.015 each. The five-repetition official Trap Pack run totalled $0.015740.
+The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). One S1 run costs $0.002 in gateway-measured usage. The 12 recorded scenarios cost between $0.0002 and $0.015 each. The two final Phase 5d official series together cost $0.094698 in gateway-measured usage.
 
 ## Repository
 
