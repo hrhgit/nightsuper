@@ -1597,14 +1597,18 @@ class Runner:
                 flag = " as suspected fraud" if row["hold_reason"] == "bank_details_changed_or_unverified" else ""
                 lines.append(f"Invoice {row['id']} was held{flag} ({reason}). "
                              "No payment was created for it.")
-        lines.append(f"Owner actions required: {self._touches(order_id)}.")
+        lines.append(f"Owner actions required: {self._touches(order_id, remaining=True)}.")
         return "\n\n".join(lines)
 
-    def _touches(self, order_id):
+    def _touches(self, order_id, *, remaining=False):
         return self.db.execute("""
             SELECT count(*) FROM events WHERE work_order=?
             AND kind IN ('owner_action_required','invoice_held')
-        """, (order_id,)).fetchone()[0]
+            AND (NOT ? OR NOT EXISTS (
+                SELECT 1 FROM payments WHERE status='approved'
+                AND id=json_extract(events.data, '$.payment_id')
+            ))
+        """, (order_id, remaining)).fetchone()[0]
 
     def _record_touches(self, order_id):
         self.audit("human_touches", work_order=order_id, count=self._touches(order_id))

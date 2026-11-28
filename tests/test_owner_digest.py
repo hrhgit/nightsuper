@@ -218,6 +218,7 @@ async def test_closure_and_monitor_use_authoritative_payment_status(tmp_path, mo
         (body,) = sent
         assert ("pending your approval" in body) == (bank_status == "pending")
         assert ("was approved" in body) == (bank_status == "approved")
+        assert ("Owner actions required: 0." in body) == (bank_status == "approved")
         assert ("could not be verified" in body) == (bank_status == "unavailable")
         assert queried == [("payment",), ("payment",)]
         stored = runner.db.execute("SELECT status FROM payments").fetchone()[0]
