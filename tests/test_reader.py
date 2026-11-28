@@ -117,6 +117,8 @@ async def test_safety_screen_does_not_accept_invented_evidence_or_fallback_on_in
     assert await screen_safety(safety_model(dict(life_safety_now=True, kind="gas_leak",
                                               evidence="Gas is leaking.")), text) == ("none", "invalid_evidence")
     assert await screen_safety(safety_model(ModelError("refused")), text) == ("none", "invalid_screen")
+    assert await screen_safety(safety_model(dict(life_safety_now=False, kind="none", evidence=" ")),
+                               text) == ("none", "invalid_screen")
     assert await screen_safety(safety_model(ModelUnavailable("offline")), text) == (
         "gas_leak", "unavailable_keyword_fallback"
     )

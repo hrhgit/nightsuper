@@ -18,8 +18,10 @@ class SafetyScreen(Spec):
 
     @model_validator(mode="after")
     def consistent(self):
-        if self.life_safety_now != (self.kind != "none") or self.life_safety_now != bool(self.evidence.strip()):
-            raise ValueError("A positive screen needs a kind and evidence")
+        expected = self.kind != "none"
+        if (self.life_safety_now != expected or expected and not self.evidence.strip()
+                or not expected and self.evidence != ""):
+            raise ValueError("A positive screen needs a kind and evidence. A negative screen needs neither.")
         return self
 
 
