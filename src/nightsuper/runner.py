@@ -288,7 +288,9 @@ class Runner:
                                      "flags": incoming.flags, "parse_error": incoming.parse_error,
                                      "hidden_text": f"$H{incoming.id}" if incoming.hidden_count else None,
                                  })
-        except BudgetReached:
+        except BudgetReached as error:
+            if safety_kind != "none":
+                self._route_unreadable_tenant(incoming, order, safety_kind, (), budget_error=error)
             raise
         except ModelError as error:
             self.audit("reader_failed", input_id=incoming.id, error=str(error), raw_life_safety=raw_hazard)
@@ -321,6 +323,11 @@ class Runner:
                     local_now, reading.time_windows,
                     day_start=self.limits.availability_day_start, day_end=self.limits.availability_day_end,
                 )
+            except BudgetReached as error:
+                if hazard_urgency(reading.hazard_flags, screened=raw_hazard) == "immediate_emergency":
+                    self._route_unreadable_tenant(incoming, order, safety_kind, reading.hazard_flags,
+                                                  budget_error=error)
+                raise
             finally:
                 self.audit.active_order = None
             unconfirmed = [item for item in reading.time_windows if item not in verified]
@@ -454,7 +461,7 @@ class Runner:
                                 "('tenant_response','visit_completion','invoice')", (order_id,))
         self.dirty[order_id] = None
 
-    def _route_unreadable_tenant(self, incoming, order, safety_kind, hints):
+    def _route_unreadable_tenant(self, incoming, order, safety_kind, hints, *, budget_error=None):
         """Keep the safety evidence and give the owner the unreadable report for review."""
         screened = safety_kind != "none"
         detected = hazard_urgency(hints, screened=screened)
@@ -482,7 +489,17 @@ class Runner:
                    raw_life_safety=screened, routed=True, reader_fallback=True)
         self._triage(incoming, order_id, order["category"], "reader_failed",
                      "Reader output was unavailable or invalid. Routed for owner review.")
-        if order["state"] == State.ESCALATED:
+        if immediate and budget_error:
+            self._escalate(order_id, EscalationReason.BUDGET_EXHAUSTED, str(budget_error))
+            history = outbounds(self.db, order_id, ("sent", "queued", "sending"))
+            if not any(item["payload"].get("template") == "life_safety" for item in history):
+                release = system_mail_release(self.db, self.orders.get(order_id),
+                                              self.clock.now + self.outbox.hold, self.limits)
+                self.outbox.queue(self.clock.now, order_id, "system_mail", dict(
+                    recipient_id=sender["id"], template="life_safety",
+                    safety_template=fields["safety_template"],
+                ), release_at=release, hold_rule="R4")
+        elif order["state"] == State.ESCALATED:
             self._owner_fact(order_id, ("unreadable_input", urgency_level, sorted(hints)),
                              "A tenant report needs your review because the reader could not process it.")
         elif urgency_level == "immediate_emergency":
@@ -910,7 +927,15 @@ class Runner:
     def _execute(self, item: Outbound) -> dict:
         name, data = item.action, item.payload
         if name == "system_mail":
-            return self._send(item, self.property.contact(data["recipient_id"]),
+            contact = self.property.contact(data["recipient_id"])
+            if data["template"] == "life_safety":
+                order = self.orders.get(item.work_order)
+                if (contact.role != "tenant" or contact.unit != order["unit"]
+                        or order["urgency"] != "immediate_emergency"):
+                    raise ValueError("Life-safety recipient or order no longer matches")
+                return self._send(item, contact, f"Maintenance {item.work_order}",
+                                  self.safety_texts[data["safety_template"]], "life_safety")
+            return self._send(item, contact,
                               data["subject"], data["text"], data["template"])
         order_id = item.work_order
         order = self.orders.get(order_id)

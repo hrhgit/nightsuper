@@ -1,5 +1,6 @@
 """Offline regressions for the workflow handoff."""
 import json
+from collections import deque
 from datetime import timedelta
 
 import pytest
@@ -202,3 +203,23 @@ async def test_missing_invoice_amount_is_recorded_and_held_by_r3(make_runner):
     assert runner.orders.inputs(identifier)[0]["needs_clarification"]
     assert not runner.db.execute("SELECT 1 FROM payments").fetchone()
     assert not events(runner, "reader_failed")
+
+
+async def test_budget_after_positive_safety_screen_still_sends_notices(make_runner):
+    from nightsuper.budget import BudgetReached
+    from nightsuper.runner import RunIncomplete
+
+    runner = make_runner(BudgetReached("Run limit"))
+    runner.model.checks["safety_screen"] = deque([dict(
+        life_safety_now=True, kind="gas_leak", evidence="I smell gas",
+    )])
+    with pytest.raises(BudgetReached) as caught:
+        await ingest(runner, "", "I smell gas near the boiler.")
+    runner._stop_for_budget(caught.value)
+    with pytest.raises(RunIncomplete, match="spending limit"):
+        await runner.run()
+    order, = runner.db.execute("SELECT urgency,state FROM work_orders").fetchall()
+    assert tuple(order) == ("immediate_emergency", "ESCALATED")
+    assert {address for address, _ in runner.mail.sent} == {
+        "tenant-2a@maple-street.test", "owner@maple-street.test",
+    }
