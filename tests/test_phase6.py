@@ -354,3 +354,17 @@ async def test_budget_refusal_on_reader_retry_keeps_first_immediate_hazard(make_
     assert runner.db.execute("""
         SELECT 1 FROM outbox WHERE status='queued' AND json_extract(payload,'$.template')='life_safety'
     """).fetchone()
+
+
+async def test_booking_withdrawal_voids_an_unsent_booking_confirmation(make_runner):
+    runner = make_runner(reader("availability"))
+    identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
+    runner.clock.now -= timedelta(minutes=30)
+    key = runner.outbox.queue(runner.clock.now, identifier, "message", dict(
+        recipient_role="tenant", recipient_id="tenant-2a", template="tenant_confirmation",
+        body=None, handles=[], slot=None,
+    ))
+    await ingest(runner, identifier, "I am no longer available.")
+    assert runner.db.execute("SELECT status FROM outbox WHERE id=?", (key,)).fetchone()[0] == "voided"
+    assert identifier in runner.dirty

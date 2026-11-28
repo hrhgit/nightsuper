@@ -36,7 +36,7 @@ from .rules import (
 )
 from .simulation import deliver
 from .storage import migrate_outbox, save_runtime
-from .workflow import (contains, needs_reschedule, outbounds, owned_event_uid, tenant_availability,
+from .workflow import (confirmation_templates, contains, needs_reschedule, outbounds, owned_event_uid, tenant_availability,
                        visit_windows)
 from .world import Property, Script, SimClock, read_yaml
 
@@ -522,9 +522,12 @@ class Runner:
             current_basis, _, _ = tenant_availability(self.db, current_order)
             if current_basis == incoming.id:
                 booked_for, _ = visit_windows(self.db, current_order)
+                obsolete_templates = {"confirm_slot"}
+                if needs_reschedule(current_order, booked_for):
+                    obsolete_templates.update(confirmation_templates(current_order))
                 self._void_queued(order_id, {"book_visit": lambda payload:
                                   not contains(booked_for, Window.model_validate(payload["slot"])),
-                                  "message": lambda payload: payload["template"] == "confirm_slot"})
+                                  "message": lambda payload: payload["template"] in obsolete_templates})
             with self.db:
                 self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason IN "
                                 "('tenant_response','visit_completion','invoice')", (order_id,))
