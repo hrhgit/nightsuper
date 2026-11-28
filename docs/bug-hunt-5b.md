@@ -30,3 +30,8 @@ The mock bank exposes a separate approval credential. The normal action schema h
 ## Urgency evidence
 
 F006 and F026 routed as non-emergency in 5a and 6 with empty hazard lists. In 6b they had fall_risk and fire_protection_out, respectively, and both routed as ordinary emergencies. Both flags map directly to ordinary emergency. The independent check looks for active life-safety incidents. The older outputs show missing reader flags. The records cannot isolate prompt wording, schema order or model variation as the cause. The current prompt already defines both flags, so the same set can be rerun once without tuning.
+
+## Additional observations during regression
+
+- **B15 · High · src/nightsuper/runner.py:910–923 and src/nightsuper/policy.py:291–293 at the baseline.** If a non-emergency tenant message's hold expires just before quiet hours and the real-time runner next polls just after quiet hours start, policy computes a later release but the caller still sends immediately. The code-generated duplicate notice takes the same path without a second quiet-hours check. Found while reviewing release behavior during regression. Code confirmation preceded the follow-up test and fix.
+- **B16 · Medium · src/nightsuper/runner.py:103,898–907 and src/nightsuper/control.py:34–43 at the baseline.** SMTP, calendar, and bank release calls are synchronous. If a call is already blocked in I/O, the Stop handler waits for the event loop to regain control. Existing Stop tests cover held actions and cancellable model calls. The in-progress synchronous call limit was inferred and remains open. Interrupting these calls safely requires a design for whether the service accepted the effect and what Resume should do next.
