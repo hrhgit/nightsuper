@@ -16,7 +16,7 @@ async def test_editing_the_recorded_booking_is_the_first_replay_divergence(tmp_p
                 "reason": args["reason"]}
     changed = json.loads(json.dumps(args))
     changed["slot"]["start"] = "2026-12-01T10:30:00-08:00"
-    start = {"step": "run_started", "run_id": "abcdef123456", "hold_seconds": 20}
+    start = {"step": "run_started", "run_id": "abcdef123456", "hold_seconds": 20, "workflow_version": 1}
     request = {"step": "model_request", "role": "planner"}
     response = {"step": "model_response", "role": "planner", "failure": None,
                 "calls": [{"name": "book_visit", "arguments": changed}]}
@@ -55,7 +55,7 @@ def test_legacy_trace_without_recorded_outputs_is_rejected(tmp_path):
 ])
 async def test_narrow_check_round_trip_preserves_typed_results_without_evidence_text(
         tmp_path, role, content, fields):
-    rows = [{"step": "run_started", "run_id": "abcdef123456", "hold_seconds": 20},
+    rows = [{"step": "run_started", "run_id": "abcdef123456", "hold_seconds": 20, "workflow_version": 1},
             {"step": "model_request", "role": role}]
 
     def record(step, **row):
@@ -69,3 +69,12 @@ async def test_narrow_check_round_trip_preserves_typed_results_without_evidence_
     client = RecordedClient(Tape(path), record, Limits.load())
     result = await client.request(role, content=json.dumps(content))
     assert json.loads(result.text) == fields and client.cost == 0
+
+
+def test_archived_format_is_rejected_before_replaying(tmp_path):
+    path = tmp_path / "archived.jsonl"
+    rows = [{"step": "run_started", "run_id": "abcdef123456", "hold_seconds": 20},
+            {"step": "run_finished"}]
+    path.write_text("\n".join(map(json.dumps, rows)))
+    with pytest.raises(ValueError, match="predates the current replay format"):
+        Tape(path)

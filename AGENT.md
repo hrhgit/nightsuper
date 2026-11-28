@@ -80,7 +80,7 @@ Allowed actions that touch the outside world (mail, calendar, bank) go into the 
 
 The loopback monitor streams the JSONL events and reads work orders, timers and the outbox from the agent's SQLite state. Send-as delivers mail through the ordinary Mailpit inbox. Open sessions use real time and a scripted vendor with a fixed quote. Skip advances to the next reminder, held release or delivery. Stop and Resume use the existing run controls.
 
-Replay runs a recorded provider in fresh sandbox services with no model network access. It compares actions, policy decisions, sends, holds, state changes and owner actions. Replay prints the first difference and exits nonzero. Paced replay appears in the same monitor. Older tapes consume their recorded actions through the legacy replay path.
+Replay runs a recorded provider in fresh sandbox services with no model network access. It compares actions, policy decisions, sends, holds, state changes and owner actions. Replay prints the first difference and exits nonzero. Paced replay appears in the same monitor.
 
 ### Work-order states
 

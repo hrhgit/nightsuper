@@ -33,7 +33,6 @@ class Limits(Spec):
     visit_completion_grace_seconds: int = Field(gt=0)
     duplicate_window_seconds: int = Field(gt=0)
     clarification_response_seconds: int = Field(gt=0)
-    planner_calls_per_change: int = Field(gt=0)
     quiet_start: time
     quiet_end: time
     availability_day_start: time
@@ -126,7 +125,7 @@ def system_mail_release(db, order, release, limits):
 
 
 def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
-             calendar=None, hold=timedelta(), releasing_id=None, legacy_replay=False) -> Verdict:
+             calendar=None, hold=timedelta(), releasing_id=None) -> Verdict:
     action = parse_action(proposal)
     rules = []
 
@@ -158,7 +157,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
         if not (name == "create_pending_payment" and state in {State.HELD, State.PENDING_PAYMENT}):
             return denied("R0", f"{name} is unavailable in {state}.")
     pending_reviews = reviews(db, order_id)
-    duplicate_review_escalation = (not legacy_replay and bool(pending_reviews) and
+    duplicate_review_escalation = (bool(pending_reviews) and
                                    isinstance(action, Escalate) and
                                    action.reason_code == EscalationReason.NEEDS_REVIEW)
     if isinstance(action, ResolveDuplicate):
@@ -175,7 +174,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
         if not (isinstance(action, Message) and action.template == "life_safety"
                 or name == "escalate_to_owner" and safe_sent):
             return denied("R0", "Send the fixed life-safety notice, then escalate to the owner.")
-    waiting = needs_details(db, order, legacy_replay=legacy_replay) and order["urgency"] != "immediate_emergency"
+    waiting = needs_details(db, order) and order["urgency"] != "immediate_emergency"
     details_sent = [item for item in sent if (key := message_key(item, order)) and
                     key[0] in {"request_details", "remind_details"}]
     reply_due = (datetime.fromisoformat(details_sent[-1]["at"]) + timedelta(
@@ -225,7 +224,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             WHERE invoices.work_order=? AND payments.status='pending'
         """, (order_id,)).fetchone()
         confirmed = confirmation_templates(order)
-        confirmation_history = sent if legacy_replay else since_booking(sent)
+        confirmation_history = since_booking(sent)
         present = {key[0] for item in confirmation_history if (key := message_key(item, order))}
         if not has_payment or not confirmed <= present:
             return denied("R0", "A pending payment or a visit confirmation is still outstanding.")
@@ -301,7 +300,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             key = name, active_vendor
         else:
             key = None
-        duplicate_history = (since_booking(history) if not legacy_replay and key
+        duplicate_history = (since_booking(history) if key
                              and (key[0].endswith("_confirmation") or name == "propose_times")
                              else history)
         if key and key[0] not in {"follow_up", "update", "confirm_slot"} and any(
@@ -337,7 +336,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             if any(Window.model_validate(item["payload"]["slot"]) == action.slot for item in prior):
                 return denied("R6", "The tenant has already been asked about this slot.")
         uid = owned_event_uid(db, order_id) if reschedule else None
-        if not legacy_replay and reschedule and (isinstance(action, BookVisit) or confirm_slot):
+        if reschedule and (isinstance(action, BookVisit) or confirm_slot):
             offer_id, _ = vendor_offer(db, order)
             if basis and (not offer_id or offer_id <= basis):
                 return denied("R6", "A withdrawn booking requires a fresh vendor offer.")

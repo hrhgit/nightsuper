@@ -106,7 +106,7 @@ Run `make up` and open the [local monitor](http://127.0.0.1:8080). Use **Open se
 
 ## No API key?
 
-Run `make replay TRACE=traces/live-S1.jsonl` to check a recording in a fresh sandbox. Run `make demo-replay` for a paced S1 replay in the [monitor](http://127.0.0.1:8080). Replay has no model network access and costs $0.00.
+Run `make replay TRACE=traces/live-S1.jsonl` to check a recording in a fresh sandbox. Run `make demo-replay` for a paced S1 replay in the [monitor](http://127.0.0.1:8080). Replay has no model network access and costs $0.00. Archived traces under `traces/legacy/` and `tests/trap-pack/traces/` are historical records and are outside current replay support.
 
 ## Scenarios
 

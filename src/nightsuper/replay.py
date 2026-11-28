@@ -78,6 +78,8 @@ class Tape:
                 or "hold_seconds" not in self.start
                 or self.rows[-1].get("step") != "run_finished"):
             raise ReplayMismatch("This trace lacks the settings or final record required for replay.")
+        if self.start.get("workflow_version") != 1:
+            raise ReplayMismatch("This recording predates the current replay format.")
         self.responses = deque(row for row in self.rows if row["step"] == "model_response")
         if len(self.responses) != sum(row["step"] == "model_request" for row in self.rows):
             raise ReplayMismatch("The trace does not have one recorded response per model request.")
