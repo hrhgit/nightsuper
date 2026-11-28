@@ -1204,7 +1204,8 @@ class Runner:
             """, (item.work_order,)):
                 body = body.replace(row["id"], f"payment:{row['invoice_id']}")
         await self._effect(lambda: self.mail.send(message, contact.email),
-                           lambda: self.mail.has_message(message["Message-ID"]), settling)
+                           lambda: self.mail.has_message(message["Message-ID"], sender=self.property.inbox,
+                                                         recipients=[contact.email]), settling)
         self.script.sent(template, contact.id, item.work_order, item.id, visit_end=visit_end)
         return dict(template=template, recipient_id=contact.id, to=contact.email, subject=subject,
                     body_sha256=sha256(body.encode()).hexdigest())

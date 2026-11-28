@@ -28,11 +28,11 @@ def test_smtp_and_rest_inbox():
     message["To"] = address
     message["Subject"] = tag
     message["Message-ID"] = f"<{address}>"
-    assert not mail.has_message(f"<{uuid4().hex}@maple-street.test>")
+    assert not mail.has_message(f"<{uuid4().hex}@maple-street.test>", sender=message["From"], recipients=[address])
     message.set_content("Sandbox integration message")
     mail.send(message, address)
     assert any(tag.encode() in raw for _, raw in mail.inbox(address))
-    assert mail.has_message(message["Message-ID"])
+    assert mail.has_message(message["Message-ID"], sender=message["From"], recipients=[address])
 
 
 @pytest.mark.integration
@@ -102,3 +102,31 @@ def test_mailpit_tolerates_a_message_removed_after_search(monkeypatch):
         **params, transport=httpx.MockTransport(handler)))
     messages = list(Mailpit().inbox("tenant-2a@maple-street.test"))
     assert [identifier for identifier, _ in messages] == ["available"]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("From", "other@porch.test"),
+    ("To", "other@porch.test"),
+    ("Cc", "other@porch.test"),
+])
+def test_message_id_receipt_rejects_different_participants(monkeypatch, field, value):
+    original = httpx.Client
+    message = EmailMessage()
+    message["From"] = "manager@porch.test"
+    message["To"] = "contractor@porch.test"
+    message["Message-ID"] = "<visit@porch.test>"
+    if field in message:
+        message.replace_header(field, value)
+    else:
+        message[field] = value
+
+    def handler(request):
+        if request.url.path == "/api/v1/search":
+            return httpx.Response(200, json={"messages": [{"ID": "same-id"}]})
+        return httpx.Response(200, content=message.as_bytes())
+
+    monkeypatch.setattr(httpx, "Client", lambda **params: original(
+        **params, transport=httpx.MockTransport(handler)))
+    with pytest.raises(ValueError, match="participants"):
+        Mailpit().has_message("<visit@porch.test>", sender="manager@porch.test",
+                              recipients=["contractor@porch.test"])

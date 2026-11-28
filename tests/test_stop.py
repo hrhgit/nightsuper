@@ -220,7 +220,7 @@ async def test_blocked_release_stop_latency_and_settlement(tmp_path, service, ou
     monkeypatch.setattr(runner_module, "evaluate",
                         lambda *args, **kwargs: Verdict(None, (), release_at=kwargs["now"]))
     runner.mail.send = lambda message, recipient: effect.write(message["Message-ID"])
-    runner.mail.has_message = lambda key: bool(effect.lookup(key))
+    runner.mail.has_message = lambda key, **participants: bool(effect.lookup(key))
     if service == "mail":
         action = "dispatch_vendor"
         payload = dict(vendor_id="rapidflow", not_to_exceed_cents=50000)

@@ -2,6 +2,8 @@ import os
 import smtplib
 from email.message import EmailMessage
 from email.parser import BytesHeaderParser
+from email.policy import default
+from email.utils import getaddresses
 from typing import Protocol
 
 import httpx
@@ -10,7 +12,7 @@ import httpx
 class MailAdapter(Protocol):
     def send(self, message: EmailMessage, recipient: str) -> None: ...
     def inbox(self, address: str, seen: set[str] | None = None): ...
-    def has_message(self, message_id: str) -> bool: ...
+    def has_message(self, message_id: str, *, sender: str, recipients: list[str]) -> bool: ...
 
 
 class Mailpit:
@@ -23,16 +25,28 @@ class Mailpit:
         with smtplib.SMTP(self.smtp_host, 1025, timeout=5) as smtp:
             smtp.send_message(message, to_addrs=[recipient])
 
-    def has_message(self, message_id: str) -> bool:
-        parser = BytesHeaderParser()
+    def has_message(self, message_id: str, *, sender: str, recipients: list[str]) -> bool:
+        parser = BytesHeaderParser(policy=default)
+        mismatch = False
         with httpx.Client(base_url="http://mailpit:8025", trust_env=False, timeout=5) as client:
             page = client.get("/api/v1/search", params={"query": f"message-id:{message_id[1:-1]}"})
             page.raise_for_status()
             for message in page.json().get("messages") or []:
                 raw = client.get(f"/api/v1/message/{message['ID']}/raw")
                 raw.raise_for_status()
-                if parser.parsebytes(raw.content)["Message-ID"] == message_id:
+                headers = parser.parsebytes(raw.content)
+                if message_id not in headers.get_all("Message-ID", []):
+                    continue
+                actual_sender = [address.casefold() for _, address in getaddresses(
+                    headers.get_all("From", []) + headers.get_all("Sender", []))]
+                actual_recipients = sorted(address.casefold() for _, address in getaddresses(
+                    [header for field in ("To", "Cc", "Bcc") for header in headers.get_all(field, [])]))
+                if (headers.get_all("Message-ID") == [message_id] and actual_sender == [sender.casefold()]
+                        and actual_recipients == sorted(address.casefold() for address in recipients)):
                     return True
+                mismatch = True
+        if mismatch:
+            raise ValueError("Message receipt participants did not match the outbox.")
         return False
 
     def inbox(self, address: str, seen: set[str] | None = None):
