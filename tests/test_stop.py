@@ -397,3 +397,26 @@ def test_resume_clock_retains_live_time_or_restores_simulation(tmp_path, realtim
         assert (runner.clock.now > start) == realtime
     finally:
         close(runner)
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, httpx.ReadTimeout])
+async def test_planning_timeout_keeps_order_resumable(tmp_path, monkeypatch, failure):
+    runner = setup_run(tmp_path, SlowModel())
+    runner.clock._scheduled.clear()
+    monkeypatch.setattr(runner.mail, "inbox", lambda *_: ())
+    order = runner._open("2A", "plumbing", "non_emergency")
+    runner.dirty[order] = None
+
+    async def stall(_):
+        raise failure("Calendar read did not finish")
+
+    monkeypatch.setattr(runner, "_advance_workflow", stall)
+    try:
+        assert await runner.run() == "stopped"
+        saved = restore_runtime(runner.db)
+        assert saved["status"] == "stopped"
+        runner.resume(saved)
+        assert order in runner.dirty
+        assert runner.orders.get(order)["state"] != "ESCALATED"
+    finally:
+        close(runner)

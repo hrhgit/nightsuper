@@ -978,6 +978,8 @@ class Runner:
         self.audit.active_order = order_id
         try:
             await self._advance_workflow(order_id)
+        except SERVICE_TIMEOUTS:
+            raise
         except (DAVError, OSError):
             self._escalate(order_id, EscalationReason.TOOL_FAILED, "Calendar availability could not be checked.")
         finally:
