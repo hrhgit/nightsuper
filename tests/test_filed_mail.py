@@ -844,3 +844,11 @@ async def test_relative_preferred_days_preserve_duration_and_time_zone(tmp_path)
     assert [(item["start"][:10], item["start"][11:16], item["end"][11:16]) for item in windows] == [
         ("2026-11-30", "12:00", "12:45"), ("2026-12-03", "12:00", "12:45"),
     ]
+
+
+async def test_cited_report_cause_survives_without_structured_outcome(tmp_path):
+    cause = "a failed relay"
+    source = f"The pump stopped because of {cause}."
+    result, _, _ = await deliver(tmp_path, mail(source),
+                                 filed_reading(summary="The pump stopped.", cause=dict(value=cause, evidence=source)))
+    assert "pump stopped" in result["summary"].lower() and cause in result["summary"].lower()

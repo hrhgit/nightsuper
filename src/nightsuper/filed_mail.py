@@ -1016,8 +1016,12 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
     else:
         facts = [guard.clean(item.value, "summary.fact") if item and item.value in item.evidence
                  and evidence_location(item.evidence, source) else "" for item in (reading.outcome, reading.cause)]
-        if facts[0]:
-            summary = " ".join(f"{value[0].upper()}{value[1:].rstrip('.')}." for value in facts if value)
+        if any(facts):
+            outcome, cause = facts
+            sentences = [f"{outcome[0].upper()}{outcome[1:].rstrip('.')}." if outcome else summary]
+            if cause and cause.casefold() not in sentences[0].casefold():
+                sentences.append(f"Stated cause: {cause.rstrip('.')}.")
+            summary = " ".join(filter(None, sentences))
     changes = []
     for change in reading.changes:
         fact = change.current
