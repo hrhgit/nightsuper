@@ -742,52 +742,53 @@ class Runner:
         path.write_text(json.dumps(list(self._digest_entries()), indent=2) + "\n")
 
     def _pending_digest(self):
-        through = self.db.execute("""
-            SELECT coalesce(max(json_extract(payload, '$.digest_through')), 0)
-            FROM outbox WHERE status='sent' AND action IN ('system_mail', 'close_work_order')
-        """).fetchone()[0]
         rows = self.db.execute("""
-            SELECT id, data FROM events WHERE kind='triage' AND id>?
-            AND json_extract(data, '$.disposition')='filed' ORDER BY id
-        """, (through,)).fetchall()
+            SELECT events.id, events.data FROM events
+            WHERE events.kind='triage' AND json_extract(events.data, '$.disposition')='filed'
+              AND NOT EXISTS (
+                SELECT 1 FROM outbox
+                WHERE status='sent' AND action IN ('system_mail', 'close_work_order') AND (
+                    EXISTS (SELECT 1 FROM json_each(outbox.payload, '$.digest_ids') WHERE value=events.id)
+                    OR events.id <= json_extract(outbox.payload, '$.digest_through')
+                )
+            )
+            ORDER BY events.id
+        """).fetchall()
         if not rows:
-            return 0, ""
+            return [], ""
         guard = CopyGuard("", safe_text=self.audit.safe_text)
         entries = []
         for row in rows:
             item = json.loads(row["data"])
             summary = guard.clean(item.get("summary", ""), "summary", "Open the original in the monitor.")
-            grouped = {}
-            for value in item.get("findings", []):
-                grouped.setdefault(value["kind"], []).append(value)
-            details = []
-            for kind, problems in grouped.items():
-                first = problems[0]
-                detail = guard.clean(first["detail"], "finding")
-                where = guard.clean(first["location"], "location", "Original message")
-                count = f" ({len(problems)} locations in the monitor)" if len(problems) > 1 else ""
-                details.append(f"{where} — {detail or kind.replace('_', ' ')}{count}")
-            decision = guard.clean(item.get("decision", ""), "decision")
+            findings = item.get("findings", [])
+            count = (f"{len(findings)} finding(s) in the monitor." if findings else "")
+            decision = guard.clean(item.get("decision", ""), "decision") if not findings else ""
             draft = "Draft waiting in the monitor." if item.get("drafts") else "See the monitor."
-            entries.append(" ".join(filter(None, (f"{item['handle']} ·", summary,
-                                                   " ".join(details), decision, draft))))
-        return rows[-1]["id"], "Filed mail\n" + "\n\n".join(entries)
+            entries.append(" ".join(filter(None, (f"{item['handle']} ·", summary, count, decision, draft))))
+        return [row["id"] for row in rows], "Filed mail\n" + "\n\n".join(entries)
 
     def _queue_digest(self):
         if (not self.owner.email.casefold().endswith(".test")
                 or self.db.execute("""
-                    SELECT 1 FROM outbox
-                    WHERE (action='close_work_order' AND status IN ('queued','sending','in_doubt'))
-                       OR (json_extract(payload, '$.template')='filed_digest'
-                           AND status IN ('queued','sending','in_doubt','failed'))
+                    SELECT 1 FROM outbox WHERE status IN ('queued','sending')
+                    AND (action='close_work_order' OR json_extract(payload, '$.template')='filed_digest')
                 """).fetchone()):
             return False
-        through, body = self._pending_digest()
-        if not through:
+        identifiers, body = self._pending_digest()
+        if not identifiers:
+            return False
+        # Retry missing entries when new mail arrives, rather than looping on a failed delivery.
+        attempted = self.db.execute("""
+            SELECT coalesce(max(max(coalesce(json_extract(payload, '$.digest_through'), 0),
+                                    coalesce((SELECT max(value) FROM json_each(payload, '$.digest_ids')), 0))), 0)
+            FROM outbox WHERE status IN ('failed','in_doubt') AND action IN ('system_mail','close_work_order')
+        """).fetchone()[0]
+        if identifiers[-1] <= attempted:
             return False
         release = owner_digest_release(self.db, self.owner.id, self.clock.now + self.outbox.hold, self.limits)
         self.outbox.queue(self.clock.now, None, "system_mail",
-                          dict(recipient_id=self.owner.id, template="filed_digest", digest_through=through,
+                          dict(recipient_id=self.owner.id, template="filed_digest", digest_ids=identifiers,
                                subject="Filed mail for your review", text=body),
                           release_at=release, hold_rule="R4")
         return True
@@ -1169,7 +1170,8 @@ class Runner:
     async def _execute(self, item: Outbound, *, settling=False) -> dict | DeferredRelease:
         name, data = item.action, item.payload
         now = self.clock.now
-        if (not settling and not (name == "system_mail" and data["template"] == "life_safety")
+        template = data.get("template") if name == "system_mail" else None
+        if (not settling and template not in {"filed_digest", "life_safety"}
                 and self._release_blocked(item.work_order)):
             raise ValueError("An earlier release remains unconfirmed")
         if name == "system_mail":
@@ -1276,16 +1278,19 @@ class Runner:
                                     "propose_times", settling)
         if name == "close_work_order":
             body = self._summary(order)
-            if not settling:
-                through, digest = self._pending_digest()
-                if through and self.owner.email.casefold().endswith(".test"):
+            if settling:
+                if data.get("digest_text"):
+                    body += "\n\n" + data["digest_text"]
+            else:
+                identifiers, digest = self._pending_digest()
+                if identifiers and self.owner.email.casefold().endswith(".test"):
                     release = owner_digest_release(self.db, self.owner.id, now, self.limits, releasing_id=item.id)
                     if release > now:
                         return DeferredRelease(release, "R4")
                     # Save exactly which entries go with this outbox receipt before attempting SMTP.
                     with self.db:
                         self.db.execute("UPDATE outbox SET payload=? WHERE id=?",
-                                        (json.dumps(dict(data, digest_through=through)), item.id))
+                                        (json.dumps(dict(data, digest_ids=identifiers, digest_text=digest)), item.id))
                     body += "\n\n" + digest
             result = await self._send(item, self.owner, f"Closed {order_id}", body, "summary", settling)
             self.orders.transition(order_id, State.CLOSED)

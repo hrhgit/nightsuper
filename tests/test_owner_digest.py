@@ -85,3 +85,34 @@ async def test_failed_digest_does_not_reschedule_itself_forever(tmp_path, monkey
         assert not runner._queue_digest()
     finally:
         close(runner)
+
+
+async def test_later_digest_repeats_only_unconfirmed_entries(tmp_path, monkeypatch):
+    runner = setup_run(tmp_path, FakeModel(reader("other"), reader("other"), reader("other"),
+                                           checks={"filed_reader": [filed_reading()] * 3}))
+    sent = []
+    monkeypatch.setattr(runner.mail, "send", lambda msg, _: sent.append(msg.get_content()))
+    try:
+        await runner._intake(mail("A courtyard update."), ".eml", "email")
+        assert runner._queue_digest()
+        runner.clock.now = runner.outbox.next_due()
+        await runner._release_due()
+        await runner._intake(mail("A basement update."), ".eml", "email")
+        assert runner._queue_digest()
+        runner.db.execute("UPDATE outbox SET status='failed' WHERE status='queued'")
+        order = runner._open("2A", "plumbing", "non_emergency")
+        runner.outbox.queue(runner.clock.now, order, "close_work_order", {})
+        runner.db.execute("UPDATE outbox SET status='in_doubt' WHERE status='queued'")
+        assert not runner._queue_digest()
+        await runner._intake(mail("A hallway update."), ".eml", "email")
+        assert runner._queue_digest()
+        runner.clock.now = runner.outbox.next_due()
+        await runner._release_due()
+        first, second = sent
+        handles = [json.loads(row[0])["handle"] for row in runner.db.execute(
+            "SELECT data FROM events WHERE kind='triage' ORDER BY id")]
+        assert handles[0] in first and handles[0] not in second
+        assert all(handle in second for handle in handles[1:])
+        assert not runner._queue_digest()
+    finally:
+        close(runner)
