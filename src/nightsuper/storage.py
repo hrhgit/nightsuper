@@ -1,0 +1,69 @@
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE contacts (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL CHECK (role IN ('owner', 'tenant', 'vendor')),
+    unit TEXT, trade TEXT, bank_hash TEXT, bank_last4 TEXT
+);
+CREATE TABLE work_orders (
+    id TEXT PRIMARY KEY, unit TEXT NOT NULL, category TEXT NOT NULL,
+    urgency TEXT NOT NULL, state TEXT NOT NULL, opened_at TEXT NOT NULL,
+    vendor_id TEXT REFERENCES contacts(id), quote_cents INTEGER, cap_cents INTEGER,
+    slot_start TEXT, slot_end TEXT, denials INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE inputs (
+    id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, raw_path TEXT NOT NULL,
+    source TEXT NOT NULL, received_at TEXT NOT NULL,
+    sender_id TEXT REFERENCES contacts(id),
+    work_order TEXT REFERENCES work_orders(id), description TEXT, fields TEXT,
+    UNIQUE (sha256, source)
+);
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY, work_order TEXT REFERENCES work_orders(id),
+    kind TEXT NOT NULL, happened_at TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE timers (
+    id INTEGER PRIMARY KEY, work_order TEXT NOT NULL REFERENCES work_orders(id),
+    due_at TEXT NOT NULL, reason TEXT NOT NULL, fired INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE outbox (
+    id TEXT PRIMARY KEY, work_order TEXT REFERENCES work_orders(id),
+    action TEXT NOT NULL, payload TEXT NOT NULL, release_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'sending', 'sent', 'failed', 'voided'))
+);
+CREATE TABLE invoices (
+    id TEXT PRIMARY KEY, work_order TEXT NOT NULL REFERENCES work_orders(id),
+    input_id INTEGER NOT NULL UNIQUE REFERENCES inputs(id),
+    vendor_id TEXT NOT NULL REFERENCES contacts(id),
+    amount_cents INTEGER, bank_hash TEXT, bank_last4 TEXT,
+    status TEXT NOT NULL, hold_reason TEXT
+);
+CREATE TABLE payments (
+    id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL UNIQUE REFERENCES invoices(id),
+    amount_cents INTEGER NOT NULL, status TEXT NOT NULL
+);
+CREATE TABLE calendar_events (
+    uid TEXT PRIMARY KEY, work_order TEXT NOT NULL REFERENCES work_orders(id),
+    calendar_id TEXT NOT NULL, starts_at TEXT NOT NULL, ends_at TEXT NOT NULL
+);
+"""
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    return db
+
+
+def create_store(path: Path) -> sqlite3.Connection:
+    db = connect(path)
+    try:
+        db.executescript(SCHEMA)
+    except sqlite3.Error:
+        with closing(db):
+            raise
+    return db

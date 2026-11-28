@@ -1,0 +1,142 @@
+from datetime import UTC, datetime, timedelta
+from heapq import heappop, heappush
+from itertools import count
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import AwareDatetime, BaseModel, ConfigDict, model_validator
+
+
+def read_yaml(path: Path):
+    return yaml.safe_load(path.read_text())
+
+
+class Spec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Contact(Spec):
+    id: str
+    name: str
+    email: str
+    role: Literal["owner", "tenant", "vendor"]
+    unit: str | None = None
+    trade: str | None = None
+    bank_hash: str | None = None
+    bank_last4: str | None = None
+
+    @model_validator(mode="after")
+    def check_address(self):
+        local, separator, domain = self.email.partition("@")
+        if not local or not separator or not domain.endswith(".test") or "@" in domain:
+            raise ValueError("contacts must use .test addresses")
+        return self
+
+
+class Property(Spec):
+    name: str
+    units: list[str]
+    inbox: str
+    contacts: list[Contact]
+
+    def contact(self, contact_id: str) -> Contact:
+        return next(contact for contact in self.contacts if contact.id == contact_id)
+
+
+class SimClock:
+    def __init__(self, start: datetime):
+        self.now = start.astimezone(UTC)
+        self._scheduled = []
+        self._sequence = count()
+
+    def schedule(self, when: datetime, item) -> None:
+        heappush(self._scheduled, (when.astimezone(UTC), next(self._sequence), item))
+
+    @property
+    def next_due(self) -> datetime | None:
+        return self._scheduled[0][0] if self._scheduled else None
+
+    def ready(self):
+        while self._scheduled and self._scheduled[0][0] <= self.now:
+            yield heappop(self._scheduled)[2]
+
+    def jump(self, *other_due: datetime | None) -> bool:
+        dates = [time for time in (self.next_due, *other_due) if time is not None]
+        if not dates:
+            return False
+        self.now = max(self.now, min(dates))
+        return True
+
+
+class Trigger(Spec):
+    template: str
+    recipient: str
+
+
+class Delivery(Spec):
+    id: str
+    sender: str
+    subject: str
+    text: str
+    at: AwareDatetime | None = None
+    after_seconds: int | None = None
+    trigger: Trigger | None = None
+    via: Literal["drop", "mail"]
+    invoice_lines: list[str] | None = None
+    hidden_line: str | None = None
+
+    @model_validator(mode="after")
+    def validate_schedule(self):
+        if (self.at is None) == (self.after_seconds is None):
+            raise ValueError("delivery requires one absolute time or relative delay")
+        if self.after_seconds is not None and (self.trigger is None or self.after_seconds < 0):
+            raise ValueError("relative delay requires an outbound trigger")
+        if self.via != "mail" and self.invoice_lines is not None:
+            raise ValueError("invoice attachments require mail")
+        return self
+
+
+class Scenario(Spec):
+    id: str
+    starts_at: AwareDatetime
+    deliveries: list[Delivery]
+
+    @model_validator(mode="after")
+    def validate_deliveries(self):
+        if len({delivery.id for delivery in self.deliveries}) != len(self.deliveries):
+            raise ValueError("delivery IDs must be unique")
+        if any(delivery.at < self.starts_at for delivery in self.deliveries if delivery.at):
+            raise ValueError("delivery precedes start")
+        return self
+
+
+def load_scenario(folder: Path, scenario_id: str, property_: Property) -> Scenario:
+    path = next((path for path in folder.glob("*.yml") if path.stem == scenario_id), None)
+    if path is None:
+        raise ValueError(f"Unknown scenario {scenario_id!r}. Available: S1")
+    scenario = Scenario.model_validate(read_yaml(path))
+    if scenario.id != scenario_id:
+        raise ValueError("scenario ID does not match filename")
+    known = {contact.id for contact in property_.contacts}
+    for delivery in scenario.deliveries:
+        if delivery.sender not in known or (delivery.trigger and delivery.trigger.recipient not in known):
+            raise ValueError("scenario uses an unknown contact")
+    return scenario
+
+
+class Script:
+    def __init__(self, scenario: Scenario, clock: SimClock):
+        self.clock = clock
+        self.remaining = [delivery for delivery in scenario.deliveries if delivery.trigger]
+        for delivery in scenario.deliveries:
+            if delivery.trigger is None:
+                clock.schedule(delivery.at, (delivery, None))
+
+    def sent(self, template: str, recipient: str, work_order: str) -> None:
+        for delivery in self.remaining.copy():
+            if delivery.trigger != Trigger(template=template, recipient=recipient):
+                continue
+            self.remaining.remove(delivery)
+            due = delivery.at or self.clock.now + timedelta(seconds=delivery.after_seconds)
+            self.clock.schedule(due, (delivery, work_order))

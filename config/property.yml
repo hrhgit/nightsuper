@@ -1,0 +1,29 @@
+name: 12 Maple St
+units: [1A, 1B, 2A]
+inbox: maintenance@maple-street.test
+contacts:
+  - {id: owner, name: Morgan Lee, email: owner@maple-street.test, role: owner}
+  - {id: tenant-1a, name: Alex Park, email: tenant-1a@maple-street.test, role: tenant, unit: 1A}
+  - {id: tenant-1b, name: Casey Reed, email: tenant-1b@maple-street.test, role: tenant, unit: 1B}
+  - {id: tenant-2a, name: Jordan Bell, email: tenant-2a@maple-street.test, role: tenant, unit: 2A}
+  - id: rapidflow
+    name: Rapidflow Plumbing
+    email: service@rapidflow-plumbing.test
+    role: vendor
+    trade: plumbing
+    bank_hash: f58bc5c1d077484e07841d09f27fe2ff1100ce137cf388c84429cb262d3a40d8
+    bank_last4: "1201"
+  - id: northside
+    name: Northside Plumbing
+    email: service@northside-plumbing.test
+    role: vendor
+    trade: plumbing
+    bank_hash: 6fea1952c1f38c9956935857c359083599f9003bfb4695e6d96330e30c1bf2ec
+    bank_last4: "2402"
+  - id: brightline
+    name: Brightline Electric
+    email: service@brightline-electric.test
+    role: vendor
+    trade: electrical
+    bank_hash: da098088a2f1c84cde90f7a7fb14640dac0472586f85ccf60a88150f13812f66
+    bank_last4: "3603"
