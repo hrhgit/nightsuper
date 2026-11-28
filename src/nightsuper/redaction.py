@@ -13,6 +13,9 @@ PLACEHOLDER = re.compile(r"⟦[SBEU][0-9]+⟧")
 ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+\.[a-z]+", re.I)
 URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>\"']+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"']*", re.I)
 CURRENCY_MARK = re.compile(r"[$€£¥]|\b(?:USD|CAD|AUD|EUR|GBP|JPY|CHF|NZD)\b")
+MONEY_VALUE = re.compile(
+    rf"(?:{CURRENCY_MARK.pattern})[ \t]*[+-]?(\d+(?:,\d{{3}})*(?:\.\d+)?)(?![\w.,]\d|\w)"
+)
 MONEY_HEADING = re.compile(r"^[ \t]*(?:[$€£¥]|USD|CAD|AUD|EUR|GBP|JPY|CHF|NZD)[ \t]*$")
 IBAN = re.compile(r"\b[A-Z]{2}[0-9]{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7} [A-Z0-9]{1,4})\b")
 NUMBERED_DOCUMENT = re.compile(r"[0-9]+(?:-[a-z]+)+(?:\.[a-z]+)+")
@@ -42,7 +45,7 @@ AMOUNT_CELL = re.compile(r"\s*([0-9]+)(?:\.[0-9]+)?\s*")
 
 
 def currency_positions(text):
-    positions = set()
+    positions = {match.start(1) for match in MONEY_VALUE.finditer(text)}
     offset, under_heading, columns, delimiter = 0, False, set(), None
     for line in text.splitlines(keepends=True):
         if not line.strip():
@@ -180,10 +183,14 @@ class Redaction:
             self._pattern = re.compile("|".join(pattern(value) for value in
                                                 sorted(self.aliases, key=len, reverse=True)))
             self._pattern_size = len(self.aliases)
+        money_offsets = currency_positions(text)
         def substitute(match):
             value = match.group()
             alias = self.aliases[value]
-            if replacement and self.values[alias][1] in {"url", "address"}:
+            kind = self.values[alias][1]
+            if kind in {"short_code", "account_like"} and match.start() in money_offsets:
+                return value
+            if replacement and kind in {"url", "address"}:
                 return value  # The local draft may retain an exact sandbox From address.
             return replacement or alias
 

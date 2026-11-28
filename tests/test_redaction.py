@@ -122,3 +122,12 @@ async def test_numbered_document_labels_remain_readable(tmp_path, filename):
         assert entries[0]["filename"] == filename
     finally:
         close(runner)
+
+
+def test_same_number_in_a_price_and_a_code_is_redacted_by_position():
+    source = "Replacement estimate: $12345678.00\nEntry code: 12345678"
+    redaction = Redaction()
+    redaction.collect(source)
+    result = redaction.replace_values(source)
+    assert "$12345678.00" in result
+    assert "Entry code: 12345678" not in result
