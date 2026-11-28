@@ -1,4 +1,4 @@
-> **Draft, written before kickoff (2026-11-27).** This describes the planned design; no code exists yet. Module names and defaults may change once the Trap Pack format is known. Anything not yet measured is marked `TBD`.
+> **Work in progress during Agentware 2026** (started 2026-11-27 18:00 UTC). Phases 1–2 are built: the sandbox, scenarios S1–S6, the policy engine, the fuzz run and the kill switch, all tested offline with a scripted planner. Live Claude runs, the web monitor, the Trap Pack, replay and the HPD evaluation are still to come, and every `TBD` is a number we will only write after measuring real runs.
 
 # AGENT.md
 
