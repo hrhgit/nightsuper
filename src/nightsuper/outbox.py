@@ -5,6 +5,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import uuid4
 
+from httpx import TimeoutException
+from niquests.exceptions import Timeout as CalendarTimeout
+
+
+SERVICE_TIMEOUTS = (TimeoutError, TimeoutException, CalendarTimeout)
+
 
 @dataclass(frozen=True)
 class Outbound:

@@ -12,6 +12,7 @@ from pydantic import FiniteFloat, model_validator
 from .budget import BudgetReached, ModelError
 from .filed_schedule import cited_time, matches_time, named_period, period_duration, relative_windows, time_option
 from .mail_structure import CLOCK, DATE, ISO_DATE_TIME, finding, inspect, money, time_display
+from .outbox import SERVICE_TIMEOUTS
 from .reader import account_fingerprint
 from .reader_checks import check
 from .redaction import ADDRESS, BANK_LINE, URL
@@ -865,7 +866,9 @@ async def meeting_fields(reading, times, slots, findings, source, now, calendar_
                         free = await calendar_free(start, end)
                         if any(left <= start < end <= right for left, right in free):
                             windows.append((start, end))
-            except (OSError, ValueError, TimeoutError):
+            except SERVICE_TIMEOUTS:
+                raise
+            except (OSError, ValueError):
                 return dict(proposed_times=[], conflicts=[],
                             reason="The owner's calendar could not be checked.")
             if windows:

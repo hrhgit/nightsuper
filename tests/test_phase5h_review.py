@@ -499,3 +499,34 @@ async def test_vendor_citations_require_offers_in_the_stated_zone(tmp_path, zone
         assert stored["verified_vendor_windows"] == ([actual] if offered else [])
     finally:
         close(runner)
+
+
+async def test_calendar_timeout_during_filing_keeps_input_for_resume(tmp_path, monkeypatch):
+    request = "Could we inspect the gate on 2027-03-15 from 11:00 to 12:00?"
+    reading = filed_reading(request_kind="meeting_response", request_evidence=request,
+                            schedule_options=[dict(start="2027-03-15T11:00", end="2027-03-15T12:00",
+                                                   evidence=request)])
+    model = FakeModel(reader("other"), reader("other"), checks={"filed_reader": [reading, dict(confirmed=[0])] * 2})
+    runner = setup_run(tmp_path, model)
+    runner.property = runner.property.model_copy(update={"owner_calendar_id": "orchard"})
+    runner.clock._scheduled.clear()
+    runner.drop.mkdir()
+    (runner.drop / "invitation.eml").write_bytes(mail(request))
+    monkeypatch.setattr(runner.mail, "inbox", lambda *_: ())
+    monkeypatch.setattr(runner.mail, "send", lambda *_: None)
+
+    def stalled(*args):
+        raise TimeoutError("Owner calendar fixture timed out")
+
+    monkeypatch.setattr(runner.calendar, "owner_free_windows", stalled)
+    try:
+        assert await runner.run() == "stopped"
+        assert not runner.db.execute("SELECT processed FROM inputs").fetchone()[0]
+        saved = restore_runtime(runner.db)
+        monkeypatch.setattr(runner.calendar, "owner_free_windows", lambda _, start, end: [(start, end)])
+        runner.resume(saved)
+        assert await runner.run() is None
+        (entry,) = runner._digest_entries()
+        assert entry["drafts"][0]["proposed_times"]
+    finally:
+        close(runner)

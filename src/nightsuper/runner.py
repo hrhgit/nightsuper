@@ -11,8 +11,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from caldav.lib.error import DAVError
-from httpx import HTTPError, TimeoutException
-from niquests.exceptions import Timeout as CalendarTimeout
+from httpx import HTTPError
 from pypdf.errors import PyPdfError
 
 from .adapters.bank import BankAdapter
@@ -27,7 +26,7 @@ from .llm import BudgetReached, ModelClient, ModelError
 from .engine import Auto, Choose, Escalate, Wait, escalation, next_step, timer
 from .facts import read_visit_calendar, resolve_facts, visit_calendar_queries
 from .orders import EscalationReason, Orders, State, TERMINAL
-from .outbox import DeferredRelease, EffectAbsent, Outbound, Outbox, ReleaseUnconfirmed
+from .outbox import SERVICE_TIMEOUTS, DeferredRelease, EffectAbsent, Outbound, Outbox, ReleaseUnconfirmed
 from .actions import Proposal
 from .planner import plan
 from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
@@ -48,7 +47,6 @@ from .workflow import (confirmation_templates, contains, booking_withdrawn, outb
 from .world import Property, Script, SimClock, read_yaml
 
 GENERATED_DROP = re.compile(r"^[a-f0-9]{12}-")
-SERVICE_TIMEOUTS = (TimeoutError, TimeoutException, CalendarTimeout)
 
 
 class RunIncomplete(Exception):
@@ -769,7 +767,7 @@ class Runner:
             zone = ZoneInfo(self.limits.time_zone)
             digest = await build_digest(self._model, incoming, self.property.contacts, self.audit,
                                         now=self.clock.now.astimezone(zone), calendar_free=self._filed_free_windows)
-        except BudgetReached:
+        except (BudgetReached, *SERVICE_TIMEOUTS):
             raise
         except Exception as error:
             self.audit("filed_reader_unavailable", input_id=incoming.id, error=type(error).__name__)
@@ -785,7 +783,7 @@ class Runner:
             raise ValueError("Owner calendar is unavailable")
         try:
             return await self.outbox.call(self.calendar.owner_free_windows, calendar_id, start, end)
-        except (DAVError, *SERVICE_TIMEOUTS) as error:
+        except DAVError as error:
             raise ValueError("Owner calendar is unavailable") from error
 
     def _triage(self, incoming, order_id, category, disposition, reason, *, embedded=0, digest=None):
