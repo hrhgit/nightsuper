@@ -55,7 +55,8 @@ class DuplicateCandidate:
     unit: str
     category: str
     opened_at: str
-    context: list[str]
+    context: Fact[list[str]]
+    hazard_flags: Fact[list[str]]
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,7 @@ class DuplicateReport:
     category: str
     received_at: str
     context: Fact[list[str]]
+    hazard_flags: Fact[list[str]]
     candidates: list[DuplicateCandidate]
 
 
@@ -101,10 +103,10 @@ class OrderFacts:
 
     def choice_context(self, purpose, fallback):
         """Only the facts germane to the choice cross into the model request."""
+        if purpose == "duplicate":
+            return {"report": asdict(self.duplicate_reports[0])}
         context = dict(unit=asdict(self.unit), category=asdict(self.category),
                        urgency=asdict(self.urgency))
-        if purpose == "duplicate":
-            context["report"] = asdict(self.duplicate_reports[0])
         if purpose == "tenant_update":
             context["reason_code"] = fallback
         return context
@@ -206,16 +208,19 @@ def resolve_facts(db, order, now, *, limits=None, calendar=None, hold=timedelta(
         candidates = []
         for target in eligible(db, review, now, limits.duplicate_window_seconds):
             row = db.execute("SELECT * FROM work_orders WHERE id=?", (target,)).fetchone()
-            areas = [area for record in db.execute(
+            reports = [field for record in db.execute(
                 "SELECT fields FROM inputs WHERE work_order=? AND fields IS NOT NULL ORDER BY id", (target,)
-            ) if (field := json.loads(record["fields"]))["message_kind"] == "repair_request"
-                for area in field.get("affected_areas", [])]
+            ) if (field := json.loads(record["fields"]))["message_kind"] == "repair_request"]
+            areas = sorted({area for report in reports for area in report.get("affected_areas", [])})
+            hazards = sorted({flag for report in reports for flag in report.get("hazard_flags", [])})
             candidates.append(DuplicateCandidate(target, row["unit"], row["category"], row["opened_at"],
-                                                 list(dict.fromkeys(areas))))
+                                                 Fact(areas, "reader"), Fact(hazards, "reader")))
         received = db.execute("SELECT received_at FROM inputs WHERE id=?", (review["input_id"],)).fetchone()[0]
+        incoming = json.loads(review["fields"])
         duplicates.append(DuplicateReport(
             review["input_id"], review["unit"], review["category"], received,
-            Fact(json.loads(review["fields"]).get("affected_areas", []), "reader"), candidates,
+            Fact(incoming.get("affected_areas", []), "reader"),
+            Fact(incoming.get("hazard_flags", []), "reader"), candidates,
         ))
     return OrderFacts(
         id=identifier, unit=Fact(order["unit"], "code_verified"),

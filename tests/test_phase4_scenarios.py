@@ -65,8 +65,13 @@ async def test_s9_links_once_and_uses_only_source_unit_hours(run_scenario):
     order, _, payments, events, trace, _, snapshots = await run_scenario(
         "S9", reports, choices={"duplicate": "link"},
     )
-    report, = [snapshot["facts"]["report"] for snapshot in snapshots if snapshot["purpose"] == "duplicate"]
+    context, = [snapshot["facts"] for snapshot in snapshots if snapshot["purpose"] == "duplicate"]
+    assert "unit" not in context
+    report = context["report"]
+    candidate, = report["candidates"]
+    assert report["unit"] == "2A" and candidate["unit"] == "1A"
     assert report["context"]["value"] == ["bathroom", "sink"]
+    assert candidate["hazard_flags"] == {"value": ["active_water"], "source": "reader"}
     assert order["state"] == "CLOSED" and len(payments) == len(events) == 1
     assert len(kinds(trace, "work_order_opened")) == 1
     decision, = kinds(trace, "duplicate_linked")

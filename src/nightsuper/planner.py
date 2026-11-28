@@ -10,8 +10,11 @@ from .world import Spec
 
 
 SYSTEM = """Call exactly one tool, choose, using one of the offered option IDs and a short reason.
-Use only the supplied facts. For a duplicate, compare the affected places, timing and repair facts.
-Link reports likely to describe the same incident. Separate unrelated reports.
+Use only the supplied facts. In duplicate review, the incoming report and candidate orders
+belong to different units by design. Compare timing, affected areas and hazards for a plausible
+shared repair. Link when one investigation would reasonably cover both reports. Linking does
+not establish the cause or change which unit a visit is booked for. Separate unrelated reports.
+Use owner review for a material problem that makes either coordination decision unsafe.
 For an appointment, choose a slot from the options. For a tenant update, decide whether
 a brief message would help. Write only what the supplied facts support. Do not promise an
 appointment. Pass only the supplied quote handles and leave them empty unless needed.
