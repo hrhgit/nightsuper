@@ -58,6 +58,8 @@ def cited_time(value, excerpt, now, *, period=False):
         if parsed_day not in found:
             return None
     if not clock:
+        if parsed_day is None:
+            return None
         if period:
             return datetime.combine(parsed_day, time(), named_zone(excerpt) or now.tzinfo)
         return parsed_day

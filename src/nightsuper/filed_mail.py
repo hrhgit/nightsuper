@@ -342,9 +342,34 @@ def time_format(value):
     return bool(match and CLOCK.fullmatch(match[2]))
 
 
+def schedule_citations(reading, source):
+    """Restore line wrapping in scheduling citations before checking or recording them."""
+    def excerpt(text):
+        if not text or text in source:
+            return text
+        words = text.split()
+        if not words:
+            return text
+        pattern = r"\s+".join(re.escape(word) for word in words)
+        match = re.search(pattern, source)
+        return match.group() if match else text
+
+    def with_evidence(item):
+        return item.model_copy(update={"evidence": excerpt(item.evidence)})
+
+    return reading.model_copy(update=dict(
+        request_evidence=excerpt(reading.request_evidence),
+        request_period=with_evidence(reading.request_period) if reading.request_period else None,
+        schedule_options=[with_evidence(item) for item in reading.schedule_options],
+        times=[with_evidence(item) for item in reading.times],
+    ))
+
+
 def record_reading(response, content, safe_text):
     """Record safe prose and source offsets instead of model-written excerpts."""
     parsed = FiledReading.model_validate_json(response)
+    if parsed.request_kind == "meeting_response" or content.get("calendar_attachment"):
+        parsed = schedule_citations(parsed, reading_source(content))
     source = evidence_source(content)
     guard = CopyGuard(reading_source(content), safe_text=safe_text)
     fields = parsed.model_dump()
@@ -902,6 +927,8 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
     context = dict(tables=[table.for_reader(index, sanitize) for index, table in enumerate(tables, 1)])
     reading = await check(client, ROLE, FiledReading, PROMPT, **visible, **context)
     source = reading_source(visible)
+    if reading.request_kind == "meeting_response" or calendar_present:
+        reading = schedule_citations(reading, source)
     def rejected(field, reasons):
         audit("filed_reading_filtered", input_id=incoming.id, field=field, reasons=reasons)
     raw_source = source_text(decoded.subject, incoming.text)

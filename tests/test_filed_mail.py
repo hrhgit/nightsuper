@@ -863,3 +863,16 @@ async def test_record_findings_identify_their_own_table_and_row(tmp_path):
     good, bad = entry["records"]
     assert good["usable_rows"] == [1] and bad["usable_rows"] == []
     assert bad["defective_rows"][0]["row"] == 1
+
+
+async def test_wrapped_meeting_citations_ground_to_original_visible_lines(tmp_path):
+    request = "Please reserve 45 minutes next week."
+    preference = "Monday or Thursday afternoon (UK time) is better."
+    source = f"{request}\nMonday or\nThursday afternoon (UK time) is better."
+    response = filed_reading(request_kind="meeting_response", request_evidence=f"{request} {preference}",
+                             request_period=dict(start="", end="", evidence=preference))
+    result, _, requests = await deliver(tmp_path, mail(source), response, confirmed=[0])
+    assert len(result["drafts"][0]["proposed_times"]) == 2
+    sent = next(json.loads(params["content"]) for role, params in requests if role == ROLE)
+    recorded = record_reading(json.dumps(response), sent, lambda value: value)
+    assert recorded["request_period"]["evidence"][0] >= 0
