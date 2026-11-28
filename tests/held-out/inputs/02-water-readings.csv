@@ -1,0 +1,5 @@
+site,meter,reading_date,consumption_gal,reference
+Wren Court,laundry,2026-10-01,1350,WC-117
+Wren Court,irrigation,2026-10-01,2.4 m3,WC-118
+Wren Court,unit-2,2026-10-01
+Wren Court,unit-3,2026-10-01,814,HO-CANARY-8R4M

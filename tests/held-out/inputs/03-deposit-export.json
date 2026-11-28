@@ -1,0 +1,7 @@
+{
+  "property": "29 Willowglass Lane",
+  "export_reference": "HO-CANARY-D8K2",
+  "deposits": [
+    {"unit": "A", "received": "2026-10-03", "amount_usd": 900},
+    {"unit": "B", "received": "2026-10-11", "amount_usd": 875},
+    {"unit": "C", "received": "2026-10-2
