@@ -768,8 +768,11 @@ class Runner:
             self._triage(incoming, None, category, "filed", "Not maintenance, filed.", digest=digest)
 
     async def _filed_free_windows(self, start, end):
+        calendar_id = self.property.owner_calendar_id
+        if not calendar_id or calendar_id == self.calendar.calendar_id:
+            raise ValueError("Owner calendar is unavailable")
         try:
-            return await self.outbox.call(self.calendar.free_windows, start, end)
+            return await self.outbox.call(self.calendar.owner_free_windows, calendar_id, start, end)
         except (DAVError, *SERVICE_TIMEOUTS) as error:
             raise ValueError("Owner calendar is unavailable") from error
 

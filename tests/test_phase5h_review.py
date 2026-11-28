@@ -211,3 +211,37 @@ def test_owner_mailbox_label_does_not_claim_identity(tmp_path):
         assert received.flags == ("unknown_sender",)
     finally:
         close(runner)
+
+
+@pytest.mark.parametrize("configured", [False, True])
+async def test_invitation_reads_only_configured_owner_calendar(tmp_path, monkeypatch, configured):
+    review = "Could we discuss the ramp on May 19, 2027 from 14:00 to 15:00?"
+    reading = filed_reading(request_kind="meeting_response", request_evidence=review,
+        schedule_options=[dict(start="2027-05-19T14:00", end="2027-05-19T15:00", evidence=review)])
+    model = FakeModel(reader("other"), checks={
+        "filed_reader": [reading, dict(confirmed=[0], summary_supported=True)]})
+    runner = setup_run(tmp_path, model)
+    calls = []
+    try:
+        runner.property = runner.property.model_copy(update={"owner_calendar_id": "orchard-appointments" if configured else None})
+        class OwnerEvents:
+            def search(self, **kwargs):
+                calls.append(("search", kwargs["start"], kwargs["end"]))
+                return []
+        monkeypatch.setattr(runner.calendar.client, "calendar", lambda **kwargs: (
+            calls.append(("calendar", kwargs["url"])) or OwnerEvents()))
+        monkeypatch.setattr(runner.calendar, "prepare", lambda: pytest.fail("Calendar write"))
+        monkeypatch.setattr(runner.calendar.calendar, "search", lambda **kw: (
+            calls.append(("maintenance", kw)) or []))
+        await runner._intake(mail(review), ".eml", "email")
+        entry, = runner._digest_entries()
+        draft, = entry["drafts"]
+        if configured:
+            assert draft["proposed_times"]
+            assert [(item[0]) for item in calls] == ["calendar", "search"]
+            assert calls[0][1].endswith("/orchard-appointments/")
+        else:
+            assert not calls and not draft["proposed_times"]
+            assert "owner's calendar could not be checked" in draft["reason"]
+    finally:
+        close(runner)

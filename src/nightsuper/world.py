@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import AwareDatetime, BaseModel, ConfigDict, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 
 def read_yaml(path: Path):
@@ -40,6 +40,7 @@ class Property(Spec):
     units: list[str]
     inbox: str
     contacts: list[Contact]
+    owner_calendar_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
 
     def contact(self, contact_id: str) -> Contact:
         return next(contact for contact in self.contacts if contact.id == contact_id)

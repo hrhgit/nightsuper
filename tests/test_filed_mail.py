@@ -770,11 +770,14 @@ async def test_filed_calendar_read_never_creates_collection(tmp_path, monkeypatc
         def create():
             pytest.fail("read-only availability check created a calendar")
 
+        runner.property = runner.property.model_copy(update={"owner_calendar_id": "orchard-calendar"})
         monkeypatch.setattr(runner.calendar.calendar, "search", missing)
+        monkeypatch.setattr(runner.calendar.client, "calendar", lambda **_: runner.calendar.calendar)
         monkeypatch.setattr(runner.calendar, "prepare", create)
         start = runner.clock.now + timedelta(days=1)
         end = start + timedelta(hours=1)
-        assert await runner._filed_free_windows(start, end) == [(start, end)]
+        with pytest.raises(ValueError, match="Owner calendar is unavailable"):
+            await runner._filed_free_windows(start, end)
     finally:
         close(runner)
 

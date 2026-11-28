@@ -34,8 +34,18 @@ class CalendarAdapter:
             return []
 
     def free_windows(self, start: datetime, end: datetime, *, exclude_uid=None):
+        events = self._search(start, end, expand=True)
+        return self._free_windows(events, start, end, exclude_uid=exclude_uid)
+
+    def owner_free_windows(self, calendar_id, start, end):
+        owner_calendar = self.client.calendar(url=f"http://radicale:5232/maintenance/{calendar_id}/")
+        events = owner_calendar.search(start=start, end=end, event=True, expand=True)
+        return self._free_windows(events, start, end)
+
+    @staticmethod
+    def _free_windows(events, start, end, *, exclude_uid=None):
         busy = []
-        for item in self._search(start, end, expand=True):
+        for item in events:
             event = item.icalendar_component
             if str(event["UID"]) == exclude_uid:
                 continue
