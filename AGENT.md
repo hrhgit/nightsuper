@@ -33,7 +33,7 @@ Intake watches the property inbox and an `inbox/` drop folder, which takes trans
 
 ### Reader model
 
-The reader gets one input at a time and returns one JSON object in the schema for the sender’s role, enforced with structured outputs. It has no tools. Whatever it returns, the only result is a row of typed fields.
+The reader gets one input at a time and returns one JSON object in the schema for the sender’s role, enforced with structured outputs. It has no tools. Whatever it returns, the only result is a row of typed fields. Code retries malformed output once. An unknown repair category or a quote or invoice without an amount is recorded as needing clarification.
 
 | Field | Type | Notes |
 |---|---|---|
