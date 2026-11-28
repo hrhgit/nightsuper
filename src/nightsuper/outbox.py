@@ -17,6 +17,7 @@ class Outbound:
 @dataclass(frozen=True)
 class DeferredRelease:
     until: datetime
+    rule: str = "R5"
 
 
 class ReleaseUnconfirmed(Exception):
@@ -125,7 +126,7 @@ class Outbox:
                     with self.db:
                         self.db.execute("UPDATE outbox SET status='queued',release_at=? WHERE id=?",
                                         (result.until.isoformat(), item.id))
-                    self._audit(item, "outbox_held", rule_ids=["R5"], release_at=result.until.isoformat())
+                    self._audit(item, "outbox_held", rule_ids=[result.rule], release_at=result.until.isoformat())
                     continue
                 self._sent(item, result)
                 yield item, result

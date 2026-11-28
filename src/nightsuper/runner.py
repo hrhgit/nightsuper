@@ -26,7 +26,7 @@ from .outbox import DeferredRelease, EffectAbsent, Outbound, Outbox, ReleaseUnco
 from .actions import Proposal
 from .planner import plan
 from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
-                     quiet_release, system_mail_release)
+                     mail_capacity_release, quiet_release, system_mail_release)
 from .reader import ReaderBudgetReached, ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
 from .rules import (
@@ -1048,10 +1048,14 @@ class Runner:
                     raise ValueError("Life-safety recipient or order no longer matches")
                 return await self._send(item, contact, f"Maintenance {item.work_order}",
                                         self.safety_texts[data["safety_template"]], "life_safety", settling)
-            if not settling and contact.role == "tenant" and self.orders.get(item.work_order)["urgency"] == "non_emergency":
-                release = quiet_release(now, self.limits)
-                if release > now:
-                    return DeferredRelease(release)
+            if not settling and item.work_order:
+                order = self.orders.get(item.work_order)
+                tenant_quiet = contact.role == "tenant" and order["urgency"] == "non_emergency"
+                release = quiet_release(now, self.limits) if tenant_quiet else now
+                next_release = mail_capacity_release(outbounds(self.db, item.work_order), order, release,
+                                                     self.limits, tenant_quiet=tenant_quiet)
+                if next_release > now:
+                    return DeferredRelease(next_release, "R4" if next_release > release else "R5")
             return await self._send(item, contact,
                                     data["subject"], data["text"], data["template"], settling)
         order_id = item.work_order
@@ -1148,7 +1152,7 @@ class Runner:
                        denial=denial, explanation=explanation)
             raise ValueError("Action no longer passes policy")
         if verdict.release_at > now:
-            return DeferredRelease(verdict.release_at)
+            return DeferredRelease(verdict.release_at, verdict.hold_rule)
         return None
 
     def _calendar_available(self, checks):

@@ -56,6 +56,7 @@ class Verdict:
     deny: str | None = None
     explanation: str | None = None
     release_at: datetime | None = None
+    hold_rule: str = "R5"
 
 
 ACTIVE = {State.TRIAGED, State.DISPATCHED, State.SCHEDULED, State.DONE_REPORTED,
@@ -306,7 +307,10 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
                 or any(item["action"] == name for item in history)):
             return denied("R3", f"Invoice is not payable ({reason or 'state, status, or existing request'}).")
 
-    if isinstance(action, Message) and action.recipient_role == "tenant" and order["urgency"] == "non_emergency":
+    tenant_quiet = (isinstance(action, Message) and action.recipient_role == "tenant"
+                    and order["urgency"] == "non_emergency")
+    hold_rule = "R5"
+    if tenant_quiet:
         rules.append("R5")
         release = quiet_release(release, limits)
 
@@ -338,7 +342,11 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             if contacts and release < datetime.fromisoformat(contacts[-1]["at"]) + timedelta(
                     seconds=limits.vendor_response_seconds):
                 return denied("R4", "The current vendor's response window is still open.")
-        if len(mail_conflicts(history, order, release)) >= limits.hourly_mail_cap:
+        if releasing_id is not None:
+            next_release = mail_capacity_release(sent, order, release, limits, tenant_quiet=tenant_quiet)
+            if next_release > release:
+                release, hold_rule = next_release, "R4"
+        elif len(mail_conflicts(history, order, release)) >= limits.hourly_mail_cap:
             return denied("R4", "The order has reached its hourly mail cap.")
 
     if isinstance(action, (ProposeTimes, BookVisit)) or confirm_slot:
@@ -388,7 +396,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
         if action.body and "sent by an ai assistant" in action.body.casefold():
             return denied("R8", "The disclosure footer is added by code.")
 
-    return Verdict(action, tuple(rules), release_at=release)
+    return Verdict(action, tuple(rules), release_at=release, hold_rule=hold_rule)
 
 
 def disclose(body: str, property_name: str) -> str:

@@ -397,3 +397,25 @@ async def test_completed_reschedule_can_be_invoiced_after_new_tenant_availabilit
     await ingest(runner, identifier, "I am available next week for another visit.")
     await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
     assert tuple(runner.db.execute("SELECT status,hold_reason FROM invoices").fetchone()) == ("verified", None)
+
+
+@pytest.mark.parametrize("action", ["message", "system_mail"])
+async def test_late_release_waits_for_current_mail_capacity(make_runner, action):
+    runner = make_runner()
+    identifier = open_order(runner)
+    runner.db.execute("UPDATE work_orders SET urgency='emergency' WHERE id=?", (identifier,))
+    runner.limits = runner.limits.model_copy(update={"hourly_mail_cap": 1})
+    due = runner.clock.now + runner.outbox.hold
+    payload = (dict(recipient_role="tenant", recipient_id="tenant-2a", template="acknowledgement",
+                    body=None, handles=[], slot=None) if action == "message" else
+               dict(recipient_id="owner", template="owner_review", subject="Repair", text="Review requested."))
+    key = runner.outbox.queue(runner.clock.now, identifier, action, payload)
+    sent_at = due + timedelta(hours=1)
+    with runner.db:
+        runner.db.execute("INSERT INTO outbox VALUES ('prior', ?, 'system_mail', ?, ?, 'sent')",
+                          (identifier, json.dumps(dict(recipient_id="owner", template="other")), sent_at.isoformat()))
+    runner.clock.now = sent_at + timedelta(seconds=1)
+    await runner._release_due()
+    assert runner.db.execute("SELECT status FROM outbox WHERE id=?", (key,)).fetchone()[0] == "queued"
+    assert runner.outbox.next_due() == sent_at + timedelta(hours=1)
+    assert not runner.mail.sent
