@@ -51,15 +51,17 @@ def test_email_html_and_calendar_are_intake_only():
     assert set(result.flags) == {"calendar_attachment", "hidden_content"}
 
 
-def test_owner_and_domain_impersonation_has_no_sender_authority(tmp_path):
+@pytest.mark.parametrize(("address", "domain_resembles_contact"), [
+    ("Owner <stranger@new.test>", False), ("billing@orchrd.test", True),
+])
+def test_unknown_sender_domain_check_gives_no_sender_authority(tmp_path, address, domain_resembles_contact):
     db = create_store(tmp_path / "state.sqlite")
     db.execute("INSERT INTO contacts(id,name,email,role) VALUES "
                "('owner','Owner','owner@orchard.test','owner')")
-    for address in ["Owner <stranger@new.test>", "billing@orchrd.test"]:
-        received = receive(db, tmp_path / "raw", f"From: {address}\n\nText".encode(),
-                           ".txt", "drop", datetime.now(UTC))
-        assert received.sender is None
-        assert "possible_impersonation" in received.flags
+    received = receive(db, tmp_path / "raw", f"From: {address}\n\nText".encode(),
+                       ".txt", "drop", datetime.now(UTC))
+    assert received.sender is None
+    assert ("possible_impersonation" in received.flags) == domain_resembles_contact
 
 
 async def test_unknown_and_known_nonmaintenance_are_filed_without_outbox(tmp_path):

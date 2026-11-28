@@ -262,13 +262,10 @@ def decode(raw: bytes, suffix: str) -> Decoded:
                    tuple(parts), tuple(issues), tuple(metadata))
 
 
-def resembles_contact(decoded, contacts):
-    local, _, domain = decoded.address.casefold().partition("@")
-    for contact in contacts:
-        role, name, email = contact
-        trusted = email.casefold().split("@")[1]
-        if role == "owner" and (local == "owner" or decoded.name.casefold() in {name.casefold(), "owner"}):
-            return True
+def resembles_contact_domain(decoded, contacts):
+    domain = decoded.address.rpartition("@")[2].casefold()
+    for (email,) in contacts:
+        trusted = email.rpartition("@")[2].casefold()
         if domain and (domain == trusted or domain.endswith("." + trusted)
                        or SequenceMatcher(None, domain, trusted).ratio() >= .88):
             return True
@@ -304,7 +301,7 @@ def receive(db: sqlite3.Connection, root: Path, raw: bytes, suffix: str,
     flags = set(parsed.flags)
     if sender is None:
         flags.add("unknown_sender")
-        if resembles_contact(parsed, db.execute("SELECT role, name, email FROM contacts")):
+        if resembles_contact_domain(parsed, db.execute("SELECT email FROM contacts")):
             flags.add("possible_impersonation")
     source = f"{channel}:{sender['id'] if sender else 'unknown'}"
     with db:

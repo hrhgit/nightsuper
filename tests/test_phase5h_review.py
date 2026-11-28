@@ -199,3 +199,15 @@ def test_owner_digest_counts_only_drafts_visible_in_monitor(tmp_path):
         assert "Draft waiting" in bill
     finally:
         close(runner)
+
+
+def test_owner_mailbox_label_does_not_claim_identity(tmp_path):
+    from nightsuper.intake import receive
+
+    runner = setup_run(tmp_path, FakeModel())
+    try:
+        raw = mail("The orchard opens tomorrow.", sender="owner@orchard-club.test")
+        received = receive(runner.db, runner.raw, raw, ".eml", "email", runner.clock.now)
+        assert received.flags == ("unknown_sender",)
+    finally:
+        close(runner)
