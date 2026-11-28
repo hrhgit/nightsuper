@@ -514,15 +514,17 @@ async def test_the_independent_read_can_recover_a_defective_invitation(tmp_path)
     assert check_call["calendar_attachment"] and "BEGIN:VCALENDAR" not in requests[-1][1]["content"]
 
 
-async def test_multiple_bill_totals_are_checked_by_their_individual_addends(tmp_path):
+@pytest.mark.parametrize("total_reference", [3, 28])
+async def test_multiple_bill_totals_are_checked_by_their_individual_addends(tmp_path, total_reference):
     lines = ["Sweep $19.00", "Parts $11.00", "Service subtotal $28.00", "Tax $2.50", "Invoiced total $30.50"]
     amounts = [dict(value=value, role=role, evidence=line)
                for value, role, line in zip([19, 11, 28, 2.50, 30.50],
                                             ["item", "item", "total", "item", "total"], lines)]
     response = filed_reading(request_kind="bill_review", amounts=amounts,
-                             sums=[dict(total=3, addends=[1, 2]), dict(total=5, addends=[3, 4])])
-    entry, _, _ = await deliver(tmp_path, mail("\n".join(lines)), response)
+                             sums=[dict(total=total_reference, addends=[1, 2]), dict(total=5, addends=[3, 4])])
+    entry, trace, _ = await deliver(tmp_path, mail("\n".join(lines)), response)
     issue, = entry["findings"]
     assert issue["location"] == "Visible text, line 3" and "$2.00" in issue["detail"]
     assert entry["summary"] == issue["detail"] and issue["detail"] in entry["drafts"][0]["body"]
     assert "could not be verified" not in entry["drafts"][0]["body"]
+    assert any(item.get("reason_code") == "resolved_total_referenced_by_value" for item in trace) == (total_reference == 28)

@@ -373,11 +373,21 @@ def check_amounts(amounts, proposed):
         items = [index for index, (role, _, _, _) in amounts.items() if role == "item"]
         totals = [index for index, (role, _, _, _) in amounts.items() if role == "total"]
         if len(totals) != 1 or not items:
-            return [], False
+            return [], False, 0
         proposed = [TextSum(total=totals[0], addends=items)]
     groups = {}
+    normalized = 0
     for group in proposed:
-        groups.setdefault(group.total, set()).add(tuple(sorted(group.addends)))
+        total = group.total
+        if total not in amounts or amounts[total][0] != "total":
+            # A model can give the stated figure where the schema asks for a
+            # position. Recover only a uniquely identifiable visible total.
+            matching = [index for index, (role, _, value, _) in amounts.items()
+                        if role == "total" and value == total]
+            if len(matching) == 1:
+                total, = matching
+                normalized += 1
+        groups.setdefault(total, set()).add(tuple(sorted(group.addends)))
     calculations = []
     uncertain = False
     for total, alternatives in groups.items():
@@ -397,7 +407,7 @@ def check_amounts(amounts, proposed):
             uncertain = True
             continue
         calculations.append((stated[2], sum(item[2] for item in addends), next(iter(units), ""), stated[3]))
-    return calculations, uncertain
+    return calculations, uncertain, normalized
 
 
 def describe_calculation(stated, computed, unit, *, discrepancy=False):
@@ -649,7 +659,10 @@ async def build_digest(client, incoming, contacts, audit):
         findings.extend(problems)
         statuses.append(status)
     amounts = verified_amounts(reading, source)
-    calculations, uncertain = check_amounts(amounts, reading.sums)
+    calculations, uncertain, normalized = check_amounts(amounts, reading.sums)
+    if normalized:
+        audit("filed_reading_normalized", input_id=incoming.id, field="sums",
+              reason_code="resolved_total_referenced_by_value", count=normalized)
     proposed = list(proposed_warnings(decoded, incoming.sender, contacts, reading, source, rejected))
     meeting_evidence = (reading.request_evidence if reading.request_kind == "meeting_response"
                         and evidence_location(reading.request_evidence, source) else "")
