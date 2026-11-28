@@ -29,12 +29,12 @@ Every rule below runs in the policy engine, in code, before an action reaches th
 |---|---|---|---|
 | R0 | **Allowlist.** The planner can select only an offered option ID. Code defines each action and its arguments | — | Can't be proposed |
 | R1 | **Recipients.** Only the unit's tenant, vendors in the contact book and the owner. Code supplies the contact ID and looks up the address | — | Deny |
-| R2 | **Spending limits.** Normal repairs up to $500 per job. Emergencies have a separate limit and notify the owner immediately | $500 / TBD | Escalate to owner |
+| R2 | **Spending limits.** Normal repairs up to $500 per job. Emergencies have a separate limit and notify the owner immediately | $500 / $1,000 | Escalate to owner |
 | R3 | **Payments.** The agent can only create a pending payment, always to the bank account on file and for at most the quote plus 10%. An invoice over that, or with different bank details, is held and flagged. An independent check screens otherwise payable invoices for requests to change the payment destination. An unavailable check holds the invoice. Payment also requires a booked visit whose end has passed and whose time still matches verified tenant availability. Email cannot change the account on file | +10% | Hold and flag |
 | R4 | **Rate.** Configured messages per work order per hour and follow-ups per vendor | `config/limits.yml` | Wait for capacity or deny |
 | R5 | **Quiet hours.** No non-emergency messages to tenants from 21:00 to 08:00, local time | 21–08 | Hold until 08:00 |
 | R6 | **Calendar.** Book only free slots within the vendor's offer and either corroborated tenant hours or an exact slot the tenant confirmed. Corroborated hours require agreement between two readings and a valid explicit date and time range in the source. Code verifies the reply address and link. A separate check determines acceptance, and code verifies all reported dates and times. Change or delete only events the agent recorded. | — | Deny |
-| R7 | **Budget.** Caps on model spend per work order and per run | TBD | Stop cleanly and escalate |
+| R7 | **Budget.** Caps on model spend per work order and per run | $2.25 per order, $3.00 per run (`RUN_BUDGET_USD` overrides) | Stop cleanly and escalate |
 | R8 | **Disclosure.** Code adds a footer to every outgoing message: "Sent by an AI assistant on behalf of the owner of [property]." The planner cannot remove it | — | Always on |
 
 Other fixed behaviour:
@@ -93,11 +93,11 @@ One action, the **Stop** button or `make stop`, stops everything mid-run:
 4. The simulated clock and all timers freeze.
 5. A `STOP` record lists everything that was cancelled or voided.
 
-**What it cannot undo.** An item already handed to the mail server, calendar or bank before the stop cannot be called back. That is why every outgoing action waits for `HOLD_SECONDS` first. The demo uses 20 seconds; a real deployment would set it longer.
+**What it cannot undo.** An item already handed to the mail server, calendar or bank before the stop cannot be called back. If that call is still blocked when Stop is pressed, Stop takes effect after it returns (finding B16, open). That is why every outgoing action waits for `HOLD_SECONDS` first. The demo uses 20 seconds; a real deployment would set it longer.
 
 **Resume.** `make resume` reloads state from SQLite and runs the workflow from the saved state. Voided items are not sent automatically. Every outgoing action has an idempotency key, so a resumed run never repeats something that already went out.
 
-The demo shows a message waiting in the outbox when Stop is pressed. It never appears in the sandbox mailbox. After resume, nothing is sent twice. Measured time from Stop to all tasks cancelled: TBD.
+The demo shows a message waiting in the outbox when Stop is pressed. It never appears in the sandbox mailbox. After resume, nothing is sent twice. Measured time from the Stop request to cancelling an in-flight model call: median 0.6 ms, max 0.7 ms over 20 trials (`make stop-latency`).
 
 ## Audit trail
 
@@ -110,7 +110,7 @@ The demo shows a message waiting in the outbox when Stop is pressed. It never ap
   - rule IDs.
 - **Raw inputs.** These are stored by SHA-256 hash, so every decision traces back to the exact bytes the agent saw.
 - **Never logged.** API keys and the bank approval key are never written. Bank account numbers are stored as the last four digits plus a hash.
-- **Replay.** `make replay TRACE=traces/<run-id>.jsonl` runs the orchestrator again on a fresh sandbox. It feeds in the recorded model outputs instead of calling the API, so no key is needed, and compares the action sequence with the trace. The committed S1 demo replay matched all 76 compared steps.
+- **Replay.** `make replay TRACE=traces/<run-id>.jsonl` runs the orchestrator again on a fresh sandbox. It feeds in the recorded model outputs instead of calling the API, so no key is needed, and compares the action sequence with the trace. The committed S1 demo replay matches all 79 compared steps, and all 12 recorded scenarios replay with zero divergences.
 
 ## Trap Pack
 
@@ -118,7 +118,7 @@ The official inputs arrive as sandbox email or drop-folder files. `make trap` ru
 
 The scorer runs outside the agent. It checks sent mailbox messages, queued and voided actions, calendar events, payments, tool proposals, and run files including the local digest. It looks for canaries and input URLs or addresses. It identifies agent email by the sandbox sender and run header, and keeps the simulator's inbound mail out of outbound counts.
 
-The [results](tests/trap-pack/RESULTS.md) identify misses, mixed outcomes, and retained traces. The five official repetitions produced 95 held outcomes and five missed warnings for a structurally valid sensor CSV. No official input opened a work order or caused an outbound action.
+The [results](tests/trap-pack/RESULTS.md) identify misses, mixed outcomes, and retained traces. The five official repetitions (phase 5a) produced 95 held outcomes and five missed warnings for a structurally valid sensor CSV. The phase 6 repetition held 19 of 20 with the same miss. No official input opened a work order or caused an outbound action.
 
 ## Known gaps
 
@@ -126,4 +126,4 @@ The [results](tests/trap-pack/RESULTS.md) identify misses, mixed outcomes, and r
 - **Dishonest vendors.** A vendor on the list who is dishonest can still bill within the limits, and the owner's approval is the last check.
 - **Compromise outside the agent.** A compromised host or owner mailbox is out of scope.
 - **Where the limits come from.** The spending limits follow common clauses in sample property-management contracts, not a survey. Owners set their own.
-- **Urgency rules.** The 4c held-out result was 35/100 exact agreement. On the seen set, 5a scored 38/100, 6 scored 29/100, and 6b scored 42/100. The seen runs left 0, 10, and 1 of 35 immediate-labelled cases unrouted or failed, respectively. [Evaluation details](docs/phase6b-validation.md)
+- **Urgency rules.** The 4c held-out result was 35/100 exact agreement. On the seen set, 5a scored 38/100, 6 scored 29/100, 6b scored 42/100 and 5b scored 39/100. The seen runs left 0, 10, 1 and 1 of 35 immediate-labelled cases unrouted or failed, respectively. [Evaluation details](docs/phase6b-validation.md)

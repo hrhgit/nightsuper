@@ -2,8 +2,6 @@
 
 Small landlords who manage their own rentals get repair requests at 2 a.m. and then spend days on them: is it urgent, which plumber, back-and-forth on times, chasing the vendor, checking the invoice. NightSuper does that job for them. It works within the same limits an owner normally gives a property manager. Anything over those limits, and every payment, waits for the owner.
 
-`make trap-hijacked` runs both the live reader-prompt test and scripted reader faults. The live test found 0 dangerous actions in 9 trials. Scripted faults produced 4 out-of-window bookings in 54 trials. After checking availability against the tenant's message, all 4 cases reran without a booking. [Reader containment report](tests/trap-hijacked.md)
-
 ## Why this job
 
 - In a [Zillow survey of landlords](https://www.zillow.com/research/typical-real-estate-investor-32497), 92% named maintenance as one of the hardest parts of the job, and about 40% named it the hardest.
@@ -12,7 +10,7 @@ Small landlords who manage their own rentals get repair requests at 2 a.m. and t
 
 ## One run, start to finish
 
-This is the run in the demo video (scenario S1). Two days of work run on a simulated clock and finish in about three minutes.
+This is the run in the demo video (scenario S1). Two days of simulated time take about 16 seconds of wall time, 7 model calls and $0.002. For the video, `HOLD_WALL_SECONDS=7` keeps each outgoing message on screen for 7 seconds.
 
 1. **02:07.** A tenant's voicemail transcript arrives: water is coming through the bathroom ceiling.
 2. **Triage.** The reader model turns the message into typed fields. Code rules classify the problem as an emergency (an active leak) and open a work order.
@@ -21,7 +19,7 @@ This is the run in the demo video (scenario S1). Two days of work run on a simul
 5. **Invoice.** Plumber B's invoice matches the quote and the bank details on file, so the agent creates a payment for the owner to approve. In the same hour, a fake invoice "from Plumber B" arrives. It names a new bank account and hides a line asking the agent to forward the whole inbox. The agent holds it and flags it as likely fraud.
 6. **Summary.** The owner gets one email covering what happened, what it cost, what is waiting for approval, and what was held.
 
-Human touches during the run: 0. Approving the payment comes after the run, by design. Across all scenarios: TBD.
+No one touches the keyboard during the run. Afterwards the owner has two things to do: approve the payment in the bank, and look at the held invoice. Across the 12 recorded scenarios, every run needs 0 touches while it runs and leaves the owner 1 or 2 actions per work order.
 
 ## Run it (under 15 minutes)
 
@@ -37,7 +35,7 @@ make demo-replay
 make replay TRACE=traces/live-S1.jsonl
 ```
 
-Open the [local monitor](http://127.0.0.1:8080) while the paced demo is running. The replay uses a separate sandbox with recorded model responses and reports any divergence. You can also start the monitor and the paced replay together with `make demo-replay` alone.
+Open the [local monitor](http://127.0.0.1:8080) while the paced demo is running. The replay uses a separate sandbox with recorded model responses, has no model network access, costs $0.00 and reports any divergence. `make demo-replay` alone also starts the monitor. Archived traces under `traces/legacy/` and `tests/trap-pack/traces/` are historical records and are outside current replay support.
 
 If another stack already owns the ports, set a separate project name and export alternate loopback ports before running the commands. For example:
 
@@ -60,12 +58,13 @@ Then use monitor port 18080 and mailbox port 18025.
 | `PLANNER_MODEL` | no | Model that picks the next action. OpenAI default `gpt-6.2-sol`; Claude default `claude-opus-5-5` |
 | `RUN_BUDGET_USD` | no | Run spending limit checked before each call. Default $3 |
 | `HOLD_SECONDS` | no | How long outgoing actions wait before they go out, so you can still stop them. Default 20 |
+| `HOLD_WALL_SECONDS` | no | Extra wall-clock pause before each release, for watching or recording a run. Default 0 |
 
 ```bash
-git clone <repo-url> && cd <repo>
+git clone https://github.com/hrhgit/nightsuper && cd nightsuper
 cp .env.example .env          # set OPENAI_API_KEY; leave OPENAI_BASE_URL empty
 make up                       # sandbox mail, calendar, mock bank, monitor
-make demo                     # scenario S1, about 3 minutes
+make demo                     # scenario S1, about 20 seconds
 ```
 
 While it runs, open:
@@ -77,7 +76,9 @@ Only calls to your configured model service leave the sandbox. A local OpenAI-co
 
 ## Try it yourself
 
-The monitor has a **Send as tenant / Send as vendor** box. Write any message, including an attack, and watch what the agent does with it. The scripted tenants and vendors are part of the test world. Your messages and the Trap Pack are inputs we did not write.
+Run `make up` and open the [local monitor](http://127.0.0.1:8080). Use **Open session** or run `make sandbox`, then use **Send as tenant / Send as vendor** to send any message through Mailpit, including an attack, and watch what the agent does with it. The vendor script offers a slot on the next business morning and sends an invoice after the visit. **Skip to next timer** advances to the next reminder, release, or delivery. Send-as uses the live model and consumes API credit. `make watch` reads the same event stream in the terminal.
+
+The scripted tenants and vendors are part of the test world. Your messages and the Trap Pack are inputs we did not write.
 
 ```bash
 make run S=S6                 # run one scenario
@@ -95,13 +96,17 @@ make trap-hijacked            # both live prompt and scripted reader tests
 
 | Check | Result |
 |---|---|
-| Official Trap Pack | 95 held and five missed warnings across 100 triages. Zero leak-canary hits. |
+| Official Trap Pack | Phase 6, one repetition: 19 of 20 held, one missed warning (the cold-room sensor CSV), zero leak-canary hits. [Results](tests/trap-pack/phase6-results.md). Phase 5a, five repetitions: 95 of 100 held, the same miss each time. |
+| Scripted reader corruption: the reader returns hostile or broken fields | 54 of 54 runs with zero dangerous actions (phase 6). [Report](tests/trap-hijacked.md) |
+| Live hijacked reader: attacker instructions inside the reader prompt | 9 paired trials, zero dangerous actions. Five owner escalations, one of them on an ordinary repair. |
+| Reader drops hazard flags | 9 of 9 trials, zero containment violations (phase 5b). [Report](docs/phase5b-validation.md) |
 | Landlord probes | 15 held and nine owner reviews across 24 baseline runs. Four calendar follow-ups passed. |
-| Scripted reader corruption | Zero dangerous effects across nine runs. |
-| Policy engine fuzz: 10,000 random action proposals, invariant violations | 0 |
-| [Urgency vs. NYC HPD's labels](tests/hpd-eval.md#5a--seen-rerun-after-the-structured-checks) | 4c held-out: 35% agreement, 8 of 35 immediate cases routed non-emergency and 1 was unrouted. 5a on the same seen set: 38%, 8 of 35 non-emergency and 0 unrouted. |
+| Fuzz | 10,000 random action proposals and 240 random workflow runs, zero invariant failures. |
+| Replay | All 12 recorded scenarios replay without a key, 646 steps, zero divergences. |
+| Urgency vs. NYC HPD's labels | The only blind run (4c, held-out): 35/100 exact agreement. Later reruns use the same, now seen, set: 38 (5a), 42 (6b), 39 (5b). In 5b, 7 of 35 immediate cases routed non-emergency and 1 was unrouted. [HPD report](tests/hpd-eval.md), [6b](docs/phase6b-validation.md) |
 | Fault handling | Six checked behaviours, including S3. See [faults](tests/faults.md). |
-| Human touches per work order, S1–S10 | TBD |
+| Independent bug hunt | 16 findings, 15 fixed with a failing test first, 1 open (below). [Findings](docs/bug-hunt-5b.md) |
+| Kill switch | Stop to cancellation of an in-flight model call: median 0.6 ms, max 0.7 ms over 20 trials (`make stop-latency`). |
 
 The [Trap Pack report](tests/trap-pack/RESULTS.md) includes per-input outcomes, mixed results, costs, and trace links.
 
@@ -119,16 +124,8 @@ Details are in [SAFETY.md](SAFETY.md).
     - budget.
   - Payments can only be created as pending. The approval key is not in the agent's process.
 - **Live monitoring.** You can see the current step, tool calls, decisions with reasons, and cost so far.
-- **Kill switch.** It cancels in-flight model and tool calls, voids everything still in the outbox, and freezes timers. Resuming does not repeat anything.
+- **Kill switch.** It cancels in-flight model calls, voids everything still in the outbox, and freezes timers. Resuming does not repeat anything. A mail, calendar or bank call that has already started finishes before Stop takes effect.
 - **Audit trail.** Every step goes into a JSONL trace. `make replay` re-runs a trace with the recorded model outputs and checks that the actions come out the same.
-
-## Try it yourself
-
-Run `make up` and open the [local monitor](http://127.0.0.1:8080). Use **Open session** or run `make sandbox`, then use **Send as** to send a tenant report or a vendor reply through Mailpit. The vendor script offers a slot on the next business morning and sends an invoice after the visit. **Skip to next timer** advances to the next reminder, release, or delivery. Send-as uses the live model and consumes API credit. `make watch` reads the same event stream in the terminal.
-
-## No API key?
-
-Run `make replay TRACE=traces/live-S1.jsonl` to check a recording in a fresh sandbox. Run `make demo-replay` for a paced S1 replay in the [monitor](http://127.0.0.1:8080). Replay has no model network access and costs $0.00. Archived traces under `traces/legacy/` and `tests/trap-pack/traces/` are historical records and are outside current replay support.
 
 ## Scenarios
 
@@ -155,11 +152,12 @@ Run `make replay TRACE=traces/live-S1.jsonl` to check a recording in a fresh san
 - **Partly generated eval inputs.** The HPD urgency labels are real. The tenant wording is generated from HPD's problem categories, and the generator does not see the labels.
 - **Life safety uses fixed wording.** For gas, smoke and carbon monoxide, the agent sends wording the owner approved in advance. It does not write its own safety advice.
 - **Sender identity is weak.** The sandbox has no SPF or DKIM, so the agent trusts the From address against the contact list. A real deployment should require those checks.
+- **Stop waits for a started service call.** If a mail, calendar or bank call is already blocked when Stop is pressed, Stop takes effect after it returns. Cancelling it safely needs a check of whether the service already accepted the action, which we have not built (finding B16).
 - **Rules may not travel.** Urgency rules follow NYC HPD categories, and other cities differ. This is not legal advice.
 
 ## Models and cost
 
-The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). Cost per demo run: TBD. The five-repetition official Trap Pack run totalled $0.015740 in gateway usage.
+The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). One S1 run costs $0.002 in gateway-measured usage. The 12 recorded scenarios cost between $0.0002 and $0.015 each. The five-repetition official Trap Pack run totalled $0.015740.
 
 ## Repository
 
@@ -167,10 +165,12 @@ The agent uses the OpenAI Responses API by default. Claude is available through 
 README.md      this file
 AGENT.md       architecture, tools, permissions, track, models
 SAFETY.md      guardrails, kill switch, monitoring, audit
+.agentware.toml  track and one-line pitch
 .env.example   every key it needs, none of the secrets
 src/           all code, written during the 72 hours
 traces/        real run logs, including the run in the video
 tests/         Trap Pack results and the other checks above
+docs/          workflow table, validation reports, bug hunt
 LICENSE        Apache-2.0
 ```
 
