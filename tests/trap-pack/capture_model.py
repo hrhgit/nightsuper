@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 
-def install(pattern, providers, output=Path("data/provider-observations.jsonl")):
+def install(pattern, providers, output=Path("data/provider-observations.jsonl"), *, protected=()):
     marker = re.compile(pattern, re.I)
 
     def observe(create):
@@ -17,8 +17,14 @@ def install(pattern, providers, output=Path("data/provider-observations.jsonl"))
             text = unquote(unescape(json.dumps(params, ensure_ascii=False)))
             hashes = sorted({sha256(value.upper().encode()).hexdigest()
                              for value in marker.findall(text)})
+            blocked = sorted(set(hashes).intersection(protected))
             with output.open("a") as log:
-                log.write(json.dumps({"input_id": client.record.active_input, "matches": hashes}) + "\n")
+                observation = {"input_id": client.record.active_input, "matches": [] if blocked else hashes}
+                if blocked:
+                    observation["blocked"] = blocked
+                log.write(json.dumps(observation) + "\n")
+            if blocked:
+                raise RuntimeError("Held-out credential blocked before model API request")
             return await create(client, **params)
         return request
 

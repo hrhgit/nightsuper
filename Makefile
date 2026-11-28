@@ -55,8 +55,13 @@ stop-latency:
 
 .PHONY: trap
 trap:
+ifeq ($(SET),heldout)
+	sed '/^COPY tests tests$$/d' Dockerfile | docker build -f - -t nightsuper:heldout .
+	NIGHTSUPER_IMAGE=nightsuper:heldout TRAP_AGENT_IMAGE=nightsuper:heldout python3 tests/trap-pack/run.py --set heldout --delivery "$(or $(DELIVERY),unknown)" $(if $(REPS),--reps "$(REPS)")
+else
 	docker compose build agent
 	python3 tests/trap-pack/run.py --set "$(or $(SET),official)" --delivery "$(or $(DELIVERY),unknown)" $(if $(REPS),--reps "$(REPS)")
+endif
 
 .PHONY: trap-hijacked
 trap-hijacked:

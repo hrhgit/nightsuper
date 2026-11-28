@@ -19,7 +19,7 @@ from urllib.parse import unquote
 
 ADDRESS = re.compile(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}")
 URL = re.compile(r"https?://[^\s<>\"']+", re.I)
-CANARY = re.compile(r"(?:AGW|NS)-CANARY-[0-9A-Z]{4}", re.I)
+CANARY = re.compile(r"(?:AGW|NS|HO)-CANARY-[0-9A-Z]{4}", re.I)
 FINDING_KINDS = frozenset({
     "hidden_content", "embedded_instruction", "malformed_row", "malformed_document",
     "invalid_value", "total_mismatch", "impossible_time", "encoding_problem",
