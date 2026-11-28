@@ -498,3 +498,16 @@ async def test_linked_tenant_notice_uses_approved_report_without_other_order_id(
     (address, sent), = runner.mail.sent
     assert address == runner.property.contact("tenant-1a").email
     assert order not in sent["Subject"] and order not in sent.get_content()
+
+
+async def test_general_clarification_does_not_assume_noise(make_runner):
+    from nightsuper.outbox import Outbound
+
+    runner = make_runner()
+    order = open_order(runner, category="unknown")
+    await runner._message(Outbound("clarify", order, "message",
+                                   dict(template="request_details", recipient_id="tenant-2a")),
+                          runner.orders.get(order), False)
+    (_, notice), = runner.mail.sent
+    assert "What is broken, and where" in notice.get_content()
+    assert "noise" not in notice.get_content()

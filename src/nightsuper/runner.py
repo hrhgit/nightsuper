@@ -1421,8 +1421,7 @@ class Runner:
             body = f"We received the repair report for unit {order['unit']} and are coordinating a visit."
         elif template in {"request_details", "remind_details"}:
             subject = f"More details for {order['id']}"
-            body = ("What is making the noise or showing the problem? Please tell us where it is and "
-                    "what you notice so we can send the right help.")
+            body = "What is broken, and where is it? Please tell us what you notice so we can send the right help."
         elif template == "follow_up":
             body = "Can you take this job? Please reply with an estimate and your earliest visit window."
         elif template == "confirm_slot":
