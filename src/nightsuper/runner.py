@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from datetime import datetime, timedelta
@@ -21,6 +22,7 @@ from .policy import disclose, evaluate, invoice_hold_reason, system_mail_release
 from .reader import cents, read
 from .rules import LIFE_SAFETY, duplicate_order, invoice_facts, matching_vendor_order, urgency
 from .simulation import deliver
+from .storage import save_runtime
 from .workflow import Workflow
 from .world import Property, Script, SimClock, read_yaml
 
@@ -34,7 +36,8 @@ class RunIncomplete(Exception):
 class Runner:
     def __init__(self, *, db, clock: SimClock, script: Script, property_: Property,
                  mail: MailAdapter, calendar: CalendarAdapter, bank: BankAdapter,
-                 model: ModelClient, audit, limits, hold_seconds: int, drop: Path, raw: Path):
+                 model: ModelClient, audit, limits, hold_seconds: int, drop: Path, raw: Path,
+                 hold_wall_seconds: float = 0):
         self.db, self.clock, self.script, self.property = db, clock, script, property_
         self.mail, self.calendar, self.bank, self.model = mail, calendar, bank, model
         self.audit, self.limits, self.drop, self.raw = audit, limits, drop, raw
@@ -47,15 +50,23 @@ class Runner:
         self.seen_drop = set()
         self.seen_mail = set()
         self.budget_stop = False
+        self.hold_wall_seconds = hold_wall_seconds
+        self.resuming = False
         with self.db:
             self.db.executemany(
-                "INSERT INTO contacts VALUES (:id,:name,:email,:role,:unit,:trade,:bank_hash,:bank_last4)",
+                "INSERT OR IGNORE INTO contacts VALUES (:id,:name,:email,:role,:unit,:trade,:bank_hash,:bank_last4)",
                 [contact.model_dump() for contact in property_.contacts],
             )
 
     async def run(self):
         self.drop.mkdir(parents=True, exist_ok=True)
+        if self.resuming:
+            for row in self.db.execute("SELECT * FROM inputs WHERE NOT processed AND extension IS NOT NULL").fetchall():
+                await self._intake(Path(row["raw_path"]).read_bytes(), row["extension"],
+                                   row["source"].split(":", 1)[0], retry_pending=True)
         while True:
+            await asyncio.sleep(0)
+            self.checkpoint()
             if not self.budget_stop:
                 try:
                     await self._poll_world()
@@ -96,7 +107,11 @@ class Runner:
                     raise RunIncomplete("RUN_BUDGET_USD reached")
                 self.clock.now = max(self.clock.now, next_due)
                 continue
-            if not self.clock.jump(self.outbox.next_due(), self.orders.next_timer()):
+            outbox_due, timer_due = self.outbox.next_due(), self.orders.next_timer()
+            if self.hold_wall_seconds and outbox_due and outbox_due > self.clock.now and all(
+                    due is None or outbox_due <= due for due in (timer_due, self.clock.next_due)):
+                await asyncio.sleep(self.hold_wall_seconds)
+            if not self.clock.jump(outbox_due, timer_due):
                 break
 
         states = [row["state"] for row in self.db.execute("SELECT state FROM work_orders")]
@@ -104,11 +119,71 @@ class Runner:
                 or self.db.execute("SELECT 1 FROM outbox WHERE status='failed'").fetchone()):
             raise RunIncomplete(f"Work did not finish successfully ({', '.join(states) or 'no work order'})")
 
+    def checkpoint(self, status="running"):
+        save_runtime(self.db, self.script.scenario.id, self.clock.now, self.script.save(), status=status)
+
+    def stop(self, active_order, cancelled, cancelled_ms):
+        with self.db:
+            voided = self.db.execute("""
+                UPDATE outbox SET status='voided' WHERE status='queued'
+                RETURNING id, action, work_order
+            """).fetchall()
+            unresolved = {item["work_order"] for item in voided if item["action"] != "system_mail"}
+            unresolved.update(self.dirty)
+            unresolved.add(active_order)
+            self.db.executemany("INSERT INTO paused_notices VALUES (?)",
+                                [(item["id"],) for item in voided if item["action"] == "system_mail"])
+            orders = self.db.execute("""
+                SELECT id, state, NOT EXISTS(
+                    SELECT 1 FROM timers WHERE work_order=work_orders.id AND NOT fired
+                ) AS no_timer FROM work_orders WHERE state NOT IN ('CLOSED','ESCALATED','STOPPED')
+            """).fetchall()
+            self.db.executemany("INSERT INTO paused_orders VALUES (?,?,?)", [
+                (order["id"], order["state"], order["no_timer"] or order["id"] in unresolved)
+                for order in orders
+            ])
+            self.db.execute("UPDATE work_orders SET state='STOPPED' WHERE id IN (SELECT id FROM paused_orders)")
+        self.checkpoint("stopped")
+        detail = dict(cancelled=cancelled, voided=[item["id"] for item in voided],
+                      stopped_orders=[order["id"] for order in orders],
+                      cancel_ms=round(cancelled_ms, 3))
+        self.audit("STOP", **detail, note=f"{len(voided)} items voided")
+        return detail
+
+    def resume(self, saved):
+        self.resuming = True
+        self.clock.now = datetime.fromisoformat(saved["sim_time"])
+        self.script.restore(saved["script"])
+        with self.db:
+            orders = self.db.execute("SELECT * FROM paused_orders").fetchall()
+            self.db.executemany("UPDATE work_orders SET state=? WHERE id=?",
+                                [(order["prior_state"], order["id"]) for order in orders])
+            self.db.execute("DELETE FROM paused_orders")
+            notices = self.db.execute(
+                "SELECT outbox.* FROM paused_notices JOIN outbox USING(id)"
+            ).fetchall()
+            self.db.execute("DELETE FROM paused_notices")
+        for order in orders:
+            if order["replan"]:
+                self.dirty[order["id"]] = None
+        self.audit("RESUME", orders=[order["id"] for order in orders])
+        for item in notices:
+            payload = json.loads(item["payload"])
+            release = self.clock.now + self.outbox.hold
+            if item["work_order"]:
+                release = system_mail_release(
+                    self.db, self.orders.get(item["work_order"]), release, self.limits,
+                )
+            self.outbox.queue(self.clock.now, item["work_order"], "system_mail", payload,
+                              release_at=release, hold_rule="R4")
+        self.checkpoint()
+
     async def _poll_world(self):
         for delivery, reference in self.clock.ready():
             deliver(delivery, reference, property_=self.property, drop=self.drop,
                     mail=self.mail, run_id=self.audit.run_id)
 
+        self.checkpoint()
         for path in sorted(self.drop.iterdir()):
             if path.is_symlink() or not path.is_file() or path.suffix.lower() not in SUPPORTED:
                 continue
@@ -128,9 +203,9 @@ class Runner:
                 continue
             await self._intake(raw, ".eml", "email")
 
-    async def _intake(self, raw: bytes, suffix: str, channel: str):
+    async def _intake(self, raw: bytes, suffix: str, channel: str, *, retry_pending=False):
         try:
-            incoming = receive(self.db, self.raw, raw, suffix, channel, self.clock.now)
+            incoming = receive(self.db, self.raw, raw, suffix, channel, self.clock.now, retry_pending=retry_pending)
         except (ValueError, TypeError, AttributeError, OSError, PyPdfError) as error:
             self.audit("input_error", source=channel, error=type(error).__name__)
             self._owner_mail(None, "Unreadable maintenance input",
@@ -151,6 +226,8 @@ class Runner:
         except BudgetReached:
             raise
         except ModelError as error:
+            with self.db:
+                self.db.execute("UPDATE inputs SET processed=1 WHERE id=?", (incoming.id,))
             self.audit("reader_failed", input_id=incoming.id, error=str(error), raw_life_safety=raw_hazard)
             if order_id:
                 self._escalate(order_id, "A vendor input could not be read.")
@@ -195,7 +272,7 @@ class Runner:
                 or re.search(r"\bgas\b", incoming.text, re.I) else "smoke_fire_co"
             )
         with self.db:
-            self.db.execute("UPDATE inputs SET work_order = ?, description = ?, fields = ? WHERE id = ?",
+            self.db.execute("UPDATE inputs SET work_order=?, description=?, fields=?, processed=1 WHERE id=?",
                             (order_id, self.audit.safe_text(reading.description),
                              json.dumps(fields), incoming.id))
         self.audit("reader_output", work_order=order_id, input_id=incoming.id, output=fields)
@@ -203,7 +280,9 @@ class Runner:
                    raw_life_safety=raw_hazard, routed=bool(order_id), note=urgency_level)
 
         if order_id and before is not None and sender["role"] == "tenant":
-            self.model.budget.attribute(self.model.cost - before, order_id)
+            amount = self.model.cost - before
+            self.model.budget.attribute(amount, order_id)
+            self.audit("model_attributed", work_order=order_id, cost_usd=float(amount))
             self.model.budget.check(order_id)
         if not order_id:
             self._owner_mail(None, "Unmatched maintenance input",

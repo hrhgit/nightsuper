@@ -18,6 +18,7 @@ CREATE TABLE inputs (
     id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, raw_path TEXT NOT NULL,
     source TEXT NOT NULL, received_at TEXT NOT NULL,
     sender_id TEXT REFERENCES contacts(id),
+    extension TEXT, processed INTEGER NOT NULL DEFAULT 0,
     work_order TEXT REFERENCES work_orders(id), description TEXT, fields TEXT,
     UNIQUE (sha256, source)
 );
@@ -45,6 +46,17 @@ CREATE TABLE payments (
     id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL UNIQUE REFERENCES invoices(id),
     amount_cents INTEGER NOT NULL, status TEXT NOT NULL
 );
+
+CREATE TABLE run_state (
+    id INTEGER PRIMARY KEY CHECK(id=1), scenario TEXT NOT NULL, sim_time TEXT NOT NULL,
+    script TEXT NOT NULL, status TEXT NOT NULL
+);
+CREATE TABLE paused_orders (
+    id TEXT PRIMARY KEY REFERENCES work_orders(id), prior_state TEXT NOT NULL, replan INTEGER NOT NULL
+);
+CREATE TABLE paused_notices (
+    id TEXT PRIMARY KEY REFERENCES outbox(id)
+);
 CREATE TABLE calendar_events (
     uid TEXT PRIMARY KEY, work_order TEXT NOT NULL REFERENCES work_orders(id),
     calendar_id TEXT NOT NULL, starts_at TEXT NOT NULL, ends_at TEXT NOT NULL
@@ -67,3 +79,16 @@ def create_store(path: Path) -> sqlite3.Connection:
         with closing(db):
             raise
     return db
+
+
+def restore_runtime(db):
+    return db.execute("SELECT * FROM run_state WHERE id=1").fetchone()
+
+
+def save_runtime(db, scenario_id, now, script, *, status="running"):
+    with db:
+        db.execute("""
+            INSERT INTO run_state VALUES (1, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET sim_time=excluded.sim_time, script=excluded.script,
+                                       status=excluded.status
+        """, (scenario_id, now.isoformat(), script, status))

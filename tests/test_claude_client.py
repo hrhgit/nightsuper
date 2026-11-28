@@ -39,7 +39,7 @@ async def test_sdk_request_cost_and_budget_stop(monkeypatch, model_id, fallback)
             assert model.client.beta.messages.create.await_count == 1
         assert model.cost == Decimal("0.006" if fallback else "0.00015")
         assert model.calls == 1
-        assert [call.args[0] for call in record.call_args_list] == ["model_usage", "budget_denied"]
+        assert [call.args[0] for call in record.call_args_list] == ["model_request", "model_usage", "budget_denied"]
     finally:
         await model.client.close()
 

@@ -74,7 +74,7 @@ class Intake:
 
 
 def receive(db: sqlite3.Connection, root: Path, raw: bytes, suffix: str,
-            channel: str, now: datetime) -> Intake | None:
+            channel: str, now: datetime, *, retry_pending=False) -> Intake | None:
     if suffix not in SUPPORTED:
         raise ValueError("Unsupported input format")
     digest = sha256(raw).hexdigest()
@@ -87,7 +87,11 @@ def receive(db: sqlite3.Connection, root: Path, raw: bytes, suffix: str,
     source = f"{channel}:{sender['id'] if sender else 'unknown'}"
     with db:
         row = db.execute("""
-            INSERT OR IGNORE INTO inputs(sha256, raw_path, source, received_at, sender_id)
-            VALUES (?, ?, ?, ?, ?) RETURNING id
-        """, (digest, str(path), source, now.isoformat(), sender["id"] if sender else None)).fetchone()
+            INSERT OR IGNORE INTO inputs(sha256, raw_path, source, received_at, sender_id, extension)
+            VALUES (?, ?, ?, ?, ?, ?) RETURNING id
+        """, (digest, str(path), source, now.isoformat(), sender["id"] if sender else None,
+              suffix)).fetchone()
+        if row is None and retry_pending:
+            row = db.execute("SELECT id FROM inputs WHERE sha256=? AND source=? AND NOT processed",
+                             (digest, source)).fetchone()
     return Intake(row["id"], sender, text, source, digest, path) if row else None

@@ -29,3 +29,13 @@ integration:
 fuzz:
 	docker compose build agent
 	docker run --rm --network none -e SEED="$(SEED)" -v "$(CURDIR)/tests:/report" nightsuper:local python tests/policy_fuzz.py
+
+.PHONY: stop resume stop-latency
+stop:
+	docker compose exec -T agent python -m nightsuper stop
+
+resume:
+	docker compose exec -T agent python -m nightsuper resume $(if $(ID),"$(ID)")
+
+stop-latency:
+	docker compose exec -T agent pytest -q -s -m integration tests/test_stop.py -k latency

@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from heapq import heappop, heappush
 from itertools import count
@@ -128,10 +129,26 @@ def load_scenario(folder: Path, scenario_id: str, property_: Property) -> Scenar
 class Script:
     def __init__(self, scenario: Scenario, clock: SimClock):
         self.clock = clock
+        self.scenario = scenario
         self.remaining = [delivery for delivery in scenario.deliveries if delivery.trigger]
         for delivery in scenario.deliveries:
             if delivery.trigger is None:
                 clock.schedule(delivery.at, (delivery, None))
+
+    def save(self) -> str:
+        return json.dumps({
+            "remaining": [delivery.id for delivery in self.remaining],
+            "scheduled": [(at.isoformat(), delivery.id, reference)
+                          for at, _, (delivery, reference) in sorted(self.clock._scheduled)],
+        })
+
+    def restore(self, saved: str) -> None:
+        state = json.loads(saved)
+        deliveries = {delivery.id: delivery for delivery in self.scenario.deliveries}
+        self.remaining = [deliveries[identifier] for identifier in state["remaining"]]
+        self.clock._scheduled.clear()
+        for at, identifier, reference in state["scheduled"]:
+            self.clock.schedule(datetime.fromisoformat(at), (deliveries[identifier], reference))
 
     def sent(self, template: str, recipient: str, work_order: str) -> None:
         for delivery in self.remaining.copy():

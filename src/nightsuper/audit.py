@@ -14,10 +14,12 @@ ACCOUNT_LIKE = re.compile(r"(?<![\w.-])(?:\d[ -]?){7,}\d(?![\w.-])")
 
 class Audit:
     def __init__(self, db: sqlite3.Connection, clock: SimClock, path: Path, run_id: str,
-                 secret: str = ""):
+                 secret: str = "", resume: bool = False):
         self.db = db
         self.clock = clock
-        self.file = path.open("x")
+        last = db.execute("SELECT data FROM events ORDER BY id DESC LIMIT 1").fetchone() if resume else None
+        self.elapsed_before = json.loads(last[0])["elapsed_seconds"] if last else 0
+        self.file = path.open("a" if resume else "x")
         self.run_id = run_id
         self.secret = secret
         self.started = time.monotonic()
@@ -37,7 +39,7 @@ class Audit:
         work_order = work_order or self.active_order
         record = dict(run_id=self.run_id, step=kind, work_order=work_order,
                       sim_time=now.isoformat(), wall_time=datetime.now(UTC).isoformat(),
-                      elapsed_seconds=round(time.monotonic() - self.started, 3), **data)
+                      elapsed_seconds=round(self.elapsed_before + time.monotonic() - self.started, 3), **data)
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
         if self.secret:
             line = line.replace(self.secret, "[redacted]")

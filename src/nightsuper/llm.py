@@ -66,9 +66,10 @@ class Claude:
                         reservation_usd=float(reservation), note=str(error))
             raise
         self.calls += 1
+        self.record("model_request", role=role, model=model)
         try:
             response = await asyncio.create_task(
-                self.client.beta.messages.create(model=model, **params)
+                self.client.beta.messages.create(model=model, **params), name=f"nightsuper:claude:{role}"
             )
         except APIError as error:
             status = getattr(error, "status_code", None)
@@ -104,6 +105,20 @@ class Claude:
             raise BudgetReached("Provider usage exceeded the reserved spend.")
         self.budget.check(order_id)
         return response
+
+    def restore_cost(self, db):
+        for row in db.execute("""
+            SELECT kind, work_order, data FROM events
+            WHERE kind IN ('model_request','model_usage','model_attributed') ORDER BY id
+        """):
+            if row["kind"] == "model_request":
+                self.calls += 1
+                continue
+            cost = Decimal(str(json.loads(row["data"])["cost_usd"]))
+            if row["kind"] == "model_usage":
+                self.budget.add(cost, row["work_order"])
+            else:
+                self.budget.attribute(cost, row["work_order"])
 
     def _cost(self, response) -> Decimal:
         def usage_cost(model, usage):
