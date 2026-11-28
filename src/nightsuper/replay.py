@@ -1,4 +1,5 @@
 """Recorded model exchanges and a strict comparison of replayed effects."""
+import asyncio
 from collections import deque
 from itertools import zip_longest
 import json
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 from .availability import AvailabilityReading, VendorAvailabilityReading
 from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .confirmation import Confirmation
+from .control import serve_run
 from .filed_mail import ROLE as FILED_ROLE
 from .filed_mail import (CopyGuard, EvidenceCheck, evidence_source, pack_evidence, record_reading,
                          restore_reading, unpack_evidence)
@@ -17,6 +19,7 @@ from .llm import ModelResult, ToolCall
 from .redaction import BANK_LINE
 from .reader import account_fingerprint, hazard_hints, reading_issues, reading_schema
 from .reader_checks import PaymentChangeScreen, SafetyScreen
+from .storage import restore_runtime
 
 
 EFFECTS = {
@@ -24,7 +27,7 @@ EFFECTS = {
     "outbox_held", "outbox_voided", "tool_result", "state_changed", "owner_action_required",
     "human_touches", "safety_screen", "invoice_held", "tenant_slot_reply", "tenant_windows_unconfirmed",
     "duplicate_linked", "duplicate_separated", "run_finished", "workflow_step",
-    "engine_policy_mismatch",
+    "engine_policy_mismatch", "STOP", "RESUME",
 }
 
 
@@ -88,6 +91,25 @@ class ReplayMismatch(ValueError):
     pass
 
 
+class RecordedCancellation(asyncio.CancelledError):
+    def __init__(self, work_order, resumed):
+        self.work_order = work_order
+        self.resumed = resumed
+
+
+async def replay_run(runner):
+    while True:
+        try:
+            return await serve_run(runner)
+        except RecordedCancellation as error:
+            runner.stop(error.work_order, [], 0)
+            if not error.resumed:
+                return "stopped"
+            runner.audit("run_finished", status="stopped")
+            runner.dirty.clear()
+            runner.resume(restore_runtime(runner.db))
+
+
 class Tape:
     def __init__(self, path: Path):
         self.rows = [json.loads(line) for line in path.read_text().splitlines()]
@@ -100,7 +122,19 @@ class Tape:
             raise ReplayMismatch("This trace lacks the settings or final record required for replay.")
         if self.start.get("workflow_version") not in {1, 2}:
             raise ReplayMismatch("This recording predates the current replay format.")
-        self.responses = deque(row for row in self.rows if row["step"] == "model_response")
+        self.responses = deque()
+        cancelled = None
+        for row in self.rows:
+            if row["step"] == "model_response":
+                response = dict(row)
+                self.responses.append(response)
+                if response.get("cancelled"):
+                    cancelled = response
+            elif cancelled is not None and row["step"] == "STOP":
+                cancelled["stopped"] = True
+            elif cancelled is not None and row["step"] == "RESUME":
+                cancelled["resumed"] = True
+                cancelled = None
         if len(self.responses) != sum(row["step"] == "model_request" for row in self.rows):
             raise ReplayMismatch("The trace does not have one recorded response per model request.")
         self.keys = deque(row["idempotency_key"] for row in self.rows if row["step"] == "outbox_queued")
@@ -130,6 +164,11 @@ class RecordedClient:
             self.record("model_request", role=role, provider="recorded")
             if not row.get("retrying"):
                 break
+        if row.get("cancelled"):
+            if not row.get("stopped"):
+                raise ReplayMismatch("The cancelled request has no corresponding stop.")
+            self.record("model_response", role=role, failure="cancelled", cancelled=True)
+            raise RecordedCancellation(getattr(self.record, "active_order", None), row.get("resumed", False))
         if row.get("model_error"):
             raise (ModelUnavailable if row.get("unavailable") else ModelError)(row["model_error"])
         if row["failure"]:
@@ -178,10 +217,16 @@ def effects(records, *, digest_and_body=False):
         if record["step"] == "triage" and record.get("disposition") == "filed" and digest_and_body:
             yield {key: record[key] for key in ("step", "input_id", "digest_sha256") if key in record}
             continue
+        if record["step"] == "model_response" and record.get("cancelled"):
+            yield {key: record[key] for key in ("step", "role", "cancelled", "sim_time", "work_order") if key in record}
+            continue
         if record["step"] not in EFFECTS:
             continue
         row = {key: value for key, value in record.items()
                if key not in {"wall_time", "elapsed_seconds", "run_id", "note"}}
+        if row["step"] == "STOP":
+            row.pop("cancel_ms", None)
+            row.pop("cancelled", None)
         if row["step"] == "run_finished":
             row.pop("model_calls", None)
             row.pop("cost_usd", None)

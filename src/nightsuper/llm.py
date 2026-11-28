@@ -127,6 +127,7 @@ class MeteredClient:
             except asyncio.CancelledError:
                 # The provider may still bill the request even though Stop cancelled our wait.
                 self._retain_unreported(role, reservation, order_id)
+                self.record("model_response", role=role, failure="cancelled", cancelled=True)
                 raise
             except (AnthropicError, OpenAIError) as error:
                 status = getattr(error, "status_code", None)

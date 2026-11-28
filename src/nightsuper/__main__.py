@@ -94,7 +94,7 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
         status = "incomplete"
         try:
             if tape:
-                from .replay import RecordedClient
+                from .replay import RecordedClient, replay_run
                 model = RecordedClient(tape, audit, limits)
             else:
                 model = provider(api_key, audit)
@@ -114,7 +114,7 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
                       workflow_version=2,
                       run_budget_usd=float(model.budget.run_cap),
                       mode="replay" if tape else "open" if realtime else "scripted", note=f"{scenario_id} {run_id}")
-            status = await serve_run(runner)
+            status = await (replay_run(runner) if tape else serve_run(runner))
             if status == "complete":
                 if db.execute("SELECT 1 FROM work_orders WHERE state='ESCALATED'").fetchone():
                     status = "escalated"

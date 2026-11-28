@@ -114,3 +114,74 @@ def test_replay_detects_changed_body_or_filed_entry_hash():
     for changed in ([start, dict(mail, result={"body_sha256": "other"}), filed, finish],
                     [start, mail, dict(filed, digest_sha256="other"), finish]):
         assert compare(expected, changed)[1] is not None
+
+
+async def test_model_cancellation_then_resume_replays_without_a_key(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+
+    from nightsuper.control import serve_run
+    from nightsuper.llm import GPT
+    from nightsuper.storage import restore_runtime
+    from test_scenarios import reader
+    from test_stop import close, setup_run, start, stop
+
+    entered = asyncio.Event()
+    requests = 0
+
+    async def provider(**params):
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            entered.set()
+            await asyncio.Future()
+        if requests == 2:
+            return SimpleNamespace(status="completed", usage=None, output=[],
+                                   output_text=json.dumps(reader("other")))
+        return SimpleNamespace(status="incomplete", usage=None, output=[],
+                               incomplete_details=SimpleNamespace(reason="fixture"))
+
+    def prepare(runner):
+        runner.clock._scheduled.clear()
+        runner.drop.mkdir()
+        (runner.drop / "gate-note.txt").write_text("The courtyard gate has been painted green.")
+        monkeypatch.setattr(runner.mail, "inbox", lambda *_: ())
+        monkeypatch.setattr(runner.mail, "send", lambda *_: None)
+        runner.audit("run_started", hold_seconds=20, workflow_version=2)
+
+    live = setup_run(tmp_path / "live", object())
+    model = GPT("test-placeholder", live.audit)
+    live.model = model
+    monkeypatch.setattr(model, "_create", provider)
+    try:
+        prepare(live)
+        task, port = await start(live)
+        await entered.wait()
+        async with httpx.AsyncClient(trust_env=False) as client:
+            await stop(client, port)
+        assert await task == "stopped"
+        live.audit("run_finished", status="stopped")
+        live.resume(restore_runtime(live.db))
+        assert await serve_run(live, port=0) == "complete"
+        live.audit("run_finished", status="complete")
+    finally:
+        await model.client.close()
+        close(live)
+
+    tape = Tape(tmp_path / "live/trace.jsonl")
+    from nightsuper.replay import replay_run
+
+    replayed = setup_run(tmp_path / "replayed", object(), run_id=tape.start["run_id"])
+    replayed.model = RecordedClient(tape, replayed.audit, replayed.limits)
+    replayed.outbox.key_factory = tape.key
+    try:
+        prepare(replayed)
+        assert await replay_run(replayed) == "complete"
+        replayed.audit("run_finished", status="complete")
+    finally:
+        close(replayed)
+    actual = [json.loads(line) for line in (tmp_path / "replayed/trace.jsonl").read_text().splitlines()]
+    assert compare(tape.rows, actual)[1] is None
+    assert not tape.responses and not tape.keys
