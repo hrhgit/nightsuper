@@ -104,12 +104,21 @@ def observe(compose, state, run_id, records):
     return data
 
 
+def sandbox_property(root, *, owner_calendar):
+    config = (ROOT.parents[1] / "config/property.yml").read_text()
+    if owner_calendar:
+        config += "\nowner_calendar_id: sandbox-owner\n"
+    (root / "property.yml").write_text(config)
+
+
 def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, workspace=WORK,
             reader_trial=None, delivery="unknown", heldout=False):
     root = workspace / f"{tag}-{uuid4().hex[:8]}"
     root.mkdir(parents=True)
     for name in ("inbox", "traces", "runs"):
         (root / name).mkdir()
+    owner_calendar = scenario == "TRIAGE"
+    sandbox_property(root, owner_calendar=owner_calendar)
     env = dict(os.environ, TRAP_SANDBOX=str(root), RUN_BUDGET_USD=str(min(remaining, Decimal(3))))
     project = f"ns-trap-{root.name.lower()}"
     started = time.monotonic()
@@ -130,6 +139,9 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, worksp
         args = ["-e", "NIGHTSUPER_SCENARIO_DIR=/app/data/scenarios"]
     try:
         compose("up", "-d", "--wait", "--no-build")
+        if owner_calendar:
+            with (ROOT / "sandbox_io.py").open("rb") as script:
+                compose("exec", "-T", "agent", "python", "-", "seed-owner-calendar", stdin=script)
         for index, case in enumerate(cases):
             if scenario == "S1":
                 continue

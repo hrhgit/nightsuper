@@ -13,6 +13,7 @@ services:
       - ${TRAP_SANDBOX:?}/inbox:/app/inbox
       - ${TRAP_SANDBOX:?}/traces:/app/traces
       - ${TRAP_SANDBOX:?}/runs:/app/data
+      - ${TRAP_SANDBOX:?}/property.yml:/app/config/property.yml:ro
       - bank-agent-token:/run/bank-agent:ro
 
 networks:

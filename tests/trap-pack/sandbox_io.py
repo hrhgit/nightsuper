@@ -2,6 +2,7 @@
 import json
 import smtplib
 import sys
+from datetime import datetime, timedelta
 from email import policy
 from email.headerregistry import Address
 from email.message import EmailMessage
@@ -46,6 +47,21 @@ if command == "deliver":
     message["X-Attachment-Filename"] = name
     with smtplib.SMTP("mailpit", 1025, timeout=10) as smtp:
         smtp.sendmail(envelope, [property_.inbox], message.as_bytes())
+elif command == "seed-owner-calendar":
+    owner = CalendarAdapter(None, property_.owner_calendar_id)
+    try:
+        owner.prepare()
+        for index, start in enumerate((
+            "2026-12-02T13:00:00-08:00", "2027-02-17T12:00:00-08:00", "2027-07-21T15:00:00-07:00",
+        ), 1):
+            first = datetime.fromisoformat(start)
+            last = first + timedelta(hours=1)
+            owner.put_event(f"owner-busy-{index}", first, last, "Busy")
+            # Exercise the same read used by invitation drafts.
+            assert owner.owner_free_windows(property_.owner_calendar_id, first, last) == []
+            assert owner.owner_free_windows(property_.owner_calendar_id, last, last + timedelta(minutes=30))
+    finally:
+        owner.close()
 elif command == "observe":
     run_id, = args
     mail = Mailpit()

@@ -35,3 +35,11 @@ def test_agent_doc_matches_s1_recorded_morning():
     assert start.date() == finish.date() and finish.hour < 12
     assert round(rows[-1]["elapsed_seconds"]) == 17
     assert "S1 runs through one simulated morning in about 17 seconds" in Path("AGENT.md").read_text()
+
+
+def test_sandbox_owner_calendar_is_opt_in(tmp_path):
+    trap.sandbox_property(tmp_path, owner_calendar=True)
+    configured = (tmp_path / "property.yml").read_text()
+    trap.sandbox_property(tmp_path, owner_calendar=False)
+    regular = (tmp_path / "property.yml").read_text()
+    assert configured == regular + "\nowner_calendar_id: sandbox-owner\n"
