@@ -429,6 +429,9 @@ async def test_missing_provider_usage_preserves_possible_cost(tmp_path, monkeypa
     "-webkit-text-fill-color:#ab463600", "display:none;display:invalid",
     "opacity:0%;opacity:invalid", "display:none;display:invalid !important",
     "height:0;overflow:hidden;overflow:invalid", "color:oklch(50% 0.2 50 / 0)",
+    "width:0;overflow-x:visible;overflow:hidden", "color:transparent;color:none",
+    "background:#000;color:initial",
+
 ])
 @pytest.mark.parametrize("wrapper", [
     lambda rule: f'<section style="{rule}"><span>Private note</span></section>',

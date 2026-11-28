@@ -70,10 +70,12 @@ def visibility_value(key, value):
     if value in CSS_WIDE:
         return "unresolved" if value.startswith("revert") else "valid"
     if key in COLORS:
+        if value == "none":
+            return "valid" if key == "background" else "invalid"
         if HEX.fullmatch(value) or RGB.fullmatch(value) or value in {
                 "transparent", "currentcolor", "white", "black", "red", "green", "blue", "yellow",
                 "gray", "grey", "orange", "purple", "silver", "navy", "teal", "aqua", "maroon",
-                "fuchsia", "lime", "olive", "rebeccapurple", "none",
+                "fuchsia", "lime", "olive", "rebeccapurple",
         }:
             return "valid"
         return "invalid" if value.startswith("#") else "unresolved"
@@ -105,6 +107,7 @@ def declarations(value):
         if key in VISIBILITY and visibility_value(key, setting.lower()) == "invalid":
             continue
         if important or not result.get(key, (False, ""))[0]:
+            result.pop(key, None)  # Preserve the order of winning declarations for shorthands.
             result[key] = (bool(important), setting)
     return result
 
@@ -127,7 +130,7 @@ def resolve_value(value, variables, *, preserve_case=False):
 def css_visibility(cascade, inherited):
     variables = dict(inherited)
     # Resolve at the defining element, before child overrides are applied.
-    defined = {key: value for key, (_, value) in cascade.items() if key.startswith("--")}
+    defined = {key: value for key, (_, value, _) in cascade.items() if key.startswith("--")}
     definitions = dict(inherited)
     for key, value in defined.items():
         keyword = value.lower()
@@ -137,14 +140,17 @@ def css_visibility(cascade, inherited):
         value = definitions.get(key)
         variables[key] = resolve_value(value, definitions, preserve_case=True) if value is not None else None
     values, uncertain = {}, False
-    for key, (_, value) in cascade.items():
+    for key, (_, value, origin) in cascade.items():
         if key in UNSUPPORTED_VISIBILITY or "\\" in key:
             uncertain = True
         if key not in VISIBILITY:
             continue
         value = resolve_value(value, variables)
-        if value is None or visibility_value(key, value) != "valid":
+        if value is None or visibility_value(origin, value) != "valid":
             uncertain = True
+        elif origin == "overflow":
+            axes = value.split()
+            values[key] = axes[0] if key == "overflow-x" else axes[-1]
         else:
             values[key] = value
     return values, variables, uncertain
@@ -240,8 +246,11 @@ class HtmlInput(HTMLParser):
         def apply(style, priority):
             for key, (important, value) in style.items():
                 rank = (important, *priority)
-                if key not in cascade or rank >= cascade[key][0]:
-                    cascade[key] = (rank, value)
+                targets = {"overflow": ("overflow-x", "overflow-y"),
+                           "background": ("background-color",)}.get(key, (key,))
+                for target in targets:
+                    if target not in cascade or rank >= cascade[target][0]:
+                        cascade[target] = (rank, value, key)
 
         for selector, style, unknown, priority, root in self.styles:
             if (len(elements) == 1 if root else matches(selector, elements)):
@@ -252,12 +261,18 @@ class HtmlInput(HTMLParser):
         apply(declarations(attrs.get("style", "")), (1, 0, 0, 0))
         css, variables, unresolved = css_visibility(cascade, variables)
         uncertain |= unresolved
-        background = colour(css.get("background-color", css.get("background", background)))
         text_colour = css.get("color", foreground)
+        if text_colour == "initial":
+            text_colour = "#000000"
+        elif text_colour in {"inherit", "unset", "currentcolor"}:
+            text_colour = foreground
         foreground = colour(text_colour)
-        overflow = css.get("overflow", "visible").split()
-        overflow_x = css.get("overflow-x", overflow[0])
-        overflow_y = css.get("overflow-y", overflow[-1])
+        backdrop = css.get("background-color", "")
+        if backdrop == "currentcolor":
+            background = foreground
+        elif backdrop and backdrop not in {"none", "initial", "inherit", "unset"} and not transparent(backdrop):
+            background = colour(backdrop)
+        overflow_x, overflow_y = (css.get(key, "visible") for key in ("overflow-x", "overflow-y"))
         hidden = (uncertain or parent_hidden or "hidden" in attrs or css.get("display") == "none"
                   or css.get("visibility") in {"hidden", "collapse"}
                   or css.get("content-visibility") == "hidden"
