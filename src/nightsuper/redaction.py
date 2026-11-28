@@ -10,7 +10,10 @@ from math import log2
 # The bank line is a recognized invoice field, shared with local invoice verification.
 BANK_LINE = re.compile(r"^[ \t]*(?:Payee )?Bank account:[ \t]*([0-9 -]+?)[ \t]*$", re.I | re.M)
 PLACEHOLDER = re.compile(r"⟦[SBEU][0-9]+⟧")
-ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+\.[a-z]+", re.I)
+ATOM = r"[\w!#$%&'*+/=?^`{|}~-]+"
+QUOTED_LOCAL = r'"(?:[^"\\\r\n]|\\[^\r\n])*"'
+MAIL_DOMAIN = r"(?:[\w](?:[\w-]*[\w])?\.)*[\w](?:[\w-]*[\w])?|\[[^\[\]\r\n]+\]"
+ADDRESS = re.compile(rf'(?:{QUOTED_LOCAL}|{ATOM}(?:\.{ATOM})*)@(?:{MAIL_DOMAIN})', re.I)
 URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>\"']+|\b(?:[a-z0-9-]+\.)+[a-z]{2,}/[^\s<>\"']*", re.I)
 CURRENCY_MARK = re.compile(r"[$€£¥]|\b(?:USD|CAD|AUD|EUR|GBP|JPY|CHF|NZD)\b")
 MONEY_NUMBER = r"(\d+(?:,\d{3})*(?:\.\d+)?)"

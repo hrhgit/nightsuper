@@ -177,6 +177,8 @@ def decode(raw: bytes, suffix: str) -> Decoded:
     if suffix == ".eml":
         message = BytesParser(policy=policy.default).parsebytes(raw)
         metadata.extend(str(value) for part in message.walk() for value in part.values())
+        metadata.extend(addr.addr_spec for part in message.walk() for _, header in part.items()
+                        for addr in getattr(header, "addresses", ()) if addr.domain)
         metadata.extend(part.get_filename() for part in message.walk() if part.get_filename())
         headers = message.get_all("From", [])
         addresses = getattr(headers[0], "addresses", ()) if len(headers) == 1 else ()

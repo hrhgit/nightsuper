@@ -130,3 +130,26 @@ async def test_scheduling_conflict_never_proposes_a_time(tmp_path):
     assert not calls and not draft["proposed_times"]
     assert draft["conflicts"][0]["values"][1]["value"] == "No Wednesday"
     assert "confirm" in draft["body"]
+
+
+async def test_quoted_addresses_are_masked_in_text_and_headers(tmp_path):
+    model = FakeModel(reader("other"), checks={"filed_reader": [filed_reading()]})
+    runner = setup_run(tmp_path, model)
+    raw = (b'From: "Front Desk" <"north ward"@willow.test>\r\n'
+           b'Reply-To: "mail desk" <"side door"@willow.test>\r\n'
+           b'To: "tenant liaison"@willow.test\r\n'
+           b'Subject: Courtyard letter\r\n\r\n'
+           b'Copy "after\\\" hours"@willow.test on this note.')
+    try:
+        decoded = BytesParser(policy=default).parsebytes(raw)
+        assert decoded["From"].addresses[0].addr_spec == '"north ward"@willow.test'
+        await runner._intake(raw, ".eml", "email")
+        assert model.requests
+        for _, request in model.requests:
+            content = request["content"]
+            assert "willow.test" not in content
+        scope = Redaction()
+        scope.collect(raw.decode())
+        assert "willow.test" not in scope.replace_values(raw.decode())
+    finally:
+        close(runner)
