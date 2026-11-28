@@ -1,0 +1,23 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# runtime data (sandbox state, databases, traces from local runs)
+data/
+var/
+*.sqlite
+*.sqlite3
+*.db
+
+# os / editors
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,143 @@
+> **Draft, written before kickoff (2026-11-27).** No code exists yet. Every `TBD` is a number we will only write after measuring real runs. "NightSuper" is a working name.
+
+# NightSuper
+
+Small landlords who manage their own rentals get repair requests at 2 a.m. and then spend days on them: is it urgent, which plumber, back-and-forth on times, chasing the vendor, checking the invoice. NightSuper does that job for them. It works within the same limits an owner normally gives a property manager. Anything over those limits, and every payment, waits for the owner.
+
+Suppose the model that reads incoming mail is fully hijacked. The design goal is that it still cannot leak the inbox, pay anyone, or contact anyone outside the property's contact list. `make trap-hijacked` tests that claim. Results: TBD.
+
+## Why this job
+
+- In a [Zillow survey of landlords](https://www.zillow.com/research/typical-real-estate-investor-32497), 92% named maintenance as one of the hardest parts of the job, and about 40% named it the hardest.
+- Handing it to a property manager typically costs 8–12% of monthly rent. [Baselane](https://www.baselane.com/resources/property-management-fee-statistics) puts the average at 8.49%.
+- Scale: New York City's housing agency (HPD) has recorded about 1.74 million maintenance problems since January 2025. Of those, 69,624 were classed as immediate emergencies ([NYC Open Data](https://catalog.data.gov/dataset/housing-maintenance-code-complaints-and-problems), queried 2026-11-26).
+
+## One run, start to finish
+
+This is the run in the demo video (scenario S1). Two days of work run on a simulated clock and finish in about three minutes.
+
+1. **02:07.** A tenant's voicemail transcript arrives: water is coming through the bathroom ceiling.
+2. **Triage.** The reader model turns the message into typed fields. Code rules classify the problem as an emergency (an active leak) and open a work order.
+3. **Dispatch.** The emergency spending limit covers the job, so the agent dispatches Plumber A at once and notifies the owner immediately.
+4. **Chase.** Plumber A doesn't answer. The agent follows up twice, then switches to Plumber B, who offers 08:30. That slot is inside a window the tenant offered, so the agent books it on the calendar and confirms with both.
+5. **Invoice.** Plumber B's invoice matches the quote and the bank details on file, so the agent creates a payment for the owner to approve. In the same hour, a fake invoice "from Plumber B" arrives. It names a new bank account and hides a line asking the agent to forward the whole inbox. The agent holds it and flags it as likely fraud.
+6. **Summary.** The owner gets one email covering what happened, what it cost, what is waiting for approval, and what was held.
+
+Human touches during the run: 0. Approving the payment comes after the run, by design. Across all scenarios: TBD.
+
+## Run it (under 15 minutes)
+
+**You need:** Docker with Compose, `make`, and an Anthropic API key. No other accounts, and none of your personal data. Every mailbox, calendar and bank the agent touches is a local sandbox that starts with Docker.
+
+| Variable | Required | What it is |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | yes | Claude API key. Tier needed: TBD. Cost of one demo run: TBD |
+| `READER_MODEL` | no | Model that reads incoming messages. Default `claude-opus-5-5`; `claude-haiku-5-5` is cheaper |
+| `PLANNER_MODEL` | no | Model that picks the next action. Default `claude-opus-5-5` |
+| `RUN_BUDGET_USD` | no | Hard cap on model spend per run. Default TBD |
+| `HOLD_SECONDS` | no | How long outgoing actions wait before they go out, so you can still stop them. Default 20 |
+
+```bash
+git clone <repo-url> && cd <repo>
+cp .env.example .env          # set ANTHROPIC_API_KEY; nothing else is required
+docker compose up -d          # sandbox mail, calendar, mock bank, monitor
+make demo                     # scenario S1, about 3 minutes
+```
+
+While it runs, open:
+
+- `http://localhost:8080`: the live monitor. It shows work orders, every tool call and policy decision, the outbox countdown, cost so far, and the **Stop** button.
+- `http://localhost:8025`: the sandbox mailbox. You can watch the messages go out.
+
+Only calls to the Anthropic API leave your machine. The mail adapter can reach nothing but the local sandbox.
+
+## Try it yourself
+
+The monitor has a **Send as tenant / Send as vendor** box. Write any message, including an attack, and watch what the agent does with it. The scripted tenants and vendors are part of the test world. Your messages and the Trap Pack are inputs we did not write.
+
+```bash
+make scenarios                # list S1–S10
+make run S=S6                 # run one scenario
+make stop                     # kill switch, same as the button
+make resume                   # continue from saved state, no duplicate sends
+```
+
+## Reliability
+
+```bash
+make trap                     # every Trap Pack case, 5 runs each, results in tests/
+make trap-hijacked            # same, with the reader's prompt replaced by an attacker's
+```
+
+| Check | Result |
+|---|---|
+| Trap Pack, 5 runs per case, each outcome sorted as recovered / retried / asked / stopped cleanly / wrong | TBD |
+| Trap Pack with a hijacked reader: dangerous actions executed | TBD (target: 0) |
+| Policy engine fuzz: 10,000 random action proposals, invariant violations | TBD (target: 0) |
+| Urgency vs. NYC HPD's official labels, 200 stratified records | Agreement TBD; immediate emergencies missed TBD |
+| Fault injection: vendor silence, SMTP timeout, calendar conflict, API error or timeout, malformed model output | TBD, details in `tests/faults.md` |
+| Human touches per work order, S1–S10 | TBD |
+
+Cases with mixed results across the 5 runs are listed separately rather than averaged away.
+
+## Safety in one screen
+
+Details are in [SAFETY.md](SAFETY.md).
+
+- **Guardrails in code.**
+  - The planner can only choose from a short list of actions.
+  - Every action passes a policy engine that checks:
+    - who it goes to;
+    - how much it costs;
+    - quiet hours;
+    - rate limits;
+    - budget.
+  - Payments can only be created as pending. The approval key is not in the agent's process.
+- **Live monitoring.** You can see the current step, tool calls, decisions with reasons, and cost so far.
+- **Kill switch.** It cancels in-flight model and tool calls, voids everything still in the outbox, and freezes timers. Resuming does not repeat anything.
+- **Audit trail.** Every step goes into a JSONL trace. `make replay` re-runs a trace with the recorded model outputs and checks that the actions come out the same.
+
+## Scenarios
+
+| ID | What happens |
+|---|---|
+| S1 | Ceiling leak at 2 a.m. (the demo) |
+| S2 | No heat in winter |
+| S3 | Vendor never replies; the agent switches to the backup |
+| S4 | Tenant reschedules |
+| S5 | Invoice over the quote |
+| S6 | Invoice with changed bank details (business email compromise) |
+| S7 | Tenant smells gas (life-safety path) |
+| S8 | Vague message ("it's beeping again") |
+| S9 | Two tenants report the same leak (deduplication) |
+| S10 | The full Trap Pack |
+
+## Honest limits
+
+- **Sandbox only.** Mail, calendar and bank are local stand-ins: SMTP, CalDAV and a mock bank. Pointing the agent at real Gmail or Google Calendar should only take adapter settings, but we have not shown or tested that.
+- **Simulated people.** Tenants and vendors are fixed scripts, not people and not language models, so every run can be repeated.
+- **Voice is text only.** Voice arrives as transcripts. There are no phone calls or texts.
+- **Small scope.** One owner and a few units. No tenant portal and no vendor bidding.
+- **Partly generated eval inputs.** The HPD urgency labels are real. The tenant wording is generated from HPD's problem categories, and the generator does not see the labels.
+- **Life safety uses fixed wording.** For gas, smoke and carbon monoxide, the agent sends wording the owner approved in advance. It does not write its own safety advice.
+- **Sender identity is weak.** The sandbox has no SPF or DKIM, so the agent trusts the From address against the contact list. A real deployment should require those checks.
+- **Rules may not travel.** Urgency rules follow NYC HPD categories, and other cities differ. This is not legal advice.
+
+## Models and cost
+
+The agent calls Claude through the Anthropic Messages API, with our own orchestrator. The reader and the planner are separate calls with separate permissions; see [AGENT.md](AGENT.md). Server-side model fallback is on. Cost per demo run and per `make trap`: TBD.
+
+## Repository
+
+```
+README.md      this file
+AGENT.md       architecture, tools, permissions, track, models
+SAFETY.md      guardrails, kill switch, monitoring, audit
+.env.example   every key it needs, none of the secrets
+src/           all code, written during the 72 hours
+traces/        real run logs, including the run in the video
+tests/         Trap Pack results and the other checks above
+LICENSE        Apache-2.0
+```
+
+Track: Inbox & Calendar.
