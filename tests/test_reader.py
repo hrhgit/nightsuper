@@ -31,6 +31,8 @@ async def test_reader_schema_retry_and_handle():
     for obj in (schema, schema["$defs"]["Window"]):
         assert obj["additionalProperties"] is False
         assert set(obj["required"]) == obj["properties"].keys()
+    retry = fake.requests[1][1]["system"]
+    assert "failed validation" in retry and "wrong" not in retry
     assert reading.safe_fields(8)["description"] == "$T8"
     assert READING["description"] not in str(reading.safe_fields(8))
 
@@ -140,3 +142,14 @@ def test_reader_context_is_limited_to_known_areas():
     assert reading.safe_fields(4)["affected_areas"] == ["bathroom", "ceiling"]
     with pytest.raises(ValueError):
         Reading.model_validate({**READING, "affected_areas": ["invented area"]})
+
+
+def test_reader_diagnostics_contain_only_known_fields_and_error_codes():
+    from nightsuper.reader import reading_issues
+
+    with pytest.raises(ValueError) as failure:
+        Reading.model_validate({**READING, "affected_areas": ["private value"], "private key": "text"})
+    assert reading_issues(failure.value) == [
+        {"field": "affected_areas", "error": "literal_error"},
+        {"field": "response", "error": "extra_forbidden"},
+    ]

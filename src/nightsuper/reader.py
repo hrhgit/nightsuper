@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import Literal
 
-from pydantic import AwareDatetime, model_validator
+from pydantic import AwareDatetime, ValidationError, model_validator
 
 from .llm import ModelClient, ModelError, strict_schema
 from .world import Spec
@@ -59,6 +59,17 @@ class Reading(Spec):
         fields.update(description=f"$T{input_id}", description_length=len(self.description),
                       amount_cents=cents(self.amount))
         return fields
+
+
+def reading_issues(error: ValueError) -> list[dict[str, str]]:
+    """Describe malformed output without storing unknown keys or values."""
+    if not isinstance(error, ValidationError):
+        return [{"field": "response", "error": "invalid_json"}]
+    return [
+        {"field": item["loc"][0] if item["loc"] and item["loc"][0] in Reading.model_fields else "response",
+         "error": item["type"]}
+        for item in error.errors(include_input=False, include_context=False, include_url=False)
+    ]
 
 
 def cents(value: float | str | None) -> int | None:
@@ -150,7 +161,13 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
             raise ModelError(f"Reader failed: {response.failure}")
         try:
             return Reading.model_validate(json.loads(response.text))
-        except ValueError:
+        except ValueError as error:
             if attempt == 0:
-                prompt += " Your previous output was invalid. Return one valid JSON object."
+                failures = sorted({issue["field"] for issue in reading_issues(error)})
+                prompt += (
+                    f" Your previous output failed validation for {', '.join(failures)}. "
+                    "Return exactly one valid JSON object with all required fields and allowed enum values. "
+                    "Verify each appointment window has a real date, a time zone and an end after its start. "
+                    "Leave out individual windows that cannot be represented without guessing."
+                )
     raise ModelError("Reader returned invalid structured output twice")
