@@ -94,3 +94,34 @@ async def test_failed_open_session_can_be_replaced(tmp_path, monkeypatch):
         state = client.get("/api/state").json()
         assert state["status"] == "incomplete"
         assert client.post("/api/control/open", headers={"X-NightSuper": "monitor"}).status_code == 200
+
+
+def test_new_replay_keeps_live_session_controls_selected(tmp_path, monkeypatch):
+    from os import utime
+
+    data, traces, replays = (tmp_path / name for name in ("data", "traces", "replays"))
+    for name, path in {"DATA": data, "TRACE_DIR": traces, "REPLAYS": replays}.items():
+        monkeypatch.setattr(monitor, name, path)
+    traces.mkdir()
+    live_id, replay_id = "a" * 12, "b" * 12
+    replay = replays / "run-test"
+    clock = SimClock(datetime.now(UTC))
+    for root, trace_dir, run_id, scenario, mode, mtime in (
+        (data, traces, live_id, "OPEN", "open", 1),
+        (replay / "state", replay, replay_id, "S1", "replay", 2),
+    ):
+        work = root / run_id
+        work.mkdir(parents=True)
+        marker = root / "latest-run"
+        marker.write_text(run_id)
+        utime(marker, (mtime, mtime))
+        db = create_store(work / "state.sqlite3")
+        save_runtime(db, scenario, clock.now, "{}")
+        audit = Audit(db, clock, trace_dir / f"{run_id}.jsonl", run_id)
+        audit("run_started", scenario=scenario, mode=mode)
+        audit.close()
+        db.close()
+
+    with TestClient(monitor.app) as client:
+        selected = client.get("/api/state").json()
+        assert selected["primary"] and selected["run_id"] == live_id

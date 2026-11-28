@@ -71,6 +71,7 @@ def property_config():
 
 def active():
     markers = [DATA / "latest-run", *REPLAYS.glob("*/state/latest-run")]
+    replay = None
     for marker in sorted((path for path in markers if path.is_file()),
                          key=lambda path: path.stat().st_mtime_ns, reverse=True):
         run_id = marker.read_text().strip()
@@ -79,8 +80,17 @@ def active():
             trace = (TRACE_DIR if primary else marker.parent.parent) / f"{run_id}.jsonl"
             if trace.is_file():
                 db = marker.parent / run_id / "state.sqlite3"
-                return run_id, trace, db, primary
-    return None
+                selection = run_id, trace, db, primary
+                if primary:
+                    if replay is None:
+                        return selection
+                    with connect(db) as state:
+                        runtime = state.execute("SELECT status FROM run_state WHERE id=1").fetchone()
+                    if runtime and runtime["status"] in {"running", "stopping", "stopped"}:
+                        return selection
+                elif replay is None:
+                    replay = selection
+    return replay
 
 
 def connect(path):
