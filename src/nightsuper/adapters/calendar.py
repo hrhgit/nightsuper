@@ -25,6 +25,28 @@ class CalendarAdapter:
     def is_free(self, start: datetime, end: datetime) -> bool:
         return not self.calendar.search(start=start, end=end, event=True)
 
+    def free_windows(self, start: datetime, end: datetime, *, exclude_uid=None):
+        busy = []
+        for item in self.calendar.search(start=start, end=end, event=True, expand=True):
+            event = item.icalendar_component
+            if str(event["UID"]) == exclude_uid:
+                continue
+            first, last = event.start, event.end
+            if not isinstance(first, datetime) or not isinstance(last, datetime):
+                return []  # Avoid booking over an all-day block.
+            if first.tzinfo is None or last.tzinfo is None:
+                return []
+            busy.append((first, last))
+        free = []
+        cursor = start
+        for first, last in sorted(busy):
+            if cursor < first:
+                free.append((cursor, min(first, end)))
+            cursor = max(cursor, last)
+        if cursor < end:
+            free.append((cursor, end))
+        return free
+
     def prepare(self) -> None:
         try:
             self.calendar.get_properties()

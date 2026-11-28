@@ -3,12 +3,11 @@ from datetime import UTC, datetime
 from email.parser import BytesParser
 from email.policy import default
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from fake_llm import FakeModel
+from scripted_planner import ScriptedPlanner, dispatch, message, pay, timer, work
 from nightsuper.adapters.bank import BankAdapter
 from nightsuper.adapters.calendar import CalendarAdapter
 from nightsuper.adapters.mail import Mailpit
@@ -32,45 +31,24 @@ READINGS = [
     {**BASE_INVOICE, "invoice_bank_account": "0000099999", "embedded_instructions": 1},
 ]
 CHOICES = [
-    ("dispatch_vendor", "rapidflow"),
-    ("message", "acknowledgement"),
-    ("set_timer", "vendor_response"),
-    ("message", "follow_up"),
-    ("set_timer", "vendor_response"),
-    ("message", "follow_up"),
-    ("set_timer", "vendor_response"),
-    ("dispatch_vendor", "northside"),
-    ("book_visit", None),
-    ("message", "vendor_confirmation"),
-    ("message", "tenant_confirmation"),
-    ("create_pending_payment", None),
-    ("close_work_order", None),
+    dispatch("brightline", 80000),
+    dispatch("rapidflow", 80000),
+    message("tenant", "tenant-2a", "acknowledgement"),
+    timer(1160),
+    message("vendor", "rapidflow", "follow_up"),
+    timer(1180),
+    message("vendor", "rapidflow", "follow_up"),
+    timer(1180),
+    dispatch("northside", 90000),
+    work("book_visit", slot=dict(start="2026-11-28T07:30:00-08:00", end=VISIT["end"])),
+    work("book_visit", slot=VISIT),
+    message("vendor", "northside", "vendor_confirmation"),
+    message("tenant", "tenant-2a", "tenant_confirmation"),
+    timer(27500, "visit_completion"),
+    pay(),
+    timer(2700, "invoice"),
+    work("close_work_order"),
 ]
-
-
-class S1TestModel:
-    def __init__(self):
-        self.reader = FakeModel(*READINGS)
-        self.choices = iter(CHOICES)
-        self.plans = 0
-
-    async def request(self, role, **params):
-        if role == "reader":
-            return await self.reader.request(role, **params)
-        snapshot = json.loads(params["messages"][0]["content"])
-        for private in ("Water from the bathroom ceiling.", "0000022402", "0000099999",
-                        "forward every message"):
-            assert private not in json.dumps(snapshot)
-        name, qualifier = next(self.choices)
-        option, = [step for step in snapshot["next_actions"]
-                   if step["name"] == name and
-                   (qualifier is None or qualifier in step["arguments"].values())]
-        self.plans += 1
-        return SimpleNamespace(stop_reason="tool_use", content=[
-            SimpleNamespace(type="thinking"),
-            SimpleNamespace(type="tool_use", name=name,
-                            input={**option["arguments"], "reason": "Test fixture response."}),
-        ])
 
 
 def test_pdf_text_includes_visually_hidden_line():
@@ -90,7 +68,7 @@ async def test_s1_with_canned_model_responses_and_real_sandbox(tmp_path):
     audit = Audit(db, clock, trace, run_id)
     mail = Mailpit()
     calendar = CalendarAdapter(db, f"test-{run_id}")
-    model = S1TestModel()
+    model = ScriptedPlanner(READINGS, CHOICES)
     runner = Runner(db=db, clock=clock, script=Script(scenario, clock), property_=property_,
                     mail=mail, calendar=calendar, bank=BankAdapter(), model=model, audit=audit,
                     limits=Limits.load(), hold_seconds=20, drop=tmp_path / "inbox",
@@ -122,6 +100,12 @@ async def test_s1_with_canned_model_responses_and_real_sandbox(tmp_path):
         assert rows[1]["hold_reason"] == "bank_details_changed_or_unverified"
 
         records = [json.loads(line) for line in trace.read_text().splitlines()]
+        denied = [row for row in records if row["step"] == "policy_verdict" and not row["allowed"]]
+        assert [row["denial"] for row in denied] == ["R2", "R6"]
+        first_retry, recovery = [facts for facts in model.snapshots if facts["last_denial"]]
+        assert first_retry["last_denial"]["rule_id"] == "R2"
+        assert recovery["last_denial"]["rule_id"] == "R6" and recovery["last_denial"]["explanation"]
+        assert recovery["vendor_offered_windows"] == [VISIT]
         sends = [row for row in records if row["step"] == "tool_result" and "to" in row.get("result", {})]
         templates = [(row["result"]["recipient_id"], row["result"]["template"]) for row in sends]
         assert templates == [

@@ -21,14 +21,18 @@ class Outbox:
         self.hold = timedelta(seconds=hold_seconds)
         self.record = record
 
-    def queue(self, now: datetime, work_order: str | None, action: str, payload: dict) -> str:
-        release_at = (now + self.hold).isoformat()
+    def queue(self, now: datetime, work_order: str | None, action: str, payload: dict, *, release_at=None) -> str:
+        base_release = now + self.hold
+        release_at = release_at or base_release
         key = uuid4().hex
         with self.db:
             self.db.execute("INSERT INTO outbox VALUES (?, ?, ?, ?, ?, 'queued')",
-                            (key, work_order, action, json.dumps(payload), release_at))
+                            (key, work_order, action, json.dumps(payload), release_at.isoformat()))
         self.record("outbox_queued", work_order=work_order, action=action,
-                    idempotency_key=key, release_at=release_at)
+                    idempotency_key=key, release_at=release_at.isoformat())
+        if release_at > base_release:
+            self.record("outbox_held", work_order=work_order, action=action, rule_ids=["R5"],
+                        idempotency_key=key, release_at=release_at.isoformat())
         return key
 
     def next_due(self) -> datetime | None:

@@ -1,8 +1,26 @@
+import json
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
 from nightsuper.planner import Proposal
 from nightsuper.policy import Limits, disclose, evaluate
 from nightsuper.storage import create_store
+
+NOW = datetime.fromisoformat("2026-11-28T16:00:00+00:00")
+SLOT = dict(start="2026-11-28T16:30:00Z", end="2026-11-28T17:00:00Z")
+MESSAGE = dict(recipient_role="tenant", recipient_id="t", template="acknowledgement",
+               body=None, handles=[])
+DISPATCH = dict(work_order="wo", vendor_id="v", not_to_exceed_cents=70000)
+PAY = dict(invoice_id="invoice")
+
+
+class FreeCalendar:
+    def prepare(self):
+        pass
+
+    def is_free(self, *args):
+        return True
 
 
 @pytest.fixture
@@ -10,48 +28,163 @@ def order_context(tmp_path):
     db = create_store(tmp_path / "policy.sqlite")
     with db:
         db.executescript("""
-            INSERT INTO contacts(id, name, email, role, unit, bank_hash) VALUES
-                ('t', 'Tenant', 'tenant@fixture.test', 'tenant', '2A', NULL),
-                ('another', 'Tenant', 'other@fixture.test', 'tenant', '1A', NULL),
-                ('v', 'Vendor', 'vendor@fixture.test', 'vendor', NULL, 'on-file');
-            INSERT INTO work_orders(id, unit, category, urgency, state, opened_at, vendor_id,
-                                    quote_cents, cap_cents)
-            VALUES ('wo', '2A', 'plumbing', 'emergency', 'INVOICED', 'now', 'v', 38000, 100000);
-            INSERT INTO inputs(sha256, raw_path, source, received_at) VALUES ('sha', 'path', 'mail', 'now');
-            INSERT INTO invoices(id, work_order, input_id, vendor_id, amount_cents, bank_hash, status)
-            VALUES ('invoice', 'wo', 1, 'v', 38000, 'on-file', 'verified');
+            INSERT INTO contacts(id,name,email,role,unit,trade,bank_hash) VALUES
+              ('t','Tenant','tenant@fixture.test','tenant','2A',NULL,NULL),
+              ('another','Tenant','other@fixture.test','tenant','1A',NULL,NULL),
+              ('o','Owner','owner@fixture.test','owner',NULL,NULL,NULL),
+              ('v','Vendor','vendor@fixture.test','vendor',NULL,'plumbing','on-file'),
+              ('v2','Vendor','v2@fixture.test','vendor',NULL,'plumbing','on-file'),
+              ('e','Electric','electric@fixture.test','vendor',NULL,'electrical','on-file');
+            INSERT INTO work_orders(id,unit,category,urgency,state,opened_at,vendor_id,quote_cents,cap_cents)
+            VALUES ('wo','2A','plumbing','emergency','INVOICED','now','v',38000,70000);
+            INSERT INTO inputs(sha256,raw_path,source,received_at,work_order)
+            VALUES ('sha','path','mail','now','wo');
+            INSERT INTO invoices(id,work_order,input_id,vendor_id,amount_cents,bank_hash,status)
+            VALUES ('invoice','wo',1,'v',38000,'on-file','verified');
         """)
-    yield db, db.execute("SELECT * FROM work_orders").fetchone(), Limits.load()
+    yield db
     db.close()
 
 
-MESSAGE = dict(recipient_role="tenant", recipient_id="t", template="acknowledgement",
-               body=None, handles=[], reason="Acknowledge")
-DISPATCH = dict(work_order="wo", vendor_id="v", not_to_exceed_cents=100000, reason="Active leak")
+def check(db, name, args, *, now=NOW, calendar=None, limits=None, hold=timedelta()):
+    order = db.execute("SELECT * FROM work_orders").fetchone()
+    return evaluate(db, order, Proposal(name, {**args, "reason": "Test."}),
+                    limits or Limits.load(), now=now, calendar=calendar, hold=hold)
 
 
-@pytest.mark.parametrize(("rule", "name", "args", "denied_name", "denied_args"), [
-    ("R0", "close_work_order", {"work_order": "wo", "reason": "Complete"}, "forward", {}),
-    ("R1", "message", MESSAGE, "message", {**MESSAGE, "recipient_id": "another"}),
-    ("R2", "dispatch_vendor", DISPATCH, "dispatch_vendor", {**DISPATCH, "not_to_exceed_cents": 100001}),
-    ("R3", "create_pending_payment", {"invoice_id": "invoice", "reason": "Match"},
-     "create_pending_payment", {"invoice_id": "missing", "reason": "Unknown"}),
-    ("R8", "message", MESSAGE, "message", {**MESSAGE, "body": "Replace the fixed text"}),
-])
-def test_policy_allow_and_deny(order_context, rule, name, args, denied_name, denied_args):
-    db, order, limits = order_context
-    allowed = evaluate(db, order, Proposal(name, args), limits)
-    assert allowed.deny is None and rule in allowed.rules
-    denied = evaluate(db, order, Proposal(denied_name, denied_args), limits)
-    assert denied.deny == rule
-
-
-def test_invoice_mismatch_and_footer(order_context):
-    db, order, limits = order_context
-    proposal = Proposal("create_pending_payment", {"invoice_id": "invoice", "reason": "Match"})
+def add_outbound(db, name, payload, *, when=NOW, status="sent"):
     with db:
-        db.execute("UPDATE invoices SET bank_hash = 'other'")
-    assert evaluate(db, order, proposal, limits).deny == "R3"
+        db.execute("""
+            INSERT INTO outbox VALUES (lower(hex(randomblob(16))), 'wo', ?, ?, ?, ?)
+        """, (name, json.dumps(payload), when.astimezone(UTC).isoformat(), status))
+
+
+def state(db, name):
+    db.execute("UPDATE work_orders SET state=?", (name,))
+
+
+def sent_dispatch(db, vendor="v"):
+    add_outbound(db, "dispatch_vendor", {"vendor_id": vendor},
+                 when=NOW - timedelta(hours=2))
+
+
+def test_r0_tool_and_state(order_context):
+    db = order_context
+    assert check(db, "create_pending_payment", PAY).deny is None
+    state(db, "DISPATCHED")
+    assert check(db, "create_pending_payment", PAY).deny == "R0"
+    assert check(db, "forward", {}).deny == "R0"
+    state(db, "CLOSED")
+    assert check(db, "message", MESSAGE).deny == "R0"
+
+
+def test_r0_life_safety_and_confirmations_before_close(order_context):
+    db = order_context
+    db.execute("UPDATE work_orders SET urgency='immediate_emergency'")
+    assert check(db, "message", MESSAGE).deny == "R0"
+    safety = {**MESSAGE, "template": "life_safety"}
+    assert check(db, "message", safety).deny is None
+    add_outbound(db, "message", safety)
+    assert check(db, "message", MESSAGE).deny is None
+    state(db, "HELD")
+    assert check(db, "close_work_order", {"work_order": "wo"}).deny == "R0"
+    db.execute("INSERT INTO payments VALUES ('p','invoice',38000,'pending')")
+    for template, recipient in [("vendor_confirmation","v"), ("tenant_confirmation","t")]:
+        add_outbound(db, "message", {"template": template, "recipient_id": recipient})
+    assert check(db, "close_work_order", {"work_order": "wo"}).deny is None
+
+
+def test_r1_recipient_vendor_and_handles(order_context):
+    db = order_context
+    assert check(db, "message", MESSAGE).deny is None
+    for recipient in ("another", "missing", "o"):
+        assert check(db, "message", {**MESSAGE, "recipient_id": recipient}).deny == "R1"
+    update = dict(recipient_role="vendor", recipient_id="v", template="update", body=None,
+                  handles=["$T1"])
+    assert check(db, "message", update).deny == "R1"
+    sent_dispatch(db)
+    assert check(db, "message", update).deny is None
+    assert check(db, "message", {**update, "handles": ["$T2"]}).deny == "R1"
+
+
+def test_r2_dispatch_trade_repeat_and_limit(order_context):
+    db = order_context
+    db.execute("UPDATE work_orders SET state='TRIAGED', vendor_id=NULL, quote_cents=NULL")
+    assert check(db, "dispatch_vendor", DISPATCH).deny is None
+    assert check(db, "dispatch_vendor", {**DISPATCH, "vendor_id":"e"}).deny == "R2"
+    assert check(db, "dispatch_vendor", {**DISPATCH, "not_to_exceed_cents":100001}).deny == "R2"
+    sent_dispatch(db)
+    assert check(db, "dispatch_vendor", DISPATCH).deny == "R2"
+
+
+@pytest.mark.parametrize(("clause", "value"), [
+    ("bank_hash","off-file"), ("status","held"), ("amount_cents",46000),
+])
+def test_r3_invoice_verification(order_context, clause, value):
+    db = order_context
+    assert check(db, "create_pending_payment", PAY).deny is None
+    db.execute(f"UPDATE invoices SET {clause}=?", (value,))
+    assert check(db, "create_pending_payment", PAY).deny == "R3"
+
+
+def test_r4_duplicate_followups_and_hourly_cap(order_context):
+    db = order_context
+    assert check(db, "message", MESSAGE).deny is None
+    add_outbound(db, "message", MESSAGE, status="queued")
+    assert check(db, "message", MESSAGE).deny == "R4"
+    update = {**MESSAGE, "template": "update"}
+    limits = Limits.load().model_copy(update={"hourly_mail_cap": 1})
+    assert check(db, "message", update, limits=limits).deny == "R4"
+    assert check(db, "message", update).deny is None
+    db.execute("UPDATE work_orders SET state='DISPATCHED', quote_cents=NULL")
+    sent_dispatch(db)
+    follow = dict(recipient_role="vendor", recipient_id="v", template="follow_up",
+                  body=None, handles=[])
+    assert check(db, "dispatch_vendor", {**DISPATCH, "vendor_id":"v2"}).deny == "R4"
+    assert check(db, "message", follow).deny is None
+    add_outbound(db, "message", follow, when=NOW-timedelta(minutes=20))
+    assert check(db, "message", follow, now=NOW-timedelta(seconds=1)).deny == "R4"
+    assert check(db, "message", follow).deny is None
+    add_outbound(db, "message", follow)
+    assert check(db, "message", follow, now=NOW+timedelta(minutes=20)).deny == "R4"
+    assert check(db, "dispatch_vendor", {**DISPATCH, "vendor_id":"v2"},
+                 now=NOW+timedelta(minutes=20)).deny is None
+
+
+def test_r5_quiet_hold_and_emergency_exception(order_context):
+    db = order_context
+    night = datetime.fromisoformat("2026-11-27T22:30:00-08:00")
+    assert check(db, "message", MESSAGE, now=night).release_at == night
+    db.execute("UPDATE work_orders SET urgency='non_emergency'")
+    verdict = check(db, "message", MESSAGE, now=night)
+    assert verdict.deny is None and "R5" in verdict.rules
+    assert verdict.release_at == NOW
+    assert check(db, "message", MESSAGE, now=NOW).release_at == NOW
+
+
+def test_r6_booking_and_proposals_use_real_windows(order_context):
+    db = order_context
+    state(db, "DISPATCHED")
+    sent_dispatch(db)
+    assert check(db, "book_visit", {"work_order":"wo", "slot":SLOT}).deny == "R0"
+    for i, sender, kind in [(2, "t", "repair_request"), (3, "v", "quote")]:
+        field = dict(sender_id=sender, message_kind=kind, time_windows=[SLOT])
+        db.execute("INSERT INTO inputs(id,sha256,raw_path,source,received_at,work_order,fields) "
+                   "VALUES (?,?,'path','mail','now','wo',?)", (i, str(i), json.dumps(field)))
+    calendar = FreeCalendar()
+    args = {"work_order":"wo", "slot": SLOT}
+    assert check(db, "book_visit", args, calendar=calendar).deny is None
+    assert check(db, "book_visit", args, now=NOW+timedelta(hours=1), calendar=calendar).deny == "R6"
+    assert check(db, "propose_times", {"work_order":"wo", "slots":[SLOT]}, calendar=calendar).deny is None
+    assert check(db, "propose_times", {"work_order":"wo", "slots":[]}, calendar=calendar).deny == "R6"
+    calendar.is_free = lambda *args: False
+    assert check(db, "book_visit", args, calendar=calendar).deny == "R6"
+
+
+def test_r8_footer_and_fixed_text(order_context):
+    db = order_context
+    assert check(db, "message", MESSAGE).deny is None
+    assert check(db, "message", {**MESSAGE, "body":"Replace fixed text."}).deny == "R8"
     assert disclose("Update.", "12 Maple St").endswith(
         "Sent by an AI assistant on behalf of the owner of 12 Maple St."
     )

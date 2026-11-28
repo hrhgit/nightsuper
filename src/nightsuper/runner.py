@@ -16,7 +16,7 @@ from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
 from .orders import Orders, State, TERMINAL
 from .outbox import Outbound, Outbox
-from .planner import plan
+from .planner import Proposal, plan
 from .policy import disclose, evaluate, invoice_hold_reason
 from .reader import cents, read
 from .rules import LIFE_SAFETY, duplicate_order, invoice_facts, matching_vendor_order, urgency
@@ -40,7 +40,7 @@ class Runner:
         self.audit, self.limits, self.drop, self.raw = audit, limits, drop, raw
         self.orders = Orders(db, audit)
         self.outbox = Outbox(db, hold_seconds, audit)
-        self.workflow = Workflow(self.orders, property_, limits, calendar, self.outbox.hold)
+        self.workflow = Workflow(self.orders, property_, limits, calendar)
         self.safety_texts = read_yaml(Path("config/safety_texts.yml"))
         self.owner = next(contact for contact in property_.contacts if contact.role == "owner")
         self.dirty = {}
@@ -72,7 +72,7 @@ class Runner:
                 if result is None:
                     if item.action != "system_mail" and order["state"] not in TERMINAL:
                         self._escalate(item.work_order, f"Tool failed: {item.action}")
-                else:
+                elif item.action != "system_mail":
                     self.dirty[item.work_order] = None
 
             if (not self.budget_stop and self.clock.next_due is not None
@@ -250,6 +250,8 @@ class Runner:
         with self.db:
             self.db.execute("UPDATE invoices SET status = ?, hold_reason = ? WHERE id = ?",
                             ("held" if reason else "verified", reason, invoice_id))
+            self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? "
+                            "AND reason IN ('visit_completion', 'invoice')", (order_id,))
         self.audit("invoice_held" if reason else "invoice_verified", work_order=order_id, rule="R3",
                    invoice_id=invoice_id, amount_cents=amount, bank_hash=bank_hash, bank_last4=last4,
                    reason_code=reason, note="suspected fraud; held for owner" if reason else "match")
@@ -260,9 +262,7 @@ class Runner:
             self.orders.transition(order_id, State.INVOICED)
 
     async def _plan_order(self, order_id):
-        if self.db.execute("""
-            SELECT 1 FROM outbox WHERE work_order=? AND status='queued' AND action <> 'system_mail'
-        """, (order_id,)).fetchone():
+        if self.orders.get(order_id)["state"] in TERMINAL:
             return
         self.audit.active_order = order_id
         try:
@@ -272,13 +272,9 @@ class Runner:
 
     async def _proposal_loop(self, order_id):
         denial = None
-        while True:
+        for _ in range(self.limits.planner_calls_per_change):
             order = self.orders.get(order_id)
-            snapshot = self.workflow.snapshot(order, self.clock.now,
-                                              drained=self.clock.next_due is None, denial=denial)
-            options = snapshot["next_actions"]
-            if not options:
-                return
+            snapshot = self.workflow.snapshot(order, self.clock.now, denial=denial)
             try:
                 proposal = await plan(self.model, snapshot)
             except BudgetReached:
@@ -287,39 +283,40 @@ class Runner:
                 self.audit("planner_failed", error=str(error))
                 self._escalate(order_id, "The planner could not choose an action.")
                 return
-            verdict = evaluate(self.db, order, proposal, self.limits)
+            verdict = evaluate(self.db, order, proposal, self.limits, now=self.clock.now,
+                               calendar=self.calendar, hold=self.outbox.hold)
             action = verdict.action
             reason = self.audit.safe_text(str(proposal.arguments.get("reason", "")).split("\n", 1)[0])
             self.audit("planner_proposal", action=self.audit.safe_text(proposal.name), reason=reason,
                        arguments=(action.model_dump(mode="json", exclude={"reason", "body"})
                                   if action and len(verdict.rules) and not verdict.deny else {}))
-            denial = verdict.deny
-            rules = list(verdict.rules)
-            if (not denial and proposal.name != "escalate_to_owner"
-                    and not self.workflow.matches(proposal.name, action, options)):
-                denial = "workflow"
-                rules.append(denial)
-            self.audit("policy_verdict", allowed=denial is None, rule_ids=rules, denial=denial)
+            denial = (dict(rule_id=verdict.deny, explanation=verdict.explanation)
+                      if verdict.deny else None)
+            self.audit("policy_verdict", allowed=denial is None, rule_ids=verdict.rules,
+                       denial=verdict.deny, explanation=verdict.explanation)
             if denial:
                 with self.db:
                     count = self.db.execute("""
                         UPDATE work_orders SET denials = denials + 1 WHERE id=? RETURNING denials
                     """, (order_id,)).fetchone()[0]
                 if count >= 2:
-                    self._escalate(order_id, f"Policy denied action ({denial}).")
+                    self._escalate(order_id, f"Policy denied two consecutive actions ({verdict.deny}).")
                     return
                 continue
 
+            with self.db:
+                self.db.execute("UPDATE work_orders SET denials=0 WHERE id=?", (order_id,))
             arguments = action.model_dump(mode="json", exclude={"reason", "work_order"})
             if proposal.name == "set_timer":
                 self.orders.timer(order_id, action.timer_reason,
                                   self.clock.now + timedelta(seconds=action.delay_seconds))
-                self.dirty[order_id] = None
             elif proposal.name == "escalate_to_owner":
                 self._escalate(order_id, action.reason_code)
             else:
-                self.outbox.queue(self.clock.now, order_id, proposal.name, arguments)
+                self.outbox.queue(self.clock.now, order_id, proposal.name, arguments,
+                                  release_at=verdict.release_at)
             return
+        self._escalate(order_id, "The planner reached its retry limit for this change.")
 
     def _owner_mail(self, order_id, subject, body, *, template="owner_review"):
         self.outbox.queue(self.clock.now, order_id, "system_mail",
@@ -366,8 +363,15 @@ class Runner:
                               data["subject"], data["text"], data["template"])
         order_id = item.work_order
         order = self.orders.get(order_id)
-        if order["state"] in TERMINAL:
-            raise ValueError("Work order is no longer active")
+        args = {**data, "reason": "Recheck before release"}
+        if name not in {"message", "create_pending_payment"}:
+            args["work_order"] = order_id
+        verdict = evaluate(self.db, order, Proposal(name, args), self.limits,
+                           now=self.clock.now, calendar=self.calendar, releasing_id=item.id)
+        if verdict.deny:
+            self.audit("release_denied", work_order=order_id, rule_ids=verdict.rules,
+                       denial=verdict.deny, explanation=verdict.explanation)
+            raise ValueError("Action no longer passes policy")
         if name == "dispatch_vendor":
             if order["state"] not in {State.TRIAGED, State.DISPATCHED} or order["quote_cents"]:
                 raise ValueError("The work order no longer needs a dispatch")

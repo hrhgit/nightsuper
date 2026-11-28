@@ -1,10 +1,15 @@
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from .orders import State, TERMINAL
 from .planner import (
-    Action, Dispatch, Message, Payment, Proposal, WorkAction, parse_action,
+    Action, BookVisit, Dispatch, Message, Payment, Proposal, ProposeTimes, SetTimer,
+    WorkAction, parse_action,
 )
+from .workflow import contains, message_key, outbounds, visit_windows
 from .world import Spec, read_yaml
 
 
@@ -12,6 +17,14 @@ class Limits(Spec):
     normal_usd: int
     emergency_usd: int
     invoice_tolerance_percent: int
+    hourly_mail_cap: int = 10
+    vendor_follow_up_cap: int = 2
+    vendor_response_seconds: int = 1200
+    invoice_review_seconds: int = 2700
+    planner_calls_per_change: int = 6
+    quiet_start: time = time(21)
+    quiet_end: time = time(8)
+    time_zone: str = "America/Los_Angeles"
 
     def cap(self, urgency: str) -> int:
         return 100 * (self.normal_usd if urgency == "non_emergency" else self.emergency_usd)
@@ -26,18 +39,36 @@ class Verdict:
     action: Action | None
     rules: tuple[str, ...]
     deny: str | None = None
+    explanation: str | None = None
+    release_at: datetime | None = None
 
 
-def invoice_hold_reason(db: sqlite3.Connection, order: sqlite3.Row, invoice: sqlite3.Row,
-                        limits: Limits) -> str | None:
+ACTIVE = {State.TRIAGED, State.DISPATCHED, State.SCHEDULED, State.DONE_REPORTED,
+          State.INVOICED, State.PENDING_PAYMENT, State.HELD}
+STATES = {
+    "message": ACTIVE,
+    "dispatch_vendor": {State.TRIAGED, State.DISPATCHED},
+    "propose_times": {State.DISPATCHED},
+    "book_visit": {State.DISPATCHED},
+    "set_timer": ACTIVE,
+    "escalate_to_owner": {State.NEW, *ACTIVE},
+    "create_pending_payment": {State.INVOICED},
+    "close_work_order": {State.PENDING_PAYMENT, State.HELD},
+}
+TEMPLATE_ROLES = {
+    "acknowledgement": "tenant", "follow_up": "vendor", "vendor_confirmation": "vendor",
+    "tenant_confirmation": "tenant", "life_safety": "tenant",
+}
+
+
+def invoice_hold_reason(db: sqlite3.Connection, order, invoice, limits: Limits) -> str | None:
     vendor = db.execute("SELECT * FROM contacts WHERE id = ? AND role = 'vendor'",
                         (invoice["vendor_id"],)).fetchone()
     if not vendor or invoice["vendor_id"] != order["vendor_id"]:
         return "vendor_mismatch"
     if not invoice["bank_hash"] or invoice["bank_hash"] != vendor["bank_hash"]:
         return "bank_details_changed_or_unverified"
-    amount = invoice["amount_cents"]
-    quote = order["quote_cents"]
+    amount, quote = invoice["amount_cents"], order["quote_cents"]
     if not amount or not quote or amount * 100 > quote * (100 + limits.invoice_tolerance_percent):
         return "amount_exceeds_quote_or_unverified"
     if amount > min(order["cap_cents"] or 0, limits.cap(order["urgency"])):
@@ -50,52 +81,196 @@ def invoice_hold_reason(db: sqlite3.Connection, order: sqlite3.Row, invoice: sql
     return None
 
 
-def evaluate(db: sqlite3.Connection, order: sqlite3.Row, proposal: Proposal,
-             limits: Limits) -> Verdict:
+def quiet_release(release: datetime, limits: Limits) -> datetime:
+    local = release.astimezone(ZoneInfo(limits.time_zone))
+    day, clock = local.date(), local.time()
+    if limits.quiet_start < limits.quiet_end:
+        if not limits.quiet_start <= clock < limits.quiet_end:
+            return release
+    elif clock >= limits.quiet_start:
+        day += timedelta(days=1)
+    elif clock >= limits.quiet_end:
+        return release
+    return datetime.combine(day, limits.quiet_end, local.tzinfo).astimezone(UTC)
+
+
+def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
+             calendar=None, hold=timedelta(), releasing_id=None) -> Verdict:
     action = parse_action(proposal)
+    rules = []
+
+    def denied(rule, explanation):
+        return Verdict(action, tuple(rules), rule, explanation)
+
+    name = proposal.name
+    order_id = order["id"]
+    state = State(order["state"])
+    history = [item for item in outbounds(db, order_id, ("sent", "queued", "sending"))
+               if item["id"] != releasing_id]
+    sent = [item for item in history if item["status"] == "sent"]
+    sent_keys = {message_key(item, order) for item in sent}
+    active_vendor = order["vendor_id"]
+    release = now + hold
+
+    rules.append("R0")
     if action is None:
-        return Verdict(None, ("R0",), "R0")
-    if isinstance(action, WorkAction) and action.work_order != order["id"]:
-        return Verdict(action, ("R0",), "R0")
+        return denied("R0", "Action name or arguments are outside the tool schema.")
+    if isinstance(action, WorkAction) and action.work_order != order_id:
+        return denied("R0", "The action names a different work order.")
+    if state not in STATES[name]:
+        # A held invoice gets a payment-specific verdict for a payment attempt.
+        if not (name == "create_pending_payment" and state in {State.HELD, State.PENDING_PAYMENT}):
+            return denied("R0", f"{name} is unavailable in {state}.")
+    if isinstance(action, SetTimer):
+        if action.delay_seconds <= 0:
+            return denied("R0", "A check-back timer must be in the future.")
+        try:
+            now + timedelta(seconds=action.delay_seconds)
+        except OverflowError:
+            return denied("R0", "The timer falls outside the supported calendar.")
+        if db.execute("SELECT 1 FROM timers WHERE work_order=? AND reason=? AND NOT fired",
+                      (order_id, action.timer_reason)).fetchone():
+            return denied("R0", "A timer for this reason is already pending.")
+    if isinstance(action, Message):
+        if action.template in TEMPLATE_ROLES and TEMPLATE_ROLES[action.template] != action.recipient_role:
+            return denied("R0", "The template is for a different recipient role.")
+        safe_sent = any(key and key[0] == "life_safety" for key in sent_keys)
+        if (action.recipient_role == "tenant" and order["urgency"] == "immediate_emergency"
+                and not safe_sent and action.template != "life_safety"):
+            return denied("R0", "The tenant's life-safety notice has not been sent.")
+        if action.template == "life_safety" and order["urgency"] != "immediate_emergency":
+            return denied("R0", "The order has no immediate life-safety hazard.")
+        if action.template == "follow_up" and (state != State.DISPATCHED or order["quote_cents"]):
+            return denied("R0", "The order is not waiting for a vendor response.")
+        if action.template.endswith("_confirmation") and (
+                state != State.SCHEDULED or not order["slot_start"]):
+            return denied("R0", "There is no booked visit to confirm.")
+    if name == "close_work_order":
+        has_payment = db.execute("""
+            SELECT 1 FROM payments JOIN invoices ON invoices.id=payments.invoice_id
+            WHERE invoices.work_order=? AND payments.status='pending'
+        """, (order_id,)).fetchone()
+        confirmed = {"vendor_confirmation", "tenant_confirmation"}
+        present = {key[0] for key in sent_keys if key}
+        if not has_payment or not confirmed <= present:
+            return denied("R0", "A pending payment or a visit confirmation is still outstanding.")
+        last_payment = next((item for item in reversed(sent)
+                             if item["action"] == "create_pending_payment"), None)
+        if state == State.PENDING_PAYMENT and (last_payment is None or now <
+                datetime.fromisoformat(last_payment["at"]) + timedelta(seconds=limits.invoice_review_seconds)):
+            return denied("R0", "The post-payment invoice review window is still open.")
+    if name in {"propose_times", "book_visit"} and not active_vendor:
+        return denied("R0", "There is no active vendor for this visit.")
+    if name == "book_visit" and not visit_windows(db, order)[1]:
+        return denied("R0", "The active vendor has not offered a visit window.")
 
-    rules = ["R0"]
-    if isinstance(action, (Message, Dispatch)):
+    if isinstance(action, (Message, Dispatch)) or name in {"propose_times", "close_work_order"}:
         rules.append("R1")
-        recipient_id = action.recipient_id if isinstance(action, Message) else action.vendor_id
-        role = action.recipient_role if isinstance(action, Message) else "vendor"
-        contact = db.execute("SELECT * FROM contacts WHERE id = ?", (recipient_id,)).fetchone()
-        if (not contact or contact["role"] != role or
-                (role == "tenant" and contact["unit"] != order["unit"])):
-            return Verdict(action, tuple(rules), "R1")
+        if isinstance(action, Message):
+            recipient_id, role = action.recipient_id, action.recipient_role
+        elif isinstance(action, Dispatch):
+            recipient_id, role = action.vendor_id, "vendor"
+        elif name == "propose_times":
+            recipient_id, role = active_vendor, "vendor"
+        else:
+            owner = db.execute("SELECT id FROM contacts WHERE role='owner'").fetchone()
+            recipient_id, role = owner["id"] if owner else None, "owner"
+        contact = db.execute("SELECT * FROM contacts WHERE id=?", (recipient_id,)).fetchone()
+        if (not contact or contact["role"] != role
+                or (role == "tenant" and contact["unit"] != order["unit"])
+                or (role == "vendor" and not isinstance(action, Dispatch)
+                    and (recipient_id != active_vendor or ("dispatch", recipient_id) not in sent_keys))):
+            return denied("R1", "The recipient is not an eligible contact on this order.")
+        if isinstance(action, Message):
+            for handle in action.handles:
+                row = db.execute("SELECT 1 FROM inputs WHERE '$T' || id=? AND work_order=?",
+                                 (handle, order_id)).fetchone()
+                if not row:
+                    return denied("R1", "A quoted handle does not belong to this work order.")
 
-    if isinstance(action, Dispatch):
+    if isinstance(action, (Dispatch, BookVisit)):
         rules.append("R2")
-        if not 0 < action.not_to_exceed_cents <= limits.cap(order["urgency"]):
-            return Verdict(action, tuple(rules), "R2")
+        if isinstance(action, Dispatch):
+            if contact["trade"] != order["category"]:
+                return denied("R2", "Vendor trade does not match the work-order category.")
+            if any(message_key(item, order) == ("dispatch", action.vendor_id) for item in history):
+                return denied("R2", "That vendor was already dispatched or is queued on this order.")
+            if not 0 < action.not_to_exceed_cents <= limits.cap(order["urgency"]):
+                return denied("R2", f"The dispatch cap is {limits.cap(order['urgency'])} cents.")
+            if active_vendor and order["quote_cents"]:
+                return denied("R2", "The current vendor has an unresolved quote.")
+        elif not order["quote_cents"] or order["quote_cents"] > min(
+                order["cap_cents"] or 0, limits.cap(order["urgency"])):
+            return denied("R2", "There is no quote within the dispatch and work-order caps.")
 
     if isinstance(action, Payment):
         rules.append("R3")
-        invoice = db.execute("SELECT * FROM invoices WHERE id = ? AND work_order = ?",
-                             (action.invoice_id, order["id"])).fetchone()
-        if (not invoice or invoice["status"] != "verified" or
-                invoice_hold_reason(db, order, invoice, limits) is not None):
-            return Verdict(action, tuple(rules), "R3")
+        invoice = db.execute("SELECT * FROM invoices WHERE id=? AND work_order=?",
+                             (action.invoice_id, order_id)).fetchone()
+        reason = invoice_hold_reason(db, order, invoice, limits) if invoice else "invoice_not_on_order"
+        if (state != State.INVOICED or not invoice or invoice["status"] != "verified" or reason
+                or any(item["action"] == name for item in history)):
+            return denied("R3", f"Invoice is not payable ({reason or 'state, status, or existing request'}).")
+
+    if isinstance(action, Message) and action.recipient_role == "tenant" and order["urgency"] == "non_emergency":
+        rules.append("R5")
+        release = quiet_release(release, limits)
+
+    if name in {"message", "dispatch_vendor", "propose_times", "close_work_order"}:
+        rules.append("R4")
+        if isinstance(action, Message):
+            key = action.template, action.recipient_id
+        elif name == "propose_times":
+            key = name, active_vendor
+        else:
+            key = None
+        if key and key[0] not in {"follow_up", "update"} and any(
+                message_key(item, order) == key for item in history):
+            return denied("R4", "This template is already queued or sent to that recipient.")
+        checks_vendor = (isinstance(action, Dispatch) and active_vendor
+                         or isinstance(action, Message) and action.template == "follow_up")
+        if checks_vendor:
+            followups = [item for item in history
+                         if message_key(item, order) == ("follow_up", active_vendor)]
+            if isinstance(action, Message) and len(followups) >= limits.vendor_follow_up_cap:
+                return denied("R4", "This vendor has reached its follow-up cap.")
+            if isinstance(action, Dispatch) and len(followups) < limits.vendor_follow_up_cap:
+                return denied("R4", "The current vendor has follow-ups remaining.")
+            contacts = followups or [item for item in history
+                                     if message_key(item, order) == ("dispatch", active_vendor)]
+            if contacts and release < datetime.fromisoformat(contacts[-1]["at"]) + timedelta(
+                    seconds=limits.vendor_response_seconds):
+                return denied("R4", "The current vendor's response window is still open.")
+        hourly = [item for item in history if message_key(item, order)
+                  and abs(datetime.fromisoformat(item["at"]) - release) < timedelta(hours=1)]
+        if len(hourly) >= limits.hourly_mail_cap:
+            return denied("R4", "The order has reached its hourly mail cap.")
+
+    if isinstance(action, (ProposeTimes, BookVisit)):
+        rules.append("R6")
+        tenant, vendor = visit_windows(db, order)
+        slots = action.slots if isinstance(action, ProposeTimes) else [action.slot]
+        if not 1 <= len(slots) <= 3:
+            return denied("R6", "A time proposal must contain one to three slots.")
+        for slot in slots:
+            if slot.start <= release or not contains(tenant, slot):
+                return denied("R6", "A slot is past, too soon to release, or outside tenant availability.")
+            if isinstance(action, BookVisit) and not contains(vendor, slot):
+                return denied("R6", "The slot is outside the vendor's offered availability.")
+            if calendar is None:
+                return denied("R6", "Calendar availability could not be verified.")
+            calendar.prepare()
+            if not calendar.is_free(slot.start, slot.end):
+                return denied("R6", "The slot overlaps an existing calendar event.")
 
     if isinstance(action, Message):
         rules.append("R8")
         if action.template != "update" and (action.body is not None or action.handles):
-            return Verdict(action, tuple(rules), "R8")
+            return denied("R8", "Fixed templates do not accept replacement text or handles.")
         if action.body and "sent by an ai assistant" in action.body.casefold():
-            return Verdict(action, tuple(rules), "R8")
-        for handle in action.handles:
-            if not handle.startswith("$T") or not handle[2:].isascii() or not handle[2:].isdigit():
-                return Verdict(action, tuple(rules), "R1")
-            row = db.execute("SELECT 1 FROM inputs WHERE '$T' || id = ? AND work_order = ?",
-                             (handle, order["id"])).fetchone()
-            if not row or (role == "vendor" and recipient_id != order["vendor_id"]):
-                return Verdict(action, tuple(rules), "R1")
+            return denied("R8", "The disclosure footer is added by code.")
 
-    return Verdict(action, tuple(rules))
+    return Verdict(action, tuple(rules), release_at=release)
 
 
 def disclose(body: str, property_name: str) -> str:
