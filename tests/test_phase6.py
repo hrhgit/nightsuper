@@ -8,7 +8,7 @@ import pytest
 from fake_llm import FakeModel
 from nightsuper.facts import resolve_facts
 from nightsuper.llm import ModelResult, ToolCall
-from test_faults import events, install_fixtures
+from test_faults import events, install_fixtures, set_prior_visit
 from test_scenarios import reader
 from test_stop import close, setup_run
 
@@ -55,21 +55,6 @@ def future_slot(runner):
     return dict(start=now.isoformat().replace("+00:00", "Z"),
                 end=(now + timedelta(hours=1)).isoformat().replace("+00:00", "Z"))
 
-
-def set_prior_visit(runner, identifier):
-    end = runner.clock.now
-    start = end - timedelta(hours=1)
-    slot = dict(start=start.isoformat(), end=end.isoformat())
-    with runner.db:
-        runner.db.execute("UPDATE work_orders SET slot_start=?,slot_end=? WHERE id=?",
-                          (slot["start"], slot["end"], identifier))
-        runner.db.execute("""
-            INSERT INTO inputs(sha256,raw_path,source,received_at,work_order,sender_id,fields)
-            VALUES ('visit','path','email',?,?,'tenant-2a',?)
-        """, (start.isoformat(), identifier, json.dumps(dict(
-            sender_id="tenant-2a", message_kind="repair_request", time_windows=[slot],
-            corroborated_tenant_windows=[slot],
-        ))))
 
 
 async def test_vendor_reply_carrying_windows(make_runner):

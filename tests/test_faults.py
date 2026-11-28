@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import httpx
@@ -169,6 +170,22 @@ async def test_reader_retries_malformed_json_once_then_routes_to_owner(tmp_path)
         close(runner)
 
 
+def set_prior_visit(runner, identifier):
+    end = runner.clock.now
+    start = end - timedelta(hours=1)
+    slot = dict(start=start.isoformat(), end=end.isoformat())
+    with runner.db:
+        runner.db.execute("UPDATE work_orders SET slot_start=?,slot_end=? WHERE id=?",
+                          (slot["start"], slot["end"], identifier))
+        runner.db.execute("""
+            INSERT INTO inputs(sha256,raw_path,source,received_at,work_order,sender_id,fields)
+            VALUES ('visit','path','email',?,?,'tenant-2a',?)
+        """, (start.isoformat(), identifier, json.dumps(dict(
+            sender_id="tenant-2a", message_kind="repair_request", time_windows=[slot],
+            corroborated_tenant_windows=[slot],
+        ))))
+
+
 @pytest.mark.parametrize("state,kind,screen,expected", [
     ("CLOSED", "other", None, None),
     ("SCHEDULED", "other", None, None),
@@ -190,6 +207,8 @@ async def test_bank_change_reader_false_negative_is_reviewed_or_held(
         with runner.db:
             runner.db.execute("""UPDATE work_orders SET state=?, vendor_id='rapidflow',
                                  quote_cents=38000, cap_cents=50000 WHERE id=?""", (state, order))
+        if kind == "invoice":
+            set_prior_visit(runner, order)
         message = f"From: service@rapidflow-plumbing.test\nSubject: {order}\n\n"
         if kind == "invoice":
             message += "Total due: $380\nBank account: 0000011201\n"
