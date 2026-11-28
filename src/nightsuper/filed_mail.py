@@ -627,13 +627,18 @@ def body_times(reading, source, rejected, now):
 def appointment_conflicts(times, slots, zone, options=()):
     for where, start, end in slots:
         if not options or any(matches_time(start, left, zone) is True and matches_time(end, right, zone) is True
-                              for left, right in options):
+                              for left, right, _ in options):
             continue
         if start is not None and end is not None:
             yield finding("invalid_calendar", where, "The attached start and end do not match any offered range.")
     for role, prop, edge in (("start", "DTSTART", 0), ("end", "DTEND", 1)):
-        body = [(where, value) for kind, value, where in times if kind == role
-                and not any(matches_time(value, option[edge], zone) is True for option in options)]
+        body = [(where, value) for kind, value, where in times if kind == role]
+        offered = [(option[2], option[edge]) for option in options]
+        if options:
+            body = [(where, value) for where, value in body
+                    if all(matches_time(value, option, zone) is False for _, option in offered)]
+            if body:
+                body += offered
         attached = [(f"{where}, {prop}", (start, end)[edge]) for where, start, end in slots
                     if (start, end)[edge] is not None] if not options else []
         alternatives = list(dict.fromkeys(body + attached))
@@ -1010,7 +1015,7 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
                                      if (option := verified_range(item, source, now))))
         times, problems = body_times(reading, source, rejected, now)
         findings.extend(problems)
-        findings.extend(appointment_conflicts(times, slots, now.tzinfo, [(start, end) for start, end, _ in options]))
+        findings.extend(appointment_conflicts(times, slots, now.tzinfo, options))
     else:
         times = []
     findings.extend(affirmed)
