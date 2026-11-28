@@ -471,3 +471,31 @@ async def test_new_vendor_offer_replans_only_incompatible_held_bookings(tmp_path
         assert json.loads(pending[0])["slot"] == new
     finally:
         close(runner)
+
+
+@pytest.mark.parametrize(("zone_text", "local_hour"), [
+    ("Eastern time", 6), ("EST", 6), ("America/New_York", 6),
+    ("Pacific time", 9), ("UTC", 1), ("UTC-05:00", 6),
+])
+@pytest.mark.parametrize("offered", [False, True])
+async def test_vendor_citations_require_offers_in_the_stated_zone(tmp_path, zone_text, local_hour, offered):
+    from test_phase6 import ingest, open_order
+    from test_scenarios import window
+
+    day = "2026-12-03"
+    actual = window(day, f"{local_hour:02}:00", f"{local_hour + 1:02}:00")
+    mistaken = window(day, "09:00", "10:00")
+    proposed = [actual, mistaken] if actual != mistaken else [actual]
+    disposition = "offered" if offered else "declined"
+    model = FakeModel(reader("quote", amount=185, windows=proposed),
+                      checks={"vendor_windows": [dict(windows=[dict(id=1, disposition=disposition)])]})
+    runner = setup_run(tmp_path, model)
+    try:
+        order_id = open_order(runner, "DISPATCHED")
+        lead = "I can come" if offered else "I cannot come"
+        await ingest(runner, order_id, f"{lead} on December 3 from 9am to 10am {zone_text}. Estimate $185.",
+                     vendor=True)
+        (stored,) = runner.orders.inputs(order_id)
+        assert stored["verified_vendor_windows"] == ([actual] if offered else [])
+    finally:
+        close(runner)

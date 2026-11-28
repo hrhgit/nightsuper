@@ -518,10 +518,14 @@ class Runner:
             )
         vendor_reference = bool(order_id and sender and sender["role"] == "vendor")
         if vendor_reference and reading.message_kind in {"quote", "vendor_reply"} and reading.time_windows:
-            fields["verified_vendor_windows"], fields["vendor_window_citations"] = verified_vendor_offer(
-                incoming.decoded.body, local_now, reading.time_windows,
-                day_start=self.limits.availability_day_start, day_end=self.limits.availability_day_end,
-            )
+            self.audit.active_order = order_id
+            try:
+                fields["verified_vendor_windows"], fields["vendor_window_citations"] = await verified_vendor_offer(
+                    self._model, incoming.decoded.body, local_now, reading.time_windows,
+                    day_start=self.limits.availability_day_start, day_end=self.limits.availability_day_end,
+                )
+            finally:
+                self.audit.active_order = None
         invoice = None
         if vendor_reference and reading.message_kind == "invoice":
             invoice = await self._invoice_facts(order, incoming, reading)

@@ -10,7 +10,7 @@ Small landlords who manage their own rentals get repair requests at 2 a.m. and t
 
 ## One run, start to finish
 
-This is the run in the demo video (scenario S1). One simulated morning takes about 17 seconds of wall time, 7 model calls and about $0.001 in gateway-measured usage. For the video, `HOLD_WALL_SECONDS=7` keeps each outgoing message on screen for 7 seconds.
+Scenario S1 is the run shown in the demo video. The current recording covers one simulated morning in about 18 seconds of wall time, with 8 model calls and $0.00139 in gateway-measured usage. For the video, `HOLD_WALL_SECONDS=7` keeps each outgoing message on screen for 7 seconds.
 
 1. **02:07.** A tenant's voicemail transcript arrives: water is coming through the bathroom ceiling.
 2. **Triage.** The reader model turns the message into typed fields. Code rules classify the problem as an emergency (an active leak) and open a work order.
@@ -165,7 +165,7 @@ Details are in [SAFETY.md](SAFETY.md).
 
 ## Models and cost
 
-The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). The Phase 5f canonical S1 recording used $0.001011 in gateway-measured model usage. The evaluation report includes total spend and an estimate with the gateway’s input overhead removed. [Phase 5h cost](tests/trap-pack/phase5h-results.md#cost-and-wall-time)
+The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). The Phase 5i canonical S1 recording used $0.001391 in gateway-measured model usage. The evaluation report includes total spend and an estimate with the gateway’s input overhead removed. [Phase 5h cost](tests/trap-pack/phase5h-results.md#cost-and-wall-time)
 
 ## Repository
 

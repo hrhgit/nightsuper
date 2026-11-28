@@ -33,8 +33,8 @@ def test_agent_doc_matches_s1_recorded_morning():
     rows = [json.loads(line) for line in Path("traces/live-S1.jsonl").read_text().splitlines()]
     start, finish = [datetime.fromisoformat(row["sim_time"]) for row in (rows[0], rows[-1])]
     assert start.date() == finish.date() and finish.hour < 12
-    assert round(rows[-1]["elapsed_seconds"]) == 17
-    assert "S1 runs through one simulated morning in about 17 seconds" in Path("AGENT.md").read_text()
+    elapsed = round(rows[-1]["elapsed_seconds"])
+    assert f"S1 runs through one simulated morning in about {elapsed} seconds" in Path("AGENT.md").read_text()
 
 
 def test_sandbox_owner_calendar_is_opt_in(tmp_path):

@@ -119,7 +119,7 @@ State and timers live in SQLite. Escalated orders still accept matched intake an
 
 ### Simulated world
 
-- **SimClock.** One clock for the agent, the timers and the simulators. The demo runs it fast: S1 runs through one simulated morning in about 17 seconds. `HOLD_WALL_SECONDS` adds a wall-clock pause before each release, for watching or recording. Real-time mode uses the wall clock.
+- **SimClock.** One clock for the agent, the timers and the simulators. The demo runs it fast: S1 runs through one simulated morning in about 18 seconds. `HOLD_WALL_SECONDS` adds a wall-clock pause before each release, for watching or recording. Real-time mode uses the wall clock.
 - **Tenants and vendors.** These are deterministic scripts per scenario, not language models. A script reacts to what the agent actually sent. For example, if the agent proposes times, the vendor script picks one. The same agent behaviour always gets the same replies.
 - **Inputs we did not write:** the Trap Pack, and anything a judge sends through the monitor's Send-as box.
 

@@ -22,6 +22,9 @@ class FakeModel:
             candidates = json.loads(params["content"]).get("candidates")
             output = (dict(confirmed=[item["id"] for item in candidates]) if candidates is not None else
                       ModelResult(failure="no_filed_reading_fixture"))
+        elif role == "vendor_windows":
+            output = dict(windows=[dict(id=item["id"], disposition="offered")
+                                   for item in json.loads(params["content"])["candidates"]])
         elif role == "tenant_windows":
             from datetime import datetime, time
             from zoneinfo import ZoneInfo

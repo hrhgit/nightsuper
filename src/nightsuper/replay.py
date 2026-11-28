@@ -7,7 +7,7 @@ import re
 
 from pydantic import ValidationError
 
-from .availability import AvailabilityReading
+from .availability import AvailabilityReading, VendorAvailabilityReading
 from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .confirmation import Confirmation
 from .filed_mail import ROLE as FILED_ROLE
@@ -32,6 +32,7 @@ STRUCTURED_CHECKS = {
     "payment_change_screen": PaymentChangeScreen,
     "slot_confirmation": Confirmation,
     "tenant_windows": AvailabilityReading,
+    "vendor_windows": VendorAvailabilityReading,
 }
 
 
