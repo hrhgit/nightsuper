@@ -270,9 +270,10 @@ class Runner:
             ).fetchall()
             self.db.execute("DELETE FROM paused_notices")
         for item in notices:
-            if self._release_blocked(item["work_order"]):
-                continue
             payload = json.loads(item["payload"])
+            if (payload["template"] not in {"life_safety", "filed_digest"}
+                    and self._release_blocked(item["work_order"])):
+                continue
             if (item["work_order"] and payload["recipient_id"] != self.owner.id
                     and payload["template"] != "life_safety"
                     and self.orders.get(item["work_order"])["state"] == State.ESCALATED):
@@ -497,7 +498,12 @@ class Runner:
                    raw_life_safety=raw_hazard, routed=bool(order_id), note=urgency_level)
 
         if order_id and before is not None and sender["role"] == "tenant" and not reader_order:
-            self._attribute_intake(self._model.cost - before, order_id)
+            try:
+                self._attribute_intake(self._model.cost - before, order_id)
+            except BudgetReached:
+                if urgency_level == "immediate_emergency":
+                    self._queue_safety_notice(order_id, incoming, fields["safety_template"])
+                raise
         if not order_id:
             await self._file_mail(incoming, category, reading.embedded_instructions)
             with self.db:
@@ -611,6 +617,13 @@ class Runner:
                            "A tenant report could not be read.")
 
     def _queue_safety_notice(self, order_id, incoming, template):
+        if self.db.execute("""
+            SELECT 1 FROM outbox WHERE work_order=? AND action='system_mail'
+              AND status IN ('queued', 'sending', 'sent', 'in_doubt')
+              AND json_extract(payload, '$.template')='life_safety'
+              AND json_extract(payload, '$.input_id')=?
+        """, (order_id, incoming.id)).fetchone():
+            return
         release = system_mail_release(self.db, self.orders.get(order_id),
                                       self.clock.now + self.outbox.hold, self.limits)
         self.outbox.queue(self.clock.now, order_id, "system_mail", dict(
@@ -1096,7 +1109,9 @@ class Runner:
         with self.db:
             dropped = self.db.execute("""
                 UPDATE outbox SET status='voided' WHERE work_order=? AND status='queued'
-                AND (action<>'system_mail' OR json_extract(payload, '$.recipient_id')<>?)
+                AND (action<>'system_mail' OR
+                     (json_extract(payload, '$.recipient_id')<>?
+                      AND json_extract(payload, '$.template')<>'life_safety'))
                 RETURNING id
             """, (order_id, self.owner.id)).fetchall()
             self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND NOT fired", (order_id,))
@@ -1204,6 +1219,10 @@ class Runner:
                               if report else "input_id" not in data and order["urgency"] == "immediate_emergency")
                 if contact.role != "tenant" or contact.unit != order["unit"] or not authorized:
                     raise ValueError("Life-safety recipient or report no longer matches")
+                if not settling:
+                    release = mail_capacity_release(outbounds(self.db, item.work_order), order, now, self.limits)
+                    if release > now:
+                        return DeferredRelease(release, "R4")
                 return await self._send(item, contact, f"Maintenance {item.work_order}",
                                         self.safety_texts[data["safety_template"]], "life_safety", settling)
             if not settling and item.work_order:

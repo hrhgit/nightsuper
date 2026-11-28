@@ -160,3 +160,35 @@ async def test_header_filename_credential_is_scrubbed_before_filing(tmp_path):
         assert all(filename not in call["content"] for _, call in runner.model.requests)
     finally:
         close(runner)
+
+
+async def test_budget_escalation_keeps_required_safety_notice(tmp_path, monkeypatch):
+    from decimal import Decimal
+    import pytest
+
+    report = {**reader("repair_request", category="gas"), "hazard_flags": ["gas_smell"]}
+    model = FakeModel(report, checks={"safety_screen": [
+        dict(kind="gas_leak", evidence="There is a gas smell", life_safety_now=True),
+    ]})
+    model.cost = Decimal("0.01")
+    runner = setup_run(tmp_path, model)
+    sent = []
+    monkeypatch.setattr(runner.mail, "send", lambda msg, to: sent.append((msg, to)))
+
+    def deny_attribution(amount, order):
+        raise BudgetReached("Fixture order budget denial", order)
+
+    monkeypatch.setattr(runner, "_attribute_intake", deny_attribution)
+    try:
+        tenant = runner.property.contact("tenant-2a")
+        raw = message(tenant.email, "Immediate repair report", "There is a gas smell near the stairwell.")
+        with pytest.raises(BudgetReached) as denied:
+            await runner._intake(raw, ".eml", "email")
+        runner._stop_for_budget(denied.value)
+        while due := runner.outbox.next_due():
+            runner.clock.now = due
+            await runner._release_due()
+        assert any(to == tenant.email and runner.safety_texts["gas"] in msg.get_content()
+                   for msg, to in sent)
+    finally:
+        close(runner)
