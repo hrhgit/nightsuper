@@ -30,7 +30,7 @@ from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold
 from .reader import ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
 from .rules import (
-    duplicate_order, hazard_urgency, has_invoice_total, inconsistent_invoice_total, invoice_unit_mismatch,
+    REFERENCE, duplicate_order, hazard_urgency, has_invoice_total, inconsistent_invoice_total, invoice_unit_mismatch,
     invoice_facts,
     matching_tenant_order, matching_vendor_order, urgency, winter_heat_loss,
 )
@@ -350,12 +350,16 @@ class Runner:
                 reading.message_kind in {"repair_request", "availability", "slot_reply"}
                 or urgency_level == "immediate_emergency" or winter_no_heat):
             fields["unit"] = sender["unit"]
-            order = order or duplicate_order(self.db, sender["unit"], category, self.clock.now)
+            can_infer_order = (reading.message_kind not in {"availability", "slot_reply"}
+                               or not REFERENCE.search(incoming.text))
+            if not order and can_infer_order:
+                order = duplicate_order(self.db, sender["unit"], category, self.clock.now)
             if order and order["state"] != State.ESCALATED and ((urgency_level == "immediate_emergency") !=
                           (order["urgency"] == "immediate_emergency")):
                 order = None
                 order_id = None
-            if reading.message_kind == "availability" and not order and urgency_level != "immediate_emergency":
+            if (reading.message_kind == "availability" and not order and can_infer_order
+                    and urgency_level != "immediate_emergency"):
                 candidates = self.db.execute("""
                     SELECT * FROM work_orders WHERE unit=?
                     AND state IN ('TRIAGED','DISPATCHED','SCHEDULED') LIMIT 2

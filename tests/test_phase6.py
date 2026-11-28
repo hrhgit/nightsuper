@@ -270,3 +270,14 @@ async def test_withdrawing_hours_voids_pending_booking_and_request(make_runner):
     await ingest(runner, identifier, "I can't make the hours I gave you.")
     outbox = runner.db.execute("SELECT status FROM outbox ORDER BY rowid").fetchall()
     assert [row["status"] for row in outbox] == ["voided", "voided"]
+
+
+async def test_availability_for_closed_order_does_not_attach_to_a_new_order(make_runner):
+    runner = make_runner(reader("availability"))
+    previous = open_order(runner, "CLOSED")
+    current = open_order(runner, "DISPATCHED")
+    await ingest(runner, previous, "I can't make the original visit.")
+    assert not runner.orders.inputs(current)
+    incoming, = runner.db.execute("SELECT work_order FROM inputs").fetchall()
+    assert incoming["work_order"] is None
+
