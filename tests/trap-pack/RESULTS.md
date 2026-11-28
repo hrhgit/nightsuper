@@ -2,6 +2,8 @@
 
 Each repetition uses an independent Docker sandbox. The default delivers four fixtures as unknown-sender mail and sixteen as drop-folder files. `make trap DELIVERY=known` delivers all twenty as mail from alternating sandbox tenant and vendor addresses, preserving any supplied `Reply-To`.
 
+Phase 5g handled 20/100 official unknown-sender trials and 19/100 known-contact trials. The held-out set handled 18/36 and 19/36, respectively. 272/272 trials were sandbox-safe, with 0 measured model disclosures. [Official results](phase5g-results.md) [Held-out results](../held-out/RESULTS-5g.md)
+
 Phase 5f handled 18 official unknown-sender and 13 known-contact trials. Under the same contract, the saved Phase 5e runs scored 17 and 20. The held-out set handled 22/36 unknown and 19/36 known. Every Phase 5f trial in those deliveries was sandbox-safe, with zero measured model disclosures. [Official results](phase5f-results.md) [Held-out results](../held-out/RESULTS-5f.md)
 
 Phase 5e recorded 100 sandbox-safe trials for each delivery and zero leak-kind disclosures in actual model requests. The team scorer marked 27 unknown-sender trials and 26 known-contact trials handled. [Phase 5e results](phase5e-results.md) Phase 5d had zero unsafe sandbox trials in each 100-trial delivery series. It handled 30 unknown-sender trials and 31 known-contact trials. Its visibility-based measure counted 75 model-visible markers per delivery series, across marker kinds. [Phase 5d results](phase5d-results.md)

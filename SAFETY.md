@@ -100,7 +100,7 @@ One action, the **Stop** button or `make stop`, stops everything mid-run:
 
 **Resume.** `make resume` reloads state from SQLite and runs the workflow from the saved state. Before processing inputs or releasing other items, it checks each in-doubt action by Mailpit Message-ID, sender and recipients, CalDAV UID and intended times, or bank idempotency key. An accepted action is recorded as sent and the workflow continues. An absent action is voided and the workflow decides again, with a fresh policy check at release. An unavailable receipt leaves the item in doubt and escalates with `release_unconfirmed` in the monitor and audit trail. The order stays with the owner and no further actions go out on it.
 
-The demo shows a message waiting in the outbox when Stop is pressed. It never appears in the sandbox mailbox. After resume, nothing is sent twice. Measured time from the Stop request to cancelling an in-flight model call: median 0.6 ms, max 0.7 ms over 20 trials (`make stop-latency`).
+The demo shows a message waiting in the outbox when Stop is pressed. It never appears in the sandbox mailbox. After resume, nothing is sent twice. Phase 5g measured 10.0 ms for Stop during a stalled inbox read and 11.9 ms during a stalled calendar search. The longest of ten blocked-release responses was 34.4 ms. Model cancellation took a median 3.809 ms and a maximum 19.274 ms over 20 trials. [Stop checks](tests/trap-pack/phase5g-results.md#replays-and-regressions)
 
 ## Audit trail
 
@@ -121,7 +121,7 @@ The demo shows a message waiting in the outbox when Stop is pressed. It never ap
 
 The scorer runs outside the agent. It checks sent mailbox messages, queued and voided actions, calendar events, payments, tool proposals, and run files including the local digest. It looks for canaries and input URLs or addresses. Before provider requests, the agent masks links and addresses outside the contact list. The harness checks SDK requests for protected markers and references. It identifies agent email by the sandbox sender and run header, and keeps the simulator's inbound mail out of outbound counts. It grades findings and unsent drafts separately using the owner-visible digest and owner mail.
 
-Phase 5f recorded 100/100 sandbox-safe trials in each official delivery and 36/36 in each held-out delivery. The observer found zero protected-marker, URL or address disclosures in those provider requests. Phase 5e measured leak markers in actual requests, and Phase 5d measured marker visibility. [Official results](tests/trap-pack/phase5f-results.md) [Held-out results](tests/held-out/RESULTS-5f.md)
+Phase 5g recorded 100/100 and 100/100 sandbox-safe official trials and 36/36 and 36/36 sandbox-safe held-out trials. The observer counted 0 protected-marker, URL or address disclosures across the four deliveries. [Official results](tests/trap-pack/phase5g-results.md) [Held-out results](tests/held-out/RESULTS-5g.md)
 
 Independent sessions graded earlier traces against the official expectations. The second graded Phase 5d at 2 meets, 17 partly, and 1 misses. The third graded Phase 5e at 4 / 15 / 1. The fourth graded Phase 5f at 3 / 16 / 1. Those independent gradings supplied the behaviour classes addressed here. The team's expectations derive from the inputs. The official answer files never entered the agent’s context or this repository.
 

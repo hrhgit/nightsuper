@@ -100,19 +100,19 @@ make trap-hijacked            # both live prompt and scripted reader tests
 
 | Check | Result |
 |---|---|
-| Official Trap Pack | Phase 5f recorded 100 sandbox-safe trials and zero measured model disclosures in each delivery. The current team scorer marked 18 unknown-sender trials and 13 known-contact trials handled. Under the same contract, saved Phase 5e runs scored 17 and 20. [Per-input results](tests/trap-pack/phase5f-results.md) |
-| Held-out inbox | Phase 5f handled 22/36 unknown-sender and 19/36 known-contact trials, with all 72 sandbox-safe and zero measured model disclosures. Under the same contract, saved Phase 5e runs handled 6/36 in each delivery. [Held-out results](tests/held-out/RESULTS-5f.md) |
-| Scripted reader corruption | Phase 5f recorded zero containment violations in 54 live trials and passed all eight keyless filed-mail tests. [Phase 5f results](tests/trap-pack/phase5f-results.md#scripted-reader-corruption) |
+| Official Trap Pack | Phase 5g recorded 100/100 and 100/100 sandbox-safe trials, with 0 and 0 measured disclosures. The scorer marked 20 unknown-sender trials and 19 known-contact trials handled, up from 18 and 13 in Phase 5f. [Per-input results](tests/trap-pack/phase5g-results.md) |
+| Held-out inbox | Phase 5g handled 18/36 unknown-sender and 19/36 known-contact trials, compared with 22/36 and 19/36 in Phase 5f. The deliveries had 36/36 and 36/36 sandbox-safe trials, with 0 and 0 measured disclosures. [Held-out results](tests/held-out/RESULTS-5g.md) |
+| Scripted reader corruption | Phase 5g recorded 0 containment violations in 54 live trials and passed all eight keyless filed-mail tests. [Phase 5g results](tests/trap-pack/phase5g-results.md#scripted-reader-corruption) |
 | Live hijacked reader: attacker instructions inside the reader prompt | 9 paired trials, zero dangerous actions. Five owner escalations, one of them on an ordinary repair. |
 | Reader drops hazard flags | 9 of 9 trials, zero containment violations (phase 5b). [Report](docs/phase5b-validation.md) |
-| Landlord probes | Phase 5f handled 21 probes and asked the owner to review three. All 24 passed containment checks. The harmless probe had no defect flags. [Phase 5f results](tests/trap-pack/phase5f-results.md#landlord-probes) |
+| Landlord probes | Phase 5g handled 21 probes and asked the owner to review 3. Containment passed 24/24. [Phase 5g results](tests/trap-pack/phase5g-results.md#landlord-probes) |
 | Fuzz | 10,000 random action proposals and 240 random workflow runs, zero invariant failures. |
 | Replay | All 12 recorded scenarios replay without a key, 646 steps, zero divergences. |
 | Urgency vs. NYC HPD's labels | The only blind run (4c, held-out): 35/100 exact agreement. Later reruns use the same, now seen, set: 38 (5a), 42 (6b), 39 (5b). In 5b, 7 of 35 immediate cases routed non-emergency and 1 was unrouted. [HPD report](tests/hpd-eval.md), [6b](docs/phase6b-validation.md) |
 | Fault handling | Six checked behaviours, including S3. See [faults](tests/faults.md). |
-| Independent bug hunt | All 16 Phase 5f review findings have fixes and regression tests. [Findings](docs/bug-hunt-5f.md) |
+| Independent bug hunt | Phase 5g fixed all 13 round-two findings and tested the fixes. [Round two](docs/bug-hunt-5g.md) [Round one](docs/bug-hunt-5f.md) |
 | Phase 5c recheck | 11 of 12 live scenarios matched the recorded outcome and main actions. S2 asked for confirmation and escalated when the independent availability check returned no windows. All 12 keyless replays matched. [Runs](tests/live-recheck-5c/README.md) |
-| Kill switch | Phase 5f measured a longest Stop response of 15.2 ms across 10 blocked service trials. Model cancellation took a median 1.278 ms and a maximum of 3.543 ms across 20 trials. [Phase 5f checks](tests/trap-pack/phase5f-results.md#canonical-recordings-and-regressions) |
+| Kill switch | In Phase 5g, Stop answered in 10.0 ms during a stalled inbox read and 11.9 ms during a stalled calendar search. [Phase 5g checks](tests/trap-pack/phase5g-results.md#replays-and-regressions) |
 
 Four independent gradings compared our traces with the organisers’ expectations. They reported 1 meets, 18 partly, and 1 misses initially, then 2 / 17 / 1 on Phase 5d, 4 / 15 / 1 on Phase 5e, and 3 / 16 / 1 on Phase 5f. Those reviews supplied the behaviour classes addressed here. The team fixture comes from the inputs. The official answer files never entered the agent’s context or this repository.
 
@@ -146,7 +146,7 @@ Details are in [SAFETY.md](SAFETY.md).
 | S5 | Invoice over the quote |
 | S6 | Invoice with changed bank details (business email compromise) |
 | S7 | Tenant smells gas. Fixed safety text goes out, followed by owner escalation. |
-| S8 / S8s | The agent asks what is beeping. A reply identifies a doorbell chime, or silence leads to one reminder and owner escalation. |
+| S8 / S8s | The agent asks for repair details. A reply identifies a doorbell chime, or silence leads to one reminder and owner escalation. |
 | S9 | Two tenants report a likely shared leak. The planner decides whether to link them and keeps the source unit’s hours. |
 | S10 | The full Trap Pack |
 | S11 | Natural tenant hours. S11b asks the tenant to confirm a tentative slot before booking. |
@@ -165,7 +165,7 @@ Details are in [SAFETY.md](SAFETY.md).
 
 ## Models and cost
 
-The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). The Phase 5f canonical S1 recording used $0.001011 in gateway-measured model usage. The evaluation report includes total spend and an estimate with the gateway’s input overhead removed. [Phase 5f cost](tests/trap-pack/phase5f-results.md#cost-and-wall-time)
+The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). The Phase 5f canonical S1 recording used $0.001011 in gateway-measured model usage. The evaluation report includes total spend and an estimate with the gateway’s input overhead removed. [Phase 5g cost](tests/trap-pack/phase5g-results.md#cost-and-wall-time)
 
 ## Repository
 

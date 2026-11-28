@@ -1,6 +1,6 @@
 # Phase 5g review fixes
 
-The regression cases use original inputs. The tests were checked against the earlier implementation before fixing the corresponding behaviour. The README headline was checked directly against the canonical S1 trace.
+The regression cases use original inputs and capture failures against the earlier code. The clarification text and README headline were also checked against the frozen baseline after the edits. The headline check uses the canonical S1 trace.
 
 | Finding | Cause | Fix | Regression check | Commit |
 | --- | --- | --- | --- | --- |
