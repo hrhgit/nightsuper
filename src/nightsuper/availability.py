@@ -98,10 +98,15 @@ def parse_windows(text: str, now: datetime, *,
     ranges = {}
     # Keep punctuation inside clock expressions, but never corroborate a negated clause.
     for clause in re.split(r"[;\r\n]+|(?<=[!?])\s+", text):
-        if NEGATED.search(clause) or clause.lstrip().startswith((">", '"', "“")):
+        if clause.lstrip().startswith((">", '"', "“")):
             continue
         for pattern in EXPLICIT_RANGES:
             for match in pattern.finditer(clause):
+                before = re.split(r"(?<=[.!?])\s+", clause[:match.start()])[-1]
+                after = re.split(r"[.!?]", clause[match.end():], maxsplit=1)[0]
+                if (NEGATED.search(before + match[0] + after)
+                        or clause[match.end() + len(after):].startswith("?")):
+                    continue
                 try:
                     day = local_day(match["day"], now.date())
                     bounds = range_times(match, day_start, day_end)

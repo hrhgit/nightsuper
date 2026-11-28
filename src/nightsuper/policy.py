@@ -7,14 +7,16 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field
 
+from .confirmation import latest_request, request_slot
 from .orders import State, TERMINAL
+from .reader import Window
 from .planner import (
     Action, BookVisit, Dispatch, Message, Payment, Proposal, ProposeTimes, SetTimer,
     WorkAction, parse_action,
 )
 from .workflow import (
     confirmation_templates, contains, message_key, needs_reschedule, outbounds, owned_event_uid,
-    visit_windows,
+    tenant_availability, visit_windows,
 )
 from .world import Spec, read_yaml
 
@@ -67,7 +69,7 @@ STATES = {
 }
 TEMPLATE_ROLES = {
     "acknowledgement": "tenant", "follow_up": "vendor", "vendor_confirmation": "vendor",
-    "tenant_confirmation": "tenant", "life_safety": "tenant",
+    "tenant_confirmation": "tenant", "life_safety": "tenant", "confirm_slot": "tenant",
     "vendor_reschedule_confirmation": "vendor", "tenant_reschedule_confirmation": "tenant",
 }
 
@@ -134,7 +136,8 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
     sent_keys = {message_key(item, order) for item in sent}
     active_vendor = order["vendor_id"]
     release = now + hold
-    tenant, vendor = (visit_windows(db, order) if name in {"book_visit", "propose_times"}
+    confirm_slot = isinstance(action, Message) and action.template == "confirm_slot"
+    tenant, vendor = (visit_windows(db, order) if name in {"book_visit", "propose_times"} or confirm_slot
                       or isinstance(action, Message) and action.template.endswith("_confirmation")
                       else ([], []))
     reschedule = state == State.SCHEDULED and needs_reschedule(order, tenant)
@@ -159,6 +162,11 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
                       (order_id, action.timer_reason)).fetchone():
             return denied("R0", "A timer for this reason is already pending.")
     if isinstance(action, Message):
+        if (action.slot is not None) != confirm_slot:
+            return denied("R0", "Only confirm_slot takes a slot, and it requires one.")
+        if confirm_slot and (state not in {State.DISPATCHED, State.SCHEDULED}
+                             or state == State.SCHEDULED and not reschedule):
+            return denied("R0", "This order is not awaiting a new booking.")
         if action.template in TEMPLATE_ROLES and TEMPLATE_ROLES[action.template] != action.recipient_role:
             return denied("R0", "The template is for a different recipient role.")
         safe_sent = any(key and key[0] == "life_safety" for key in sent_keys)
@@ -256,7 +264,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             key = name, active_vendor
         else:
             key = None
-        if key and key[0] not in {"follow_up", "update"} and any(
+        if key and key[0] not in {"follow_up", "update", "confirm_slot"} and any(
                 message_key(item, order) == key for item in history):
             return denied("R4", "This template is already queued or sent to that recipient.")
         checks_vendor = (isinstance(action, Dispatch) and active_vendor
@@ -276,19 +284,32 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
         if len(mail_conflicts(history, order, release)) >= limits.hourly_mail_cap:
             return denied("R4", "The order has reached its hourly mail cap.")
 
-    if isinstance(action, (ProposeTimes, BookVisit)):
+    if isinstance(action, (ProposeTimes, BookVisit)) or confirm_slot:
         rules.append("R6")
+        basis, corroborated, unconfirmed = tenant_availability(db, order)
+        requested = latest_request(db, order_id, basis)
+        confirmed = request_slot(requested) if requested and requested["accepted"] else None
+        if confirm_slot:
+            prior = [item for item in history if message_key(item, order) == key]
+            if any(item["status"] != "sent" for item in prior) or (
+                    requested and not requested["reply_input_id"] and request_slot(requested).start > now):
+                return denied("R6", "A confirmation request is already pending.")
+            if any(Window.model_validate(item["payload"]["slot"]) == action.slot for item in prior):
+                return denied("R6", "The tenant has already been asked about this slot.")
         uid = owned_event_uid(db, order_id) if reschedule else None
-        if isinstance(action, BookVisit) and reschedule and (
+        if (isinstance(action, BookVisit) or confirm_slot) and reschedule and (
                 not uid or calendar is None or not calendar.owns(uid)):
             return denied("R6", "The current event was not created by this agent.")
         slots = action.slots if isinstance(action, ProposeTimes) else [action.slot]
         if not 1 <= len(slots) <= 3:
             return denied("R6", "A time proposal must contain one to three slots.")
         for slot in slots:
-            if slot.start <= release or not contains(tenant, slot):
-                return denied("R6", "A slot is past, too soon to release, or outside tenant availability.")
-            if isinstance(action, BookVisit) and not contains(vendor, slot):
+            if slot.start <= release:
+                return denied("R6", "The slot starts before the action can release.")
+            tenant_windows = unconfirmed if confirm_slot else corroborated
+            if not contains(tenant_windows, slot) and (confirm_slot or slot != confirmed):
+                return denied("R6", "The slot needs independently verified tenant availability.")
+            if (isinstance(action, BookVisit) or confirm_slot) and not contains(vendor, slot):
                 return denied("R6", "The slot is outside the vendor's offered availability.")
             if calendar is None:
                 return denied("R6", "Calendar availability could not be verified.")

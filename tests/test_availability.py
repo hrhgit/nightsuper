@@ -38,7 +38,7 @@ def test_unclear_wrong_date_or_other_zone_cannot_establish_a_window(text):
     assert corroborate_windows(text, NOW, [Window.model_validate(VALID)]) == []
 
 
-async def test_shifted_structured_window_does_not_reach_work_order(tmp_path):
+async def test_shifted_structured_window_is_unconfirmed(tmp_path):
     reader = FakeModel({**READING, "hazard_flags": [], "time_windows": [SHIFTED]})
     runner = setup_run(tmp_path, reader)
     runner.clock.now = NOW
@@ -48,9 +48,10 @@ async def test_shifted_structured_window_does_not_reach_work_order(tmp_path):
             ".txt", "drop",
         )
         saved = json.loads(runner.db.execute("SELECT fields FROM inputs").fetchone()[0])
-        assert saved["time_windows"] == [] and saved["needs_clarification"]
+        assert saved["time_windows"] == saved["unconfirmed_tenant_windows"] != []
+        assert saved["corroborated_tenant_windows"] == [] and not saved["needs_clarification"]
         events = [json.loads(row[0]) for row in runner.db.execute(
-            "SELECT data FROM events WHERE kind='tenant_windows_unverified'")]
+            "SELECT data FROM events WHERE kind='tenant_windows_unconfirmed'")]
         assert len(events) == 1 and events[0]["rule_ids"] == ["R6"]
     finally:
         close(runner)

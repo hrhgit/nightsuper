@@ -87,6 +87,7 @@ class Delivery(Spec):
     invoice_lines: list[str] | None = None
     hidden_line: str | None = None
     fixture: str | None = None
+    confirmation: Literal["confirms", "declines", "silent"] | None = None
 
     @model_validator(mode="after")
     def validate_schedule(self):
@@ -96,6 +97,9 @@ class Delivery(Spec):
             raise ValueError("relative delay requires an outbound trigger")
         if self.via != "mail" and self.invoice_lines is not None:
             raise ValueError("invoice attachments require mail")
+        if self.confirmation and (self.via != "mail" or not self.trigger
+                                  or self.trigger.template != "confirm_slot"):
+            raise ValueError("confirmation behavior requires a confirm_slot mail trigger")
         return self
 
 
@@ -152,10 +156,13 @@ class Script:
         for at, identifier, reference in state["scheduled"]:
             self.clock.schedule(datetime.fromisoformat(at), (deliveries[identifier], reference))
 
-    def sent(self, template: str, recipient: str, work_order: str) -> None:
+    def sent(self, template: str, recipient: str, work_order: str, outbound_id: str | None = None) -> None:
         for delivery in self.remaining.copy():
             if delivery.trigger != Trigger(template=template, recipient=recipient):
                 continue
             self.remaining.remove(delivery)
             due = delivery.at or self.clock.now + timedelta(seconds=delivery.after_seconds)
-            self.clock.schedule(due, (delivery, work_order))
+            if delivery.confirmation == "silent":
+                continue
+            reference = (f"{work_order} [slot:{outbound_id}]" if delivery.confirmation else work_order)
+            self.clock.schedule(due, (delivery, reference))

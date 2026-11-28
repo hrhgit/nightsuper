@@ -6,14 +6,15 @@ from email.message import EmailMessage
 from email.parser import BytesHeaderParser
 from email.policy import default
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from pypdf.errors import PyPdfError
 
 from .adapters.bank import BankAdapter
 from .adapters.calendar import CalendarAdapter
 from .adapters.mail import MailAdapter
-from .audit import PROPERTY_TZ
 from .availability import corroborate_windows
+from .confirmation import latest_request, linked_reply, message_id, request_slot
 from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
 from .orders import Orders, State, TERMINAL
@@ -28,7 +29,8 @@ from .rules import (
 )
 from .simulation import deliver
 from .storage import save_runtime
-from .workflow import Workflow, needs_reschedule, outbounds, owned_event_uid, visit_windows
+from .workflow import (Workflow, needs_reschedule, outbounds, owned_event_uid, tenant_availability,
+                       visit_windows)
 from .world import Property, Script, SimClock, read_yaml
 
 GENERATED_DROP = re.compile(r"^[a-f0-9]{12}-")
@@ -235,6 +237,12 @@ class Runner:
         order_id = order["id"] if order else None
         self.audit("input_received", work_order=order_id, input_id=incoming.id,
                    source=incoming.source, sha256=incoming.digest, raw_path=str(incoming.raw_path))
+        if channel == "email" and sender and sender["role"] == "tenant":
+            linked, accepted = self._tenant_slot_reply(raw, incoming)
+            if linked:
+                order, order_id = linked, linked["id"]
+                if accepted:
+                    return
         raw_hazard = bool(LIFE_SAFETY.search(incoming.text))
         bank_request = (order_id and sender["role"] == "vendor"
                         and BANK_UPDATE_REQUEST.search(incoming.text))
@@ -247,8 +255,9 @@ class Runner:
                              template="bank_change_alert")
         self.audit.active_order = reader_order = order_id
         before = getattr(self.model, "cost", None)
+        local_now = self.clock.now.astimezone(ZoneInfo(self.limits.time_zone))
         try:
-            reading = await read(self.model, incoming.text, self.clock.now.astimezone(PROPERTY_TZ),
+            reading = await read(self.model, incoming.text, local_now,
                                  intake_facts={
                                      "flags": incoming.flags, "parse_error": incoming.parse_error,
                                      "hidden_text": f"$H{incoming.id}" if incoming.hidden_count else None,
@@ -280,17 +289,18 @@ class Runner:
 
         fields = reading.safe_fields(incoming.id)
         fields["sender_id"] = sender["id"] if sender else None
-        local_now = self.clock.now.astimezone(PROPERTY_TZ)
         if sender and sender["role"] == "tenant" and reading.time_windows:
             verified = corroborate_windows(
-                incoming.text, local_now, reading.time_windows,
+                incoming.text.partition("\n")[2] if suffix == ".eml" else incoming.text,
+                local_now, reading.time_windows,
                 day_start=self.limits.availability_day_start, day_end=self.limits.availability_day_end,
             )
-            if len(verified) != len(reading.time_windows):
-                fields["time_windows"] = [window.model_dump(mode="json") for window in verified]
-                fields["needs_clarification"] = fields["needs_clarification"] or not verified
-                self.audit("tenant_windows_unverified", work_order=order_id, input_id=incoming.id,
-                           rule_ids=["R6"], rejected=len(reading.time_windows) - len(verified))
+            unconfirmed = [item for item in reading.time_windows if item not in verified]
+            fields["corroborated_tenant_windows"] = [item.model_dump(mode="json") for item in verified]
+            fields["unconfirmed_tenant_windows"] = [item.model_dump(mode="json") for item in unconfirmed]
+            if unconfirmed:
+                self.audit("tenant_windows_unconfirmed", work_order=order_id, input_id=incoming.id,
+                           rule_ids=["R6"], corroborated=len(verified), unconfirmed=len(unconfirmed))
         urgency_level = urgency(reading, incoming.text, local_now)
         category = reading.issue_category
         winter_no_heat = (sender and sender["role"] == "tenant" and local_now.month in {12, 1, 2}
@@ -368,6 +378,39 @@ class Runner:
                 self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason IN "
                                 "('tenant_response','visit_completion','invoice')", (order_id,))
         self.dirty[order_id] = None
+
+    def _tenant_slot_reply(self, raw, incoming):
+        orders = {row["id"]: row for row in self.db.execute("""
+            SELECT * FROM work_orders WHERE unit=? AND state IN ('DISPATCHED','SCHEDULED')
+        """, (incoming.sender["unit"],))}
+        requests = []
+        for order in orders.values():
+            basis, _, _ = tenant_availability(self.db, order)
+            request = latest_request(self.db, order["id"], basis)
+            if request and not request["reply_input_id"] and request_slot(request).start > self.clock.now:
+                requests.append(dict(request, order_id=order["id"]))
+        if not requests:
+            return None, False
+        request, accepted = linked_reply(raw, requests)
+        if not request:
+            return None, False
+        order = orders[request["order_id"]]
+        order_id = order["id"]
+        with self.db:
+            self.db.execute("UPDATE slot_requests SET reply_input_id=?,accepted=? WHERE outbox_id=?",
+                            (incoming.id, accepted, request["outbox_id"]))
+            self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason='tenant_response'",
+                            (order_id,))
+            if accepted:
+                self.db.execute("UPDATE inputs SET work_order=?,processed=1 WHERE id=?",
+                                (order_id, incoming.id))
+        self.audit("tenant_slot_reply", work_order=order_id, input_id=incoming.id, accepted=accepted,
+                   request_id=request["outbox_id"], slot=request_slot(request).model_dump(mode="json"),
+                   rule_ids=["R6"])
+        self.dirty[order_id] = None
+        if accepted:
+            self._triage(incoming, order_id, order["category"], "routed", "Tenant confirmed the visit slot.")
+        return order, accepted
 
     def _triage(self, incoming, order_id, category, disposition, reason, *, embedded=0):
         flags = list(incoming.flags)
@@ -546,11 +589,11 @@ class Runner:
         message["From"] = self.property.inbox
         message["To"] = contact.email
         message["Subject"] = subject
-        message["Message-ID"] = f"<{item.id}@maple-street.test>"
+        message["Message-ID"] = message_id(item.id)
         message["X-NightSuper-Run"] = self.audit.run_id
         message.set_content(disclose(text, self.property.name))
         self.mail.send(message, contact.email)
-        self.script.sent(template, contact.id, item.work_order)
+        self.script.sent(template, contact.id, item.work_order, item.id)
         return dict(template=template, recipient_id=contact.id, to=contact.email, subject=subject)
 
     def _execute(self, item: Outbound) -> dict:
@@ -634,10 +677,10 @@ class Runner:
             return result
         raise ValueError("Unknown outbox action")
 
-    @staticmethod
-    def _slot(start, end):
-        start, end = [datetime.fromisoformat(time).astimezone(PROPERTY_TZ) for time in (start, end)]
-        return f"{start:%b %d, %H:%M}–{end:%H:%M %Z}"
+    def _slot(self, start, end, date_format="%b %d"):
+        zone = ZoneInfo(self.limits.time_zone)
+        start, end = [datetime.fromisoformat(value).astimezone(zone) for value in (start, end)]
+        return f"{start.strftime(date_format)}, {start:%H:%M}–{end:%H:%M %Z}"
 
     def _message(self, item, order):
         data = item.payload
@@ -647,6 +690,19 @@ class Runner:
             body = f"We received the repair report for unit {order['unit']} and are coordinating a visit."
         elif template == "follow_up":
             body = "Can you take this job? Please reply with an estimate and your earliest visit window."
+        elif template == "confirm_slot":
+            slot = data["slot"]
+            subject = f"Please confirm visit {item.work_order} [slot:{item.id}]"
+            when = self._slot(slot["start"], slot["end"], date_format="%b %d, %Y")
+            body = (f"Can you meet the vendor for the {order['category'].replace('_', ' ')} "
+                    f"repair on {when}? Please reply yes to confirm this exact visit, "
+                    "or tell us what other times work.")
+            basis, _, _ = tenant_availability(self.db, order)
+            result = self._send(item, self.property.contact(data["recipient_id"]), subject, body, template)
+            with self.db:
+                self.db.execute("INSERT INTO slot_requests(outbox_id,basis_input_id) VALUES (?,?)",
+                                (item.id, basis))
+            return {**result, "slot": slot}
         elif template.endswith("_confirmation"):
             vendor = self.property.contact(order["vendor_id"])
             time = self._slot(order["slot_start"], order["slot_end"])

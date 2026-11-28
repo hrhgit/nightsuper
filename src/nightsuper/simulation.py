@@ -77,7 +77,7 @@ def deliver(delivery: Delivery, reference: str | None, *, property_: Property, d
     message["Subject"] = subject
     message["Message-ID"] = f"<{run_id}.{delivery.id}@maple-street.test>"
     message["X-NightSuper-Run"] = run_id
-    message.set_content(delivery.text)
+    message.set_content("Yes, that works." if delivery.confirmation == "confirms" else delivery.text)
     if delivery.invoice_lines is not None:
         raw = invoice_pdf([line.format(reference=reference) for line in delivery.invoice_lines],
                           delivery.hidden_line)

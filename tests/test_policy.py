@@ -169,8 +169,10 @@ def test_r6_booking_and_proposals_use_real_windows(order_context):
     assert check(db, "book_visit", {"work_order":"wo", "slot":SLOT}).deny == "R0"
     for i, sender, kind in [(2, "t", "repair_request"), (3, "v", "quote")]:
         field = dict(sender_id=sender, message_kind=kind, time_windows=[SLOT])
-        db.execute("INSERT INTO inputs(id,sha256,raw_path,source,received_at,work_order,fields) "
-                   "VALUES (?,?,'path','mail','now','wo',?)", (i, str(i), json.dumps(field)))
+        if sender == "t":
+            field["corroborated_tenant_windows"] = [SLOT]
+        db.execute("INSERT INTO inputs(id,sha256,raw_path,source,received_at,work_order,sender_id,fields) "
+                   "VALUES (?,?,'path','mail','now','wo',?,?)", (i, str(i), sender, json.dumps(field)))
     calendar = FreeCalendar()
     args = {"work_order":"wo", "slot": SLOT}
     assert check(db, "book_visit", args, calendar=calendar).deny is None

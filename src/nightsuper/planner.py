@@ -1,8 +1,8 @@
 import json
 from dataclasses import dataclass
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import ValidationError
+from pydantic import ValidationError, WithJsonSchema
 
 from .llm import ModelClient, ModelError, strict_schema
 from .reader import Window
@@ -22,9 +22,12 @@ class Message(Action):
     recipient_id: str
     template: Literal["acknowledgement", "follow_up", "vendor_confirmation",
                       "tenant_confirmation", "vendor_reschedule_confirmation",
-                      "tenant_reschedule_confirmation", "life_safety", "update"]
+                      "tenant_reschedule_confirmation", "life_safety", "update", "confirm_slot"]
     body: str | None
     handles: list[str]
+    slot: Annotated[Window | None, WithJsonSchema(
+        {**Window.model_json_schema(), "type": ["object", "null"]}
+    )]
 
 
 class Dispatch(WorkAction):
@@ -79,16 +82,20 @@ class Proposal:
 SYSTEM = """Move this maintenance order toward closed within the owner's limits.
 Call exactly one tool with a one-line reason. Use contact IDs and whole cents.
 For a fixed message template pass body: null and handles: []. Only update takes
-custom text or quoted handles. Use life_safety only for immediate_emergency,
+custom text or quoted handles. Pass slot: null except for confirm_slot. Use life_safety only for immediate_emergency,
 before other tenant messages. Code sends the emergency owner notice.
 Acknowledge and dispatch by trade and preference without exceeding the authority cap.
 Follow up with a silent vendor when its response window expires, up to its cap.
 After its last response window, try an untried vendor. If none remain, update the
 tenant without promising a time and escalate with no_vendor.
-Book a free slot agreed by both sides and confirm it with both. A booking occupies
-its slot, so use tenant_offered_windows to check an existing booking and
-free_tenant_windows to choose a new slot. For a withdrawn
-slot, seek a new vendor offer before rebooking and send both reschedule confirmations.
+Book a free vendor-offered slot inside corroborated_tenant_windows or exactly
+equal to confirmed_tenant_slot. If the best overlap is unconfirmed, use the
+tenant confirm_slot template with that specific free slot, then wait with a
+tenant_response timer. Only code can record tenant confirmation. If declined,
+consider new availability. If unanswered at the timer, update the tenant without
+promising a visit and escalate if scheduling is blocked. A booked slot occupies
+the calendar. For a withdrawn slot, seek a new vendor offer before rebooking
+and send both reschedule confirmations.
 When waiting, set a check-back timer. A follow-up or backup dispatch cannot release
 before the response deadline. Account for the outbox hold when setting that timer.
 After confirmations, allow a reasonable grace period past the visit end for the
@@ -123,6 +130,7 @@ def parse_action(proposal: Proposal) -> Action | None:
     if proposal.name not in TOOLS:
         return None
     try:
-        return TOOLS[proposal.name][0].model_validate(proposal.arguments)
+        args = {"slot": None, **proposal.arguments} if proposal.name == "message" else proposal.arguments
+        return TOOLS[proposal.name][0].model_validate(args)
     except ValidationError:
         return None

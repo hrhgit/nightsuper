@@ -64,10 +64,21 @@ CREATE TABLE calendar_events (
 """
 
 
+SLOT_REQUESTS = """
+CREATE TABLE IF NOT EXISTS slot_requests (
+    outbox_id TEXT PRIMARY KEY REFERENCES outbox(id),
+    basis_input_id INTEGER NOT NULL REFERENCES inputs(id),
+    reply_input_id INTEGER REFERENCES inputs(id),
+    accepted INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
 def connect(path: Path) -> sqlite3.Connection:
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys = ON")
+    db.execute(SLOT_REQUESTS)
     return db
 
 

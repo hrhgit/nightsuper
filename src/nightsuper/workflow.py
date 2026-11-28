@@ -3,24 +3,40 @@ from datetime import datetime, timedelta
 from sqlite3 import Connection
 
 from .audit import PROPERTY_TZ
+from .confirmation import latest_request, request_slot
 from .orders import Orders
 from .reader import Window
 
 
-def visit_windows(db: Connection, order) -> tuple[list[Window], list[Window]]:
-    fields = [json.loads(row[0]) for row in db.execute("""
-        SELECT fields FROM inputs WHERE work_order=? AND fields IS NOT NULL ORDER BY id DESC
-    """, (order["id"],))]
-    tenant = db.execute("SELECT id FROM contacts WHERE role='tenant' AND unit=?",
-                        (order["unit"],)).fetchone()
-    tenant_offer = next((field for field in fields if tenant and field["sender_id"] == tenant["id"]
-                         and field["message_kind"] in {"repair_request", "availability"}
-                         and (field["time_windows"] or field["message_kind"] == "availability")), {})
-    vendor_offer = next((field for field in fields if field["sender_id"] == order["vendor_id"]
-                         and field["message_kind"] in {"quote", "vendor_reply"}), {})
-    return tuple([Window.model_validate(slot) for slot in offer.get("time_windows", [])]
-                 for offer in (tenant_offer, vendor_offer))
+def tenant_availability(db, order):
+    for row in db.execute("""
+        SELECT inputs.id, fields FROM inputs JOIN contacts ON sender_id=contacts.id
+        WHERE work_order=? AND role='tenant' AND unit=? AND fields IS NOT NULL
+        ORDER BY inputs.id DESC
+    """, (order["id"], order["unit"])):
+        field = json.loads(row["fields"])
+        if field["message_kind"] == "availability" or (
+                field["message_kind"] == "repair_request" and field["time_windows"]):
+            return row["id"], [
+                Window.model_validate(slot) for slot in field.get("corroborated_tenant_windows", [])
+            ], [
+                Window.model_validate(slot) for slot in field.get("unconfirmed_tenant_windows",
+                                                                   field["time_windows"])
+            ]
+    return None, [], []
 
+
+def visit_windows(db: Connection, order) -> tuple[list[Window], list[Window]]:
+    basis, tenant, _ = tenant_availability(db, order)
+    request = latest_request(db, order["id"], basis)
+    if request and request["accepted"]:
+        tenant.append(request_slot(request))
+    vendor = next((field for row in db.execute("""
+        SELECT fields FROM inputs WHERE work_order=? AND sender_id=? AND fields IS NOT NULL
+        ORDER BY id DESC
+    """, (order["id"], order["vendor_id"])) if
+        (field := json.loads(row["fields"]))["message_kind"] in {"quote", "vendor_reply"}), {})
+    return tenant, [Window.model_validate(slot) for slot in vendor.get("time_windows", [])]
 
 def contains(windows: list[Window], slot: Window) -> bool:
     return any(window.start <= slot.start and slot.end <= window.end for window in windows)
@@ -116,17 +132,20 @@ class Workflow:
                                 last_contact_at=last_contact, response_due_at=response_due,
                                 replied=any(field["sender_id"] == contact.id for field in fields)))
         tenant, vendor = visit_windows(self.db, order)
-        free = []
+        basis, corroborated, unconfirmed = tenant_availability(self.db, order)
+        request = latest_request(self.db, order_id, basis)
+        confirmed = request_slot(request) if request and request["accepted"] else None
+        free, free_unconfirmed = [], []
         reschedule = needs_reschedule(order, tenant)
         skip = owned_event_uid(self.db, order_id) if reschedule else None
-        if tenant:
-            self.calendar.prepare()
-            for window in tenant:
-                if window.end <= now:
-                    continue
-                free.extend(Window(start=start, end=end).model_dump(mode="json")
-                            for start, end in self.calendar.free_windows(
-                                max(now, window.start), window.end, exclude_uid=skip))
+        for windows, result in ((tenant, free), (unconfirmed, free_unconfirmed)):
+            if windows:
+                self.calendar.prepare()
+            for window in windows:
+                if window.end > now:
+                    result.extend(Window(start=start, end=end).model_dump(mode="json")
+                                  for start, end in self.calendar.free_windows(
+                                      max(now, window.start), window.end, exclude_uid=skip))
         invoices = [dict(row) for row in self.db.execute("""
             SELECT id, amount_cents, status, hold_reason FROM invoices WHERE work_order=? ORDER BY input_id
         """, (order_id,))]
@@ -149,7 +168,15 @@ class Workflow:
             invoices=invoices, vendors=vendors, pending_timers=timers,
             contacts=[contact.model_dump(include={"id", "role", "trade", "unit"})
                       for contact in self.property.contacts],
-            tenant_offered_windows=[item.model_dump(mode="json") for item in tenant],
+            corroborated_tenant_windows=[item.model_dump(mode="json") for item in corroborated],
+            unconfirmed_tenant_windows=[item.model_dump(mode="json") for item in unconfirmed],
+            free_unconfirmed_tenant_windows=free_unconfirmed,
+            confirmed_tenant_slot=confirmed.model_dump(mode="json") if confirmed else None,
+            tenant_slot_request=dict(
+                slot=request_slot(request).model_dump(mode="json"), sent_at=request["release_at"],
+                status=("confirmed" if confirmed else "declined" if request["reply_input_id"]
+                        else "expired" if request_slot(request).start <= now else "awaiting_reply"),
+            ) if request else None,
             free_tenant_windows=free, visit_needs_reschedule=reschedule,
             vendor_offered_windows=[item.model_dump(mode="json") for item in vendor],
             pending_payment_at=payment, invoice_review_ends_at=review_ends,
