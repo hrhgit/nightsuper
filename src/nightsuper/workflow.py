@@ -17,7 +17,7 @@ def tenant_availability(db, order):
     """, (order["id"], order["unit"])):
         field = json.loads(row["fields"])
         if field["message_kind"] == "availability" or (
-                field["message_kind"] == "repair_request" and field["time_windows"]):
+                field["message_kind"] in {"repair_request", "slot_reply"} and field["time_windows"]):
             return row["id"], [
                 Window.model_validate(slot) for slot in field.get("corroborated_tenant_windows", [])
             ], [
@@ -32,12 +32,15 @@ def visit_windows(db: Connection, order) -> tuple[list[Window], list[Window]]:
     request = latest_request(db, order["id"], basis)
     if request and request["accepted"]:
         tenant.append(request_slot(request))
-    vendor = next((field for row in db.execute("""
-        SELECT fields FROM inputs WHERE work_order=? AND sender_id=? AND fields IS NOT NULL
+    return tenant, [Window.model_validate(slot) for slot in vendor_offer(db, order)[1].get("time_windows", [])]
+
+
+def vendor_offer(db, order):
+    return next(((row["id"], field) for row in db.execute("""
+        SELECT id,fields FROM inputs WHERE work_order=? AND sender_id=? AND fields IS NOT NULL
         ORDER BY id DESC
     """, (order["id"], order["vendor_id"])) if
-        (field := json.loads(row["fields"]))["message_kind"] in {"quote", "vendor_reply"}), {})
-    return tenant, [Window.model_validate(slot) for slot in vendor.get("time_windows", [])]
+        (field := json.loads(row["fields"]))["message_kind"] in {"quote", "vendor_reply"}), (None, {}))
 
 def contains(windows: list[Window], slot: Window) -> bool:
     return any(window.start <= slot.start and slot.end <= window.end for window in windows)
@@ -105,14 +108,6 @@ def outbound_history(db, order_id: str) -> list[dict]:
     return history
 
 
-def verified_invoice_fields(field: dict) -> dict:
-    """Once code has checked an invoice against the booked work, its verdict replaces the
-    reader's guesses about what the invoice is for, so the planner cannot second-guess it."""
-    safe = {key: value for key, value in field.items() if key != "issue_category"}
-    safe["invoice_check"] = "verified_by_code"
-    return safe
-
-
 class Workflow:
     def __init__(self, orders: Orders, property_, limits, calendar, hold_seconds):
         self.orders, self.db = orders, orders.db
@@ -160,9 +155,13 @@ class Workflow:
         """, (order_id,)).fetchall()
         invoices = [dict(id=row["id"], amount_cents=row["amount_cents"], status=row["status"],
                          hold_reason=row["hold_reason"]) for row in invoice_rows]
-        checked = {f"$T{row['input_id']}" for row in invoice_rows if row["status"] in {"verified", "pending"}}
-        fields = [verified_invoice_fields(field) if field.get("description") in checked else field
-                  for field in fields]
+        from dataclasses import asdict
+        from .facts import resolve_facts
+
+        facts = resolve_facts(self.db, order, now, limits=self.limits)
+        for invoice, resolved in zip(invoices, facts.invoices):
+            invoice.update(unit=asdict(resolved.unit), category=asdict(resolved.category),
+                           account_verified=asdict(resolved.account_verified))
         timers = [dict(row) for row in self.db.execute(
             "SELECT reason, due_at FROM timers WHERE work_order=? AND NOT fired ORDER BY due_at",
             (order_id,),
@@ -191,7 +190,8 @@ class Workflow:
             needs_details=needs_details(self.db, order), clarification_due_at=clarification_due,
             clarification_messages=[item["payload"]["template"] for item in clarification],
             pending_duplicate_reports=pending_duplicates,
-            now=now.astimezone(PROPERTY_TZ).isoformat(), typed_inputs=fields,
+            quote_needs_clarification=asdict(facts.quote.needs_clarification),
+            now=now.astimezone(PROPERTY_TZ).isoformat(), handles=facts.handles, conflicts=facts.conflicts,
             history=outbound_history(self.db, order_id), pending_outbox=pending,
             invoices=invoices, vendors=vendors, pending_timers=timers,
             contacts=[contact.model_dump(include={"id", "role", "trade", "unit"})

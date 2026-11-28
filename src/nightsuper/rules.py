@@ -95,3 +95,9 @@ def inconsistent_invoice_total(text: str) -> bool:
         return True
     subtotal, tax, total = (next(iter(amounts[key])) for key in ("subtotal", "tax", "total due"))
     return subtotal + tax != total
+
+
+def invoice_unit_mismatch(text: str, expected: str) -> bool:
+    # Only a labeled invoice field can contradict the referenced order's unit.
+    units = re.findall(r"^\s*(?:Unit|Apartment):[ \t]*#?([A-Z0-9-]+)[ \t]*$", text, re.M | re.I)
+    return any(unit.casefold() != expected.casefold() for unit in units)

@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 
 from fake_llm import FakeModel
+from nightsuper.facts import resolve_facts
 from nightsuper.llm import ModelResult, ToolCall
 from test_faults import events, install_fixtures
 from test_scenarios import reader
@@ -78,24 +79,25 @@ async def test_availability_does_not_restart_pending_clarification(make_runner):
     assert not any(role == "planner" for role, _ in runner.model.requests)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="A verified invoice still exposes the reader unit")
 async def test_verified_invoice_resolves_unit(make_runner):
     runner = make_runner(reader("invoice", unit="1B", amount=98, account="0000011201"))
     identifier = open_order(runner, "SCHEDULED")
     await ingest(runner, identifier, "Total due: $98\nBank account: 0000011201", vendor=True)
     order = runner.orders.get(identifier)
     assert order["state"] == "INVOICED"
-    assert runner.workflow.snapshot(order, runner.clock.now)["typed_inputs"][-1]["unit"] == order["unit"]
+    facts = resolve_facts(runner.db, order, runner.clock.now)
+    invoice, = facts.invoices
+    assert invoice.unit.value == order["unit"] and invoice.unit.source == "code_verified"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="A complete quote still exposes the reader clarification flag")
 async def test_quote_with_window_resolves_clarification(make_runner):
     runner = make_runner(dict(reader("quote", amount=98), needs_clarification=True))
     identifier = open_order(runner, "DISPATCHED")
     runner.model.outputs[0]["time_windows"] = [future_slot(runner)]
     await ingest(runner, identifier, "Estimate: $98. I can make the offered time.", vendor=True)
-    snapshot = runner.workflow.snapshot(runner.orders.get(identifier), runner.clock.now)
-    assert snapshot["typed_inputs"][-1]["needs_clarification"] is False
+    facts = resolve_facts(runner.db, runner.orders.get(identifier), runner.clock.now)
+    assert facts.quote.needs_clarification.value is False
+    assert facts.quote.needs_clarification.source == "code_verified"
 
 
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="The planner chooses life safety for non-immediate water damage")
@@ -129,3 +131,12 @@ async def test_late_invoice_is_verified_without_payment(make_runner):
     assert runner.orders.get(identifier)["state"] == "ESCALATED"
     assert events(runner, "invoice_verified")
     assert not runner.db.execute("SELECT 1 FROM outbox WHERE action='create_pending_payment'").fetchone()
+
+
+async def test_invoice_with_a_conflicting_labeled_unit_is_held(make_runner):
+    runner = make_runner(reader("invoice", unit="2A", amount=98, account="0000011201"))
+    identifier = open_order(runner, "SCHEDULED")
+    await ingest(runner, identifier, "Unit: 1B\nTotal due: $98\nBank account: 0000011201", vendor=True)
+    facts = resolve_facts(runner.db, runner.orders.get(identifier), runner.clock.now)
+    assert facts.conflicts == ["invoice_unit_mismatch"]
+    assert facts.invoices[0].unit.value is None and facts.invoices[0].status == "held"

@@ -25,7 +25,7 @@ from .policy import disclose, evaluate, invoice_hold_reason, quiet_release, syst
 from .reader import cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
 from .rules import (
-    duplicate_order, has_invoice_total, inconsistent_invoice_total,
+    duplicate_order, has_invoice_total, inconsistent_invoice_total, invoice_unit_mismatch,
     invoice_facts,
     matching_tenant_order, matching_vendor_order, urgency, winter_heat_loss,
 )
@@ -573,6 +573,8 @@ class Runner:
                   else invoice_hold_reason(self.db, order, invoice, self.limits))
         if not reason and reading.requests_payment_detail_change:
             reason = "bank_details_changed_or_unverified"
+        if not self.legacy_replay and invoice_unit_mismatch(incoming.text, order["unit"]):
+            reason = "invoice_unit_mismatch"
         if not reason and order["state"] != State.SCHEDULED:
             reason = "work_not_scheduled"
         if not reason:
