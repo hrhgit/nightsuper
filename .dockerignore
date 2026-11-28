@@ -1,0 +1,14 @@
+**
+!pyproject.toml
+!uv.lock
+!src/
+!src/**
+!config/
+!config/**
+!scenarios/
+!scenarios/**
+!tests/
+!tests/**
+!containers/
+!containers/**
+**/__pycache__

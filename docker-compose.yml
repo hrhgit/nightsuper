@@ -1,0 +1,82 @@
+x-app: &app
+  image: nightsuper:local
+  build: .
+
+services:
+  mailpit:
+    image: axllent/mailpit:v1.27.8
+    ports:
+      - "127.0.0.1:8025:8025"
+    volumes:
+      - mail:/data
+    environment:
+      MP_DATABASE: /data/mailpit.db
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [sandbox]
+
+  radicale:
+    <<: *app
+    command: ["radicale", "--config", "containers/radicale.conf"]
+    ports:
+      - "127.0.0.1:5232:5232"
+    volumes:
+      - calendar:/var/lib/radicale
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5232/')"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [sandbox]
+
+  bank:
+    <<: *app
+    command: ["uvicorn", "nightsuper.bank:app", "--host", "0.0.0.0", "--port", "8000"]
+    volumes:
+      - bank:/var/lib/nightsuper-bank
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [sandbox]
+
+  agent:
+    <<: *app
+    command: ["python", "-m", "nightsuper", "idle"]
+    depends_on:
+      mailpit:
+        condition: service_healthy
+      radicale:
+        condition: service_healthy
+      bank:
+        condition: service_healthy
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      READER_MODEL: ${READER_MODEL:-claude-opus-5-5}
+      PLANNER_MODEL: ${PLANNER_MODEL:-claude-opus-5-5}
+      RUN_BUDGET_USD: ${RUN_BUDGET_USD:-3}
+      HOLD_SECONDS: ${HOLD_SECONDS:-20}
+    volumes:
+      - ./inbox:/app/inbox
+      - ./traces:/app/traces
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os; os.kill(1, 0)"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [sandbox, api]
+
+networks:
+  sandbox:
+    internal: true
+  api: {}
+
+volumes:
+  mail:
+  calendar:
+  bank:

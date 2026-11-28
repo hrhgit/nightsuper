@@ -21,3 +21,8 @@ var/
 .DS_Store
 .idea/
 .vscode/
+
+# Local run artifacts
+/inbox/*
+!/inbox/.gitkeep
+/traces/*.jsonl
