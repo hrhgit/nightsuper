@@ -26,14 +26,21 @@ class BudgetLedger:
         self.order_cap = order_cap
         self.total = Decimal(0)
         self.orders = defaultdict(Decimal)
+        self.unreported = Decimal(0)
+        self.unreported_orders = defaultdict(Decimal)
 
     def reserve(self, amount: Decimal, order_id=None) -> None:
-        if self.total + amount > self.run_cap:
+        if self.total + self.unreported + amount > self.run_cap:
             raise BudgetReached("The next request would exceed the run budget.")
-        if self.orders[order_id] + amount > self.order_cap and order_id is not None:
+        if self.orders[order_id] + self.unreported_orders[order_id] + amount > self.order_cap and order_id is not None:
             raise BudgetReached("The next request would exceed the work-order budget.", order_id)
         if order_id is None and amount > self.order_cap:
             raise BudgetReached("Unassigned intake exceeds the work-order budget.")
+
+    def retain_reservation(self, amount: Decimal, order_id=None) -> None:
+        self.unreported += amount
+        if order_id is not None:
+            self.unreported_orders[order_id] += amount
 
     def add(self, amount: Decimal, order_id=None) -> None:
         self.total += amount

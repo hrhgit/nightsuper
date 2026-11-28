@@ -172,3 +172,26 @@ async def test_provider_sdk_does_not_submit_unmetered_retries():
             assert model.client.max_retries == 0
         finally:
             await model.client.close()
+
+
+async def test_transient_gateway_failure_retries_with_a_separate_reservation(monkeypatch):
+    import httpx
+    from openai import InternalServerError
+
+    monkeypatch.delenv("READER_MODEL", raising=False)
+    monkeypatch.delenv("PLANNER_MODEL", raising=False)
+    request = httpx.Request("POST", "https://model-fixture.test/responses")
+    error = InternalServerError("fixture", response=httpx.Response(503, request=request), body=None)
+    success = SimpleNamespace(status="completed", model="gpt-6-luna", usage=None, output=[], output_text="ok")
+    model = GPT("test-placeholder", Mock())
+    reserve = Mock(wraps=model.budget.reserve)
+    monkeypatch.setattr(model.budget, "reserve", reserve)
+    create = AsyncMock(side_effect=[error, success])
+    monkeypatch.setattr(model.client.responses, "create", create)
+    try:
+        result = await model.request("reader", system="Read", content="input", max_tokens=100, effort="low")
+        assert result.text == "ok"
+        assert create.await_count == model.calls == reserve.call_count == 2
+        assert [call.args[0] for call in model.record.call_args_list].count("model_request") == 2
+    finally:
+        await model.client.close()

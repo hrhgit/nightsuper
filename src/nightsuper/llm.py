@@ -105,35 +105,49 @@ class MeteredClient:
         model = self.models.get(role, self.models["checks"])
         params = self._parameters(model, role, system, content, max_tokens, effort, schema, tools)
         reservation = self._reservation(params, model, max_tokens)
-        try:
-            self.budget.reserve(reservation, order_id)
-        except BudgetReached as error:
-            self.record("budget_denied", rule_ids=["R7"], scope="order" if error.order_id else "run",
-                        reservation_usd=float(reservation), note=str(error))
-            raise
-        self.calls += 1
-        self.record("model_request", role=role, model=model, provider=self.provider)
-        started = monotonic()
-        try:
-            response = await asyncio.create_task(
-                self._create(**params), name=f"nightsuper:{self.provider}:{role}"
-            )
-        except (AnthropicError, OpenAIError) as error:
-            status = getattr(error, "status_code", None)
-            body = getattr(error, "body", None)
-            detail = body.get("error", body) if status == 400 and isinstance(body, dict) else {}
-            message = detail.get("message") if isinstance(detail, dict) else None
-            sanitize = getattr(self.record, "safe_text", None)
-            message = sanitize(message) if message and callable(sanitize) else None
-            self.record("model_error", role=role, model=model, status=status, api_message=message,
-                        error=type(error).__name__, request_id=getattr(error, "request_id", None),
-                        note=f"{role} HTTP {status}" + (f": {message}" if message else "")
-                        if status else f"{role} {type(error).__name__}")
-            failure = f"{self.provider} {role} call failed ({status or type(error).__name__})"
-            unavailable = status is None or status == 429 or status >= 500
-            self.record("model_response", role=role, failure=None, model_error=failure,
-                        unavailable=unavailable)
-            raise (ModelUnavailable if unavailable else ModelError)(failure) from None
+        retry_error = None
+        for attempt in range(2):
+            try:
+                self.budget.reserve(reservation, order_id)
+            except BudgetReached as error:
+                self.record("budget_denied", rule_ids=["R7"], scope="order" if error.order_id else "run",
+                            reservation_usd=float(reservation), note=str(error))
+                if retry_error:
+                    self.record("model_response", **retry_error)
+                    raise ModelUnavailable(retry_error["model_error"]) from None
+                raise
+            if retry_error:
+                self.record("model_response", **retry_error, retrying=True)
+            self.calls += 1
+            self.record("model_request", role=role, model=model, provider=self.provider)
+            started = monotonic()
+            try:
+                response = await asyncio.create_task(
+                    self._create(**params), name=f"nightsuper:{self.provider}:{role}"
+                )
+            except (AnthropicError, OpenAIError) as error:
+                status = getattr(error, "status_code", None)
+                body = getattr(error, "body", None)
+                detail = body.get("error", body) if status == 400 and isinstance(body, dict) else {}
+                message = detail.get("message") if isinstance(detail, dict) else None
+                sanitize = getattr(self.record, "safe_text", None)
+                message = sanitize(message) if message and callable(sanitize) else None
+                self.record("model_error", role=role, model=model, status=status, api_message=message,
+                            error=type(error).__name__, request_id=getattr(error, "request_id", None),
+                            note=f"{role} HTTP {status}" + (f": {message}" if message else "")
+                            if status else f"{role} {type(error).__name__}")
+                failure = f"{self.provider} {role} call failed ({status or type(error).__name__})"
+                unavailable = status is None or status == 429 or status >= 500
+                retry_error = dict(role=role, failure=None, model_error=failure, unavailable=unavailable)
+                if unavailable:
+                    self.budget.retain_reservation(reservation, order_id)
+                    self.record("model_usage_unreported", role=role, reserved_usd=float(reservation))
+                    if attempt == 0:
+                        continue
+                self.record("model_response", **retry_error)
+                raise (ModelUnavailable if unavailable else ModelError)(failure) from None
+            else:
+                break
 
         usage = response.usage.model_dump(exclude_none=True) if response.usage else {}
         result, details = self._result(response, usage)
@@ -164,12 +178,16 @@ class MeteredClient:
     def restore_cost(self, db):
         for row in db.execute("""
             SELECT kind, work_order, data FROM events
-            WHERE kind IN ('model_request','model_usage','model_attributed') ORDER BY id
+            WHERE kind IN ('model_request','model_usage','model_attributed','model_usage_unreported') ORDER BY id
         """):
             if row["kind"] == "model_request":
                 self.calls += 1
                 continue
-            cost = Decimal(str(json.loads(row["data"])["cost_usd"]))
+            data = json.loads(row["data"])
+            if row["kind"] == "model_usage_unreported":
+                self.budget.retain_reservation(Decimal(str(data["reserved_usd"])), row["work_order"])
+                continue
+            cost = Decimal(str(data["cost_usd"]))
             if row["kind"] == "model_usage":
                 self.budget.add(cost, row["work_order"])
             else:

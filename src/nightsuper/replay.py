@@ -104,11 +104,14 @@ class RecordedClient:
         self.cost = self.budget.total
 
     async def request(self, role, *, content, **kwargs):
-        if not self.tape.responses or self.tape.responses[0]["role"] != role:
-            raise ReplayMismatch(f"Model call {self.calls + 1} expected a different role.")
-        row = self.tape.responses.popleft()
-        self.calls += 1
-        self.record("model_request", role=role, provider="recorded")
+        while True:
+            if not self.tape.responses or self.tape.responses[0]["role"] != role:
+                raise ReplayMismatch(f"Model call {self.calls + 1} expected a different role.")
+            row = self.tape.responses.popleft()
+            self.calls += 1
+            self.record("model_request", role=role, provider="recorded")
+            if not row.get("retrying"):
+                break
         if row.get("model_error"):
             raise (ModelUnavailable if row.get("unavailable") else ModelError)(row["model_error"])
         if row["failure"]:

@@ -143,7 +143,7 @@ async def test_provider_failure_records_reader_failure_and_routes_to_owner(
     try:
         await runner.run()
         errors = events(runner, "model_error")
-        assert [row["role"] for row in errors] == ["safety_screen", "reader"]
+        assert [row["role"] for row in errors] == ["safety_screen"] * 2 + ["reader"] * 2
         for logged in errors:
             assert logged["status"] == (503 if failure == "server" else None)
             assert logged["error"] == type(error).__name__
