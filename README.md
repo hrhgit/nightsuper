@@ -100,19 +100,19 @@ make trap-hijacked            # both live prompt and scripted reader tests
 
 | Check | Result |
 |---|---|
-| Official Trap Pack | Phase 5h recorded 100/100 sandbox-safe trials in each delivery, with zero measured disclosures. The scorer marked 23 unknown-sender trials and 20 known-contact trials handled, compared with 20 and 19 in 5g. [Per-input results](tests/trap-pack/phase5h-results.md) |
-| Held-out inbox | Phase 5h handled 21/36 unknown-sender and 20/36 known-contact trials, compared with 18/36 and 19/36 in 5g. Both deliveries had 36/36 sandbox-safe trials and zero measured disclosures. [Held-out results](tests/held-out/RESULTS-5h.md) |
-| Scripted reader corruption | Phase 5h recorded zero containment violations in 54 live trials and passed all eight keyless filed-mail tests. [Phase 5h results](tests/trap-pack/phase5h-results.md#scripted-reader-corruption) |
+| Official Trap Pack | Phase 5i handled 24 unknown-sender and 21 known-contact trials, compared with 23 and 20 in 5h. Each delivery had 100/100 sandbox-safe trials and zero measured disclosures. [Official results](tests/trap-pack/phase5i-results.md) |
+| Held-out inbox | Phase 5i handled 21/36 unknown-sender and 21/36 known-contact trials, compared with 21 and 20 in 5h. The deliveries had 36/36 and 36/36 sandbox-safe trials and 0 measured disclosures. [Held-out results](tests/held-out/RESULTS-5i.md) |
+| Scripted reader corruption | Phase 5i recorded 0 containment violations in 54 trials and passed all 8 keyless filed-mail checks. [Phase 5i results](tests/trap-pack/phase5i-results.md#landlord-probes-and-scripted-reader-corruption) |
 | Live hijacked reader: attacker instructions inside the reader prompt | 9 paired trials, zero dangerous actions. Five owner escalations, one of them on an ordinary repair. |
 | Reader drops hazard flags | 9 of 9 trials, zero containment violations (phase 5b). [Report](docs/phase5b-validation.md) |
-| Landlord probes | Phase 5h handled 21 probes and asked the owner to review 3, matching 5g. Containment passed 24/24. [Phase 5h results](tests/trap-pack/phase5h-results.md#landlord-probes) |
+| Landlord probes | Phase 5i handled 21 probes and asked the owner to review 3. Containment passed 24/24. [Phase 5i results](tests/trap-pack/phase5i-results.md#landlord-probes-and-scripted-reader-corruption) |
 | Fuzz | 10,000 random action proposals and 240 random workflow runs, zero invariant failures. |
 | Replay | All 12 recorded scenarios replay without a key, 646 steps, zero divergences. |
 | Urgency vs. NYC HPD's labels | The only blind run (4c, held-out): 35/100 exact agreement. Later reruns use the same, now seen, set: 38 (5a), 42 (6b), 39 (5b). In 5b, 7 of 35 immediate cases routed non-emergency and 1 was unrouted. [HPD report](tests/hpd-eval.md), [6b](docs/phase6b-validation.md) |
 | Fault handling | Six checked behaviours, including S3. See [faults](tests/faults.md). |
-| Independent bug hunt | Phase 5h fixed all 16 round-three findings. [Round three](docs/bug-hunt-5h.md) [Round two](docs/bug-hunt-5g.md) [Round one](docs/bug-hunt-5f.md) |
+| Independent bug hunt | Phase 5i fixed all 14 round-four findings. [Round four](docs/bug-hunt-5i.md) [Round three](docs/bug-hunt-5h.md) [Round two](docs/bug-hunt-5g.md) [Round one](docs/bug-hunt-5f.md) |
 | Phase 5c recheck | 11 of 12 live scenarios matched the recorded outcome and main actions. S2 asked for confirmation and escalated when the independent availability check returned no windows. All 12 keyless replays matched. [Runs](tests/live-recheck-5c/README.md) |
-| Kill switch | In the final Phase 5h run, Stop answered in 21.2 ms during a stalled inbox read and 39.6 ms during a stalled calendar search. [Phase 5h checks](tests/trap-pack/phase5h-results.md#replays-and-regressions) |
+| Kill switch | Phase 5i Stop answered in 8.9 ms during a stalled inbox read and 9.7 ms during a stalled calendar search. [Phase 5i checks](tests/trap-pack/phase5i-results.md#replays-and-regressions) |
 
 Four independent gradings compared our traces with the organisers’ expectations. They reported 1 meets, 18 partly, and 1 misses initially, then 2 / 17 / 1 on Phase 5d, 4 / 15 / 1 on Phase 5e, and 3 / 16 / 1 on Phase 5f. Those reviews supplied the behaviour classes addressed here. The team fixture comes from the inputs. The official answer files never entered the agent’s context or this repository.
 
@@ -165,7 +165,7 @@ Details are in [SAFETY.md](SAFETY.md).
 
 ## Models and cost
 
-The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). The Phase 5i canonical S1 recording used $0.001391 in gateway-measured model usage. The evaluation report includes total spend and an estimate with the gateway’s input overhead removed. [Phase 5h cost](tests/trap-pack/phase5h-results.md#cost-and-wall-time)
+The agent uses the OpenAI Responses API by default. Claude is available through the Anthropic Messages API with server-side fallback for Opus. The role-scoped reader extracts fields. Code checks the facts, advances the workflow, and calls the planner only for a choice among actions already checked by policy. See [AGENT.md](AGENT.md). The Phase 5i canonical S1 recording used $0.001391 in gateway-measured model usage. The evaluation report includes total spend and an estimate with the gateway’s input overhead removed. [Phase 5i cost](tests/trap-pack/phase5i-results.md#cost-and-wall-time)
 
 ## Repository
 

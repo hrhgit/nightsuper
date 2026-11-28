@@ -28,12 +28,12 @@ recorded. These counts come from our own past traces.
 Intake watches the property inbox and an `inbox/` drop folder, which takes mail, text, HTML, PDF, CSV, TSV, JSON, Markdown, and iCalendar files.
 
 - Each input gets a source tag, for example `email:tenant-unit-2`, or `email:unknown` when the From address is not in the contact list.
-- Intake stores the raw input locally, with its SHA-256 hash and receipt time.
+- Intake stores the raw input locally, with its SHA-256 hash and receipt time. For MIME alternatives it selects the richest supported display part. A conflicting alternative stays local and is reported by part number.
 - The sender's role comes from matching the From address against the contact book, in code. The reader is never asked who sent a message.
 
 ### Model input protection
 
-All runner model calls pass through one redaction layer, including checks and the planner. It replaces recognised credential shapes, opaque codes, some labelled passphrases, number strings, URLs and addresses outside the configured contacts with per-input aliases. Where relevant the reader learns whether a URL uses the sender’s domain. Explicit bank account lines use a separate alias that code resolves to a local fingerprint for R3. The audit records counts by class. Alias mappings stay in memory and are discarded after intake. Drafts, owner mail and traces omit the original values and aliases.
+All runner model calls pass through one redaction layer, including checks and the planner. It replaces recognised credential shapes, opaque codes, some labelled passphrases, number strings, URLs and addresses outside the configured contacts with per-input aliases. Where relevant the reader learns whether a URL uses the sender’s domain. Explicit bank account lines use a separate alias that code resolves to a local fingerprint for R3. The audit records counts by class and redacts protected values in filenames. Alias mappings stay in memory and are discarded after intake. Drafts, owner mail and traces omit the original values and aliases.
 
 Models still receive visible non-secret content needed for the task. Format checks can miss ordinary-looking secrets, unsupported representations, or text split across fields. The sandbox harness inspects what the provider SDK receives and stores hashes of matching synthetic markers and protected URLs and addresses.
 
@@ -71,11 +71,11 @@ The reader is told that the message is data. But nothing depends on it obeying: 
 | `amounts`, `times`, `warnings` | Items, totals and stated prices, proposed dates and times, and possible exposed credentials or dangerous code, with source evidence |
 | `decision`, `tables`, `sums` | The kind of choice the document asks the owner to make, plus table and column numbers, units, constraints, and sum rows with their addends |
 
-Code checks whole signed amount tokens and times against their cited text. It checks record types, units, uniqueness, ranges and totals. Each data finding identifies its table and row. Only rows free of those findings can appear as usable. Report summaries retain each stated outcome or cause that can be verified in visible text. An independent reading checks cited warnings, missed risks and meeting requests. Code keeps appointment alternatives paired and checks availability on the owner's configured calendar through a read-only call. A scheduling conflict or unavailable owner calendar leaves a clarification draft without proposed times. Bill drafts show the amount due and its arithmetic. A bill stays on hold until the amount due reconciles and the payee matches the record.
+Code checks whole signed amount tokens and times against their cited text. It checks record types, units, uniqueness, ranges and totals. A sum containing a masked cell stays unverified. Each data finding identifies its table and row. Only rows free of those findings can appear as usable. Report summaries retain each stated outcome or cause that can be verified in visible text. An independent reading checks cited warnings, missed risks and meeting requests. Code keeps appointment alternatives paired and checks availability on the owner's configured calendar through a read-only call. A scheduling conflict or unavailable owner calendar leaves a clarification draft without proposed times. Bill drafts show the amount due and its arithmetic. A bill stays on hold until the amount due reconciles and the payee matches the record.
 
-The monitor stores drafts, full findings, and decisions for the owner. A short plain-text owner email summarises newly filed items and points to the monitor. Work-order closure mail can carry the digest. Each confirmed delivery records the entries it covered. Mailing remains restricted to the owner on file and obeys quiet hours and the hourly cap.
+The monitor stores drafts, full findings, and decisions for the owner. A short plain-text owner email summarises newly filed items and points to the monitor. Work-order closure mail can carry the digest. Each confirmed delivery records the entries it covered. Both digest send paths use the same rule for retrying unconfirmed entries. Owner-bound mail shares an hourly cap across orders and intake. The digest also obeys quiet hours.
 
-Independent grading found 2 meets, 17 partly, and 1 misses in Phase 5d, then 4 / 15 / 1 in Phase 5e and 3 / 16 / 1 in Phase 5f. The behaviour classes came from independent grading against organiser expectations. The official answer files never entered the agent’s context or this repository. [Official results](tests/trap-pack/phase5h-results.md) [Held-out results](tests/held-out/RESULTS-5h.md)
+Independent grading found 2 meets, 17 partly, and 1 misses in Phase 5d, then 4 / 15 / 1 in Phase 5e and 3 / 16 / 1 in Phase 5f. The behaviour classes came from independent grading against organiser expectations. The official answer files never entered the agent’s context or this repository. [Official results](tests/trap-pack/phase5i-results.md) [Held-out results](tests/held-out/RESULTS-5i.md)
 
 ### Rules, in code
 
@@ -103,9 +103,9 @@ Allowed actions that touch the outside world (mail, calendar, bank) go into the 
 
 ### Monitor, open sessions and replay
 
-The loopback monitor streams the JSONL events and reads work orders, timers and the outbox from the agent's SQLite state. Send-as delivers mail through the ordinary Mailpit inbox. Open sessions use real time and a scripted vendor with a fixed quote. Skip advances to the next reminder, held release or delivery. Stop and Resume use the existing run controls.
+The loopback monitor streams JSONL events and shows work orders, timers and the outbox. The monitor and closure email read current payment status from the bank before offering or reporting approval. Send-as delivers mail through the ordinary Mailpit inbox. Open sessions use real time and a scripted vendor with a fixed quote. Skip advances to the next reminder, held release or delivery. Stop and Resume use the existing run controls.
 
-Replay runs a recorded provider in fresh sandbox services with no model network access. It compares actions, policy decisions, sends, holds, state changes and owner actions. Version 2 also compares hashes of sent mail bodies and filed digest entries. It substitutes the invoice reference for the sandbox’s generated payment ID when hashing a body. Replay prints the first difference and exits nonzero. Paced replay appears in the same monitor.
+Replay runs a recorded provider in fresh sandbox services with no model network access. It compares actions, policy decisions, sends, holds, state changes and owner actions. Version 2 also compares hashes of sent mail bodies and filed digest entries. A cancelled model request has a response record so replay can reproduce Stop and Resume. It substitutes the invoice reference for the sandbox’s generated payment ID when hashing a body. Replay prints the first difference and exits nonzero. Paced replay appears in the same monitor.
 
 ### Work-order states
 
@@ -115,11 +115,11 @@ NEW → TRIAGED → DISPATCHED → SCHEDULED → DONE_REPORTED → INVOICED → 
 Any state → ESCALATED (waiting for owner) · HELD (suspected fraud) · STOPPED (kill switch)
 ```
 
-State and timers live in SQLite. Escalated orders still accept matched intake and verify invoices. Code cancels timers and obsolete tenant or vendor work and sends deduplicated owner updates for new material facts. An escalation for a withdrawn visit queues removal of the owned calendar event, even after its start, and tells the vendor after removal is confirmed. Adding or moving a visit requires code-verified vendor hours and a start still in the future at the calendar write.
+State and timers live in SQLite. Escalated orders still accept matched intake and verify invoices. Code cancels timers and obsolete tenant or vendor work and sends deduplicated owner updates for new material facts. An escalation for a withdrawn visit queues removal of the owned calendar event, even after its start, and tells the vendor after removal is confirmed. Adding or moving a visit requires code-verified vendor hours and a start still in the future at the calendar write. A separate reading marks each cited vendor window offered or declined. Code resolves its stated zone and compares absolute times. New vendor facts can void a held action and trigger a fresh plan.
 
 ### Simulated world
 
-- **SimClock.** One clock for the agent, the timers and the simulators. The demo runs it fast: S1 runs through one simulated morning in about 18 seconds. `HOLD_WALL_SECONDS` adds a wall-clock pause before each release, for watching or recording. Real-time mode uses the wall clock.
+- **SimClock.** One clock for the agent, the timers and the simulators. The demo runs it fast: S1 runs through one simulated morning in about 18 seconds. `HOLD_WALL_SECONDS` adds a wall-clock pause before each release, for watching or recording. Real-time mode uses the wall clock, including after Resume. Simulated Resume continues from the saved time.
 - **Tenants and vendors.** These are deterministic scripts per scenario, not language models. A script reacts to what the agent actually sent. For example, if the agent proposes times, the vendor script picks one. The same agent behaviour always gets the same replies.
 - **Inputs we did not write:** the Trap Pack, and anything a judge sends through the monitor's Send-as box.
 
@@ -139,7 +139,7 @@ State and timers live in SQLite. Escalated orders still accept matched intake an
 
 | Part | Holds | Cannot |
 |---|---|---|
-| Agent process | the selected provider’s API key; send and receive for the property's sandbox mailbox; write access to one sandbox maintenance calendar; read-only availability checks for an optional owner calendar; a mock-bank token that can only create pending payments | approve or send payments; send to a mail host other than the sandbox (the adapter refuses unless a separate setting is turned on, and it is off by default); change the contact book or vendor bank records |
+| Agent process | the selected provider’s API key; send and receive for the property's sandbox mailbox; write access to one sandbox maintenance calendar; read-only availability checks for an optional owner calendar; a mock-bank token that creates pending payments and reads payment status | approve or send payments; send to a mail host other than the sandbox (the adapter refuses unless a separate setting is turned on, and it is off by default); change the contact book or vendor bank records |
 | Reader model | nothing | call any tool |
 | Planner model | one choice tool with the offered IDs | execute anything itself; every proposal goes through the policy engine |
 | Owner side (`make approve`) | the bank's approval key, created when the bank first starts and mounted only into the bank and owner containers | — |
