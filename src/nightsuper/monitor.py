@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -101,6 +101,12 @@ def connect(path):
 @app.get("/")
 def index():
     return FileResponse(STATIC / "monitor.html")
+
+
+@app.get("/mailpit")
+def mailbox():
+    port = int(os.getenv("NIGHTSUPER_MAILPIT_PORT") or "8025")
+    return RedirectResponse(f"http://127.0.0.1:{port}/")
 
 
 @app.get("/monitor.js")

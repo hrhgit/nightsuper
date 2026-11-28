@@ -136,3 +136,11 @@ def test_monitor_controls_accept_a_configured_loopback_port(monkeypatch):
         })
     assert response.status_code == 409
     assert response.json()["detail"] == "There is no active live run."
+
+
+def test_mailpit_link_uses_the_configured_sandbox_port(monkeypatch):
+    monkeypatch.setenv("NIGHTSUPER_MAILPIT_PORT", "18025")
+    with TestClient(monitor.app) as client:
+        assert 'href="/mailpit"' in client.get("/").text
+        redirect = client.get("/mailpit", follow_redirects=False)
+    assert redirect.headers["location"] == "http://127.0.0.1:18025/"

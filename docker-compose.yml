@@ -61,6 +61,7 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       NIGHTSUPER_MONITOR_PORT: ${NIGHTSUPER_MONITOR_PORT:-8080}
+      NIGHTSUPER_MAILPIT_PORT: ${NIGHTSUPER_MAILPIT_PORT:-8025}
       LLM_PROVIDER: ${LLM_PROVIDER:-openai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
