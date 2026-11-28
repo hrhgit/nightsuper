@@ -4,13 +4,14 @@ import os
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from time import monotonic
 from typing import Protocol
 
 from anthropic import APIError as AnthropicError, AsyncAnthropic
 from openai import APIError as OpenAIError, AsyncOpenAI
 
 from .audit import Audit
-from .budget import BudgetLedger, BudgetReached, ModelError
+from .budget import BudgetLedger, BudgetReached, ModelError, ModelUnavailable
 from .world import read_yaml
 
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -73,6 +74,10 @@ class MeteredClient:
         )
         self.models = {role: os.getenv(f"{role.upper()}_MODEL") or self.defaults[role]
                        for role in ("reader", "planner")}
+        self.models["checks"] = self.defaults["checks"]
+        if self.provider == "openai" and "/" in self.models["reader"]:
+            channel = self.models["reader"].rsplit("/", 1)[0]
+            self.models["checks"] = f"{channel}/{self.models['checks']}"
         if {model_name(model) for model in self.models.values()} - self.prices.keys():
             raise ValueError("Configured model is missing a price in config/prices.yml")
         self.calls = 0
@@ -97,7 +102,7 @@ class MeteredClient:
         order_id = getattr(self.record, "active_order", None)
         if not isinstance(order_id, str):
             order_id = None
-        model = self.models[role]
+        model = self.models.get(role, self.models["checks"])
         params = self._parameters(model, role, system, content, max_tokens, effort, schema, tools)
         reservation = self._reservation(params, model, max_tokens)
         try:
@@ -108,6 +113,7 @@ class MeteredClient:
             raise
         self.calls += 1
         self.record("model_request", role=role, model=model, provider=self.provider)
+        started = monotonic()
         try:
             response = await asyncio.create_task(
                 self._create(**params), name=f"nightsuper:{self.provider}:{role}"
@@ -124,8 +130,10 @@ class MeteredClient:
                         note=f"{role} HTTP {status}" + (f": {message}" if message else "")
                         if status else f"{role} {type(error).__name__}")
             failure = f"{self.provider} {role} call failed ({status or type(error).__name__})"
-            self.record("model_response", role=role, failure=None, model_error=failure)
-            raise ModelError(failure) from None
+            unavailable = status is None or status == 429 or status >= 500
+            self.record("model_response", role=role, failure=None, model_error=failure,
+                        unavailable=unavailable)
+            raise (ModelUnavailable if unavailable else ModelError)(failure) from None
 
         usage = response.usage.model_dump(exclude_none=True) if response.usage else {}
         result, details = self._result(response, usage)
@@ -140,7 +148,8 @@ class MeteredClient:
         self.budget.add(cost, order_id)
         self.record("model_usage", role=role, model=response.model, requested_model=model,
                     usage=usage, cost_usd=float(cost),
-                    run_cost_usd=float(self.cost), stop_reason=result.failure, provider=self.provider)
+                    run_cost_usd=float(self.cost), stop_reason=result.failure, provider=self.provider,
+                    latency_seconds=round(monotonic() - started, 3))
         if cost > reservation:
             self.record("reservation_exceeded", rule_ids=["R7"], reserved_usd=float(reservation),
                         reported_usd=float(cost))
@@ -149,7 +158,7 @@ class MeteredClient:
         if isinstance(self.record, Audit):
             from .replay import record_response
 
-            record_response(self.record, role, result)
+            record_response(self.record, role, result, content)
         return result
 
     def restore_cost(self, db):
@@ -170,7 +179,7 @@ class MeteredClient:
 
 class Claude(MeteredClient):
     provider = "anthropic"
-    defaults = {"reader": DEFAULT_MODEL, "planner": DEFAULT_MODEL}
+    defaults = {"reader": DEFAULT_MODEL, "planner": DEFAULT_MODEL, "checks": "claude-haiku-5-5"}
     input_allowance = 4096
 
     def __init__(self, api_key, record):
@@ -223,7 +232,7 @@ class Claude(MeteredClient):
 
 class GPT(MeteredClient):
     provider = "openai"
-    defaults = {"reader": "gpt-6-luna", "planner": "gpt-6.2-sol"}
+    defaults = {"reader": "gpt-6-luna", "planner": "gpt-6.2-sol", "checks": "gpt-6-luna"}
 
     def __init__(self, api_key, record):
         super().__init__(record)

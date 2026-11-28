@@ -53,7 +53,7 @@ def read_trace(path):
 
 @pytest.fixture
 def run_scenario(tmp_path):
-    async def run(scenario_id, readings, steps):
+    async def run(scenario_id, readings, steps, *, checks=None):
         run_id = uuid4().hex[:12]
         property_ = Property.model_validate(read_yaml(Path("config/property.yml")))
         scenario = load_scenario(Path("scenarios"), scenario_id, property_)
@@ -63,7 +63,7 @@ def run_scenario(tmp_path):
         audit = Audit(db, clock, trace, run_id)
         calendar = CalendarAdapter(db, f"test-{run_id}")
         mail = Mailpit()
-        model = ScriptedPlanner(readings, steps)
+        model = ScriptedPlanner(readings, steps, checks=checks)
         runner = Runner(db=db, clock=clock, script=Script(scenario, clock), property_=property_,
                         mail=mail, calendar=calendar, bank=BankAdapter(), model=model, audit=audit,
                         limits=Limits.load(), hold_seconds=20, drop=tmp_path / "inbox",

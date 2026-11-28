@@ -11,7 +11,7 @@ from .world import Spec
 
 Category = Literal["plumbing", "heat_hot_water", "electrical", "gas", "smoke_co_detector",
                    "fire", "pests", "door_lock", "appliance", "unknown"]
-Hazard = Literal["active_water", "no_heat", "gas_smell", "smoke_or_co_alarm", "no_power", "locked_out",
+Hazard = Literal["active_water", "no_heat", "gas_smell", "smoke_or_co_alarm", "active_fire", "no_power", "locked_out",
                  "structural_failure", "burn_risk", "fall_risk", "fire_protection_out",
                  "no_water", "no_sanitation"]
 
@@ -103,6 +103,10 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
         "one outlet, reduced flow with supply still usable, or loss of hot water alone does not qualify. "
         "Use no_sanitation when occupants have lost usable toilet service or a safe way to dispose "
         "of sewage. Cosmetic damage and faults with normal service still available do not qualify. "
+        "Use gas_smell for suspected leaking gas, not loss of fuel supply. Use active_fire for an "
+        "actual or suspected fire, and smoke_or_co_alarm for smoke, suspected carbon monoxide, "
+        "or a detector sounding a danger alarm. A low-battery chirp is a loss of protection if "
+        "the protection is impaired, not evidence of an active incident. "
         "Use these hazards only when the report gives evidence of the risk or loss of service. "
         "If someone reports a maintenance problem and also gives hours, use repair_request. "
         "Use availability for a scheduling-only message or a change to an existing visit. "

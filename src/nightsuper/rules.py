@@ -6,9 +6,8 @@ from decimal import Decimal, InvalidOperation
 from .intake import Intake
 from .reader import Reading, account_fingerprint, cents
 
-LIFE_SAFETY = re.compile(r"\b(?:gas|smoke|carbon\s+monoxide|fire)\b", re.IGNORECASE)
 REFERENCE = re.compile(r"\bWO-[a-f0-9]{12}-[0-9]+\b", re.IGNORECASE)
-IMMEDIATE = {"gas", "smoke_co_detector", "fire", "gas_smell", "smoke_or_co_alarm"}
+IMMEDIATE = {"active_fire", "gas_smell", "smoke_or_co_alarm"}
 EMERGENCY = {
     "active_water", "no_heat", "no_power", "locked_out", "structural_failure",
     "burn_risk", "fall_risk", "fire_protection_out", "no_water", "no_sanitation",
@@ -20,9 +19,9 @@ BANK_UPDATE_REQUEST = re.compile(
 )
 
 
-def urgency(reading: Reading, text: str, now: datetime | None = None) -> str:
+def urgency(reading: Reading, text: str, now: datetime | None = None, *, screened=False) -> str:
     tags = {reading.issue_category, *reading.hazard_flags}
-    if tags & IMMEDIATE or LIFE_SAFETY.search(text):
+    if tags & IMMEDIATE or screened:
         return "immediate_emergency"
     if tags & EMERGENCY or (now and now.month in {12, 1, 2} and WINTER_NO_HEAT.search(text)):
         return "emergency"

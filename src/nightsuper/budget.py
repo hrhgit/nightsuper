@@ -6,6 +6,10 @@ class ModelError(Exception):
     pass
 
 
+class ModelUnavailable(ModelError):
+    pass
+
+
 class BudgetReached(ModelError):
     def __init__(self, message: str, order_id=None):
         super().__init__(message)

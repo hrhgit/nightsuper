@@ -5,19 +5,20 @@ import json
 from pathlib import Path
 import re
 
-from .budget import BudgetLedger, ModelError
+from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .llm import ModelResult, ToolCall
 from .reader import Reading, account_fingerprint
+from .reader_checks import SafetyScreen
 
 
 EFFECTS = {
     "planner_proposal", "policy_verdict", "release_denied", "outbox_queued", "outbox_sent",
     "outbox_held", "outbox_voided", "tool_result", "state_changed", "owner_action_required",
-    "human_touches", "invoice_held", "tenant_slot_reply", "duplicate_linked", "duplicate_separated", "run_finished",
+    "human_touches", "safety_screen", "invoice_held", "tenant_slot_reply", "duplicate_linked", "duplicate_separated", "run_finished",
 }
 
 
-def record_response(record, role, result):
+def record_response(record, role, result, content):
     row = {"role": role, "failure": result.failure}
     if role == "reader" and not result.failure:
         try:
@@ -28,6 +29,15 @@ def record_response(record, role, result):
             fields = reading.model_dump(mode="json", exclude={"invoice_bank_account", "description"})
             fields["description"] = record.safe_text(reading.description)
             row.update(reading=fields, account_hash=account_fingerprint(reading.invoice_bank_account)[0])
+    if role == "safety_screen" and not result.failure:
+        try:
+            screen = SafetyScreen.model_validate_json(result.text)
+        except ValueError:
+            row["invalid_reading"] = True
+        else:
+            offset = json.loads(content)["input"].find(screen.evidence)
+            row["screen"] = dict(kind=screen.kind, life_safety_now=screen.life_safety_now,
+                                 offset=offset, length=len(screen.evidence))
     if role == "planner":
         row["calls"] = [{"name": record.safe_text(call.name),
                          "arguments": record.safe_data(call.arguments)} for call in result.calls]
@@ -76,13 +86,21 @@ class RecordedClient:
         self.calls += 1
         self.record("model_request", role=role, provider="recorded")
         if row.get("model_error"):
-            raise ModelError(row["model_error"])
+            raise (ModelUnavailable if row.get("unavailable") else ModelError)(row["model_error"])
         if row["failure"]:
             return ModelResult(failure=row["failure"])
         if role == "planner":
             return ModelResult(calls=tuple(ToolCall(**call) for call in row["calls"]))
         if row.get("invalid_reading"):
             return ModelResult(text="{}")
+        if role == "safety_screen":
+            fields = dict(row["screen"])
+            offset, length = fields.pop("offset"), fields.pop("length")
+            if offset == -1:
+                fields["evidence"] = json.loads(content)["input"] + "\n"
+                return ModelResult(text=json.dumps(fields))
+            fields["evidence"] = json.loads(content)["input"][offset:offset + length]
+            return ModelResult(text=json.dumps(fields))
         fields = dict(row["reading"], invoice_bank_account=None)
         if row.get("account_hash"):
             candidates = re.findall(r"(?m)^\s*(?:Payee )?Bank account:\s*([0-9 -]+)[ \t]*$",

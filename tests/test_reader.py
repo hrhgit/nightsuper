@@ -4,10 +4,15 @@ import pytest
 
 from fake_llm import FakeModel
 from nightsuper.intake import receive
-from nightsuper.llm import ModelError
+from nightsuper.llm import BudgetReached, ModelError, ModelUnavailable
+from nightsuper.reader_checks import screen_safety
 from nightsuper.reader import Reading, read
 from nightsuper.rules import invoice_facts, urgency
 from nightsuper.storage import create_store
+
+def safety_model(result):
+    return FakeModel(checks={"safety_screen": [result]})
+
 
 READING = dict(message_kind="repair_request", unit="2A", issue_category="plumbing",
                hazard_flags=["active_water"], time_windows=[], amount=None,
@@ -35,7 +40,7 @@ async def test_invalid_reader_escalation():
         await read(FakeModel({}, {}), "input", datetime.now(UTC))
 
 
-def test_raw_life_safety_and_deduplication(tmp_path):
+async def test_safety_screen_and_deduplication(tmp_path):
     db = create_store(tmp_path / "state.sqlite")
     with db:
         db.execute("""INSERT INTO contacts(id, name, email, role, unit)
@@ -48,7 +53,10 @@ def test_raw_life_safety_and_deduplication(tmp_path):
     assert incoming.source == "drop:tenant-2a"
     assert receive(db, tmp_path / "raw", raw, ".txt", "drop", now) is None
     reading = Reading.model_validate({**READING, "hazard_flags": []})
-    assert urgency(reading, incoming.text) == "immediate_emergency"
+    fake = safety_model(dict(life_safety_now=True, kind="smoke_or_fire", evidence="I see smoke."))
+    kind, source = await screen_safety(fake, incoming.text)
+    assert (kind, source) == ("smoke_or_fire", "model")
+    assert urgency(reading, incoming.text, screened=True) == "immediate_emergency"
 
 
 def test_reader_cannot_hide_a_changed_account():
@@ -64,7 +72,7 @@ def test_structural_failure_gets_emergency_priority_without_masking_life_safety(
     damaged = Reading.model_validate({**READING, "issue_category": "unknown",
                                       "hazard_flags": ["structural_failure"]})
     assert urgency(damaged, "A building support is giving way.") == "emergency"
-    assert urgency(damaged, "There is also a smell of gas.") == "immediate_emergency"
+    assert urgency(damaged, "", screened=True) == "immediate_emergency"
     cosmetic = damaged.model_copy(update={"hazard_flags": []})
     assert urgency(cosmetic, "The wallpaper is peeling.") == "non_emergency"
 
@@ -75,9 +83,42 @@ def test_structural_failure_gets_emergency_priority_without_masking_life_safety(
 def test_general_hazard_flags_raise_urgency_with_life_safety_priority(hazard):
     reading = Reading.model_validate({**READING, "hazard_flags": [hazard]})
     assert urgency(reading, "A tenant reports a building fault.") == "emergency"
-    assert urgency(reading, "There is also smoke in the hall.") == "immediate_emergency"
+    assert urgency(reading, "", screened=True) == "immediate_emergency"
 
 
 def test_heating_complaint_without_a_reported_hazard_stays_non_emergency():
     reading = Reading.model_validate({**READING, "issue_category": "heat_hot_water", "hazard_flags": []})
     assert urgency(reading, "The heating is running in hot weather.") == "non_emergency"
+
+
+SAFETY_CASES = [
+    ("range has no gas or electricity", "none", ""),
+    ("I smell gas", "gas_leak", "smell gas"),
+    ("smells like gas near the stove", "gas_leak", "smells like gas"),
+    ("hissing and a gas smell", "gas_leak", "gas smell"),
+    ("no gas smell, but the pilot is out", "none", ""),
+    ("smoke alarm chirping, low battery", "none", ""),
+]
+
+
+@pytest.mark.parametrize("text,kind,evidence", SAFETY_CASES)
+async def test_safety_screen_drives_urgency_without_category_or_keyword_shortcuts(text, kind, evidence):
+    fake = safety_model(dict(life_safety_now=bool(evidence), kind=kind, evidence=evidence))
+    screened, source = await screen_safety(fake, text)
+    assert (screened, source) == (kind, "model")
+    reading = Reading.model_validate({**READING, "issue_category": "gas", "hazard_flags": []})
+    assert (urgency(reading, text, screened=screened != "none") == "immediate_emergency") == bool(evidence)
+    role, params = fake.requests[0]
+    assert role == "safety_screen" and "tools" not in params
+
+
+async def test_safety_screen_does_not_accept_invented_evidence_or_fallback_on_invalid_output():
+    text = "The gas supply is off."
+    assert await screen_safety(safety_model(dict(life_safety_now=True, kind="gas_leak",
+                                              evidence="Gas is leaking.")), text) == ("none", "invalid_evidence")
+    assert await screen_safety(safety_model(ModelError("refused")), text) == ("none", "invalid_screen")
+    assert await screen_safety(safety_model(ModelUnavailable("offline")), text) == (
+        "gas_leak", "unavailable_keyword_fallback"
+    )
+    with pytest.raises(BudgetReached):
+        await screen_safety(safety_model(BudgetReached("cap")), text)

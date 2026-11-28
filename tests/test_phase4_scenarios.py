@@ -14,7 +14,11 @@ async def test_s7_fixed_safety_and_owner_without_vendor(run_scenario):
     gas = {**reader("repair_request", category="gas"), "hazard_flags": ["gas_smell"]}
     steps = [dispatch("rapidflow"), message("tenant", "tenant-2a", "life_safety"),
              escalate("needs_review")]
-    order, _, payments, events, trace, _, _ = await run_scenario("S7", [gas], steps)
+    order, _, payments, events, trace, _, _ = await run_scenario(
+        "S7", [gas], steps, checks={"safety_screen": [
+            dict(life_safety_now=True, kind="gas_leak", evidence="I smell gas"),
+        ]},
+    )
     assert order["state"] == "ESCALATED" and not payments and not events
     assert denied(trace) == ["R0"]
     assert [r["result"]["template"] for r in sent(trace)] == [

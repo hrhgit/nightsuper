@@ -106,7 +106,7 @@ async def test_stop_cancels_openai_sdk_task(tmp_path, monkeypatch):
     entered, cancelled = asyncio.Event(), asyncio.Event()
 
     async def slow(**params):
-        assert asyncio.current_task().get_name() == "nightsuper:openai:reader"
+        assert asyncio.current_task().get_name() == "nightsuper:openai:safety_screen"
         entered.set()
         try:
             await asyncio.Event().wait()
@@ -121,7 +121,7 @@ async def test_stop_cancels_openai_sdk_task(tmp_path, monkeypatch):
             result = await stop(control, port)
         assert await task == "stopped"
         assert cancelled.is_set()
-        assert "nightsuper:openai:reader" in result["cancelled"]
+        assert "nightsuper:openai:safety_screen" in result["cancelled"]
     finally:
         await model.client.close()
         close(runner)
@@ -138,7 +138,7 @@ async def test_blank_base_url_resolves_official_endpoint(monkeypatch, value):
     model = GPT("test-placeholder", Mock())
     try:
         assert str(model.client.base_url) == "https://api.openai.com/v1/"
-        assert model.models == {"reader": "gpt-6-luna", "planner": "gpt-6.2-sol"}
+        assert model.models == {"reader": "gpt-6-luna", "planner": "gpt-6.2-sol", "checks": "gpt-6-luna"}
     finally:
         await model.client.close()
 

@@ -23,8 +23,9 @@ from .outbox import Outbound, Outbox
 from .planner import Proposal, plan
 from .policy import disclose, evaluate, invoice_hold_reason, quiet_release, system_mail_release
 from .reader import cents, read
+from .reader_checks import screen_safety
 from .rules import (
-    BANK_UPDATE_REQUEST, LIFE_SAFETY, WINTER_NO_HEAT, duplicate_order, inconsistent_invoice_total,
+    BANK_UPDATE_REQUEST, WINTER_NO_HEAT, duplicate_order, inconsistent_invoice_total,
     invoice_facts,
     matching_tenant_order, matching_vendor_order, urgency,
 )
@@ -257,7 +258,6 @@ class Runner:
                 order, order_id = linked, linked["id"]
                 if accepted:
                     return
-        raw_hazard = bool(LIFE_SAFETY.search(incoming.text))
         bank_request = (order_id and sender["role"] == "vendor"
                         and BANK_UPDATE_REQUEST.search(incoming.text))
         if bank_request:
@@ -271,6 +271,11 @@ class Runner:
         before = getattr(self.model, "cost", None)
         local_now = self.clock.now.astimezone(ZoneInfo(self.limits.time_zone))
         try:
+            safety_kind, safety_source = ("none", "not_tenant")
+            if sender and sender["role"] == "tenant":
+                safety_kind, safety_source = await screen_safety(self.model, incoming.text)
+                self.audit("safety_screen", input_id=incoming.id, safety_kind=safety_kind, source=safety_source)
+            raw_hazard = safety_kind != "none"
             reading = await read(self.model, incoming.text, local_now,
                                  intake_facts={
                                      "flags": incoming.flags, "parse_error": incoming.parse_error,
@@ -290,8 +295,7 @@ class Runner:
                 self._escalate(order_id, "An input on this order could not be read.")
             else:
                 if raw_hazard and sender and sender["role"] == "tenant":
-                    safety = (self.safety_texts["gas"] if re.search(r"\bgas\b", incoming.text, re.I)
-                              else self.safety_texts["smoke_fire_co"])
+                    safety = self.safety_texts["gas" if safety_kind == "gas_leak" else "smoke_fire_co"]
                     self.outbox.queue(self.clock.now, None, "system_mail",
                                       dict(template="life_safety", recipient_id=sender["id"],
                                            subject="Immediate safety instructions", text=safety))
@@ -318,7 +322,7 @@ class Runner:
             if unconfirmed:
                 self.audit("tenant_windows_unconfirmed", work_order=order_id, input_id=incoming.id,
                            rule_ids=["R6"], corroborated=len(verified), unconfirmed=len(unconfirmed))
-        urgency_level = urgency(reading, incoming.text, local_now)
+        urgency_level = urgency(reading, incoming.text, local_now, screened=raw_hazard)
         category = reading.issue_category
         winter_no_heat = (sender and sender["role"] == "tenant" and local_now.month in {12, 1, 2}
                           and WINTER_NO_HEAT.search(incoming.text) and urgency_level == "emergency")
@@ -371,8 +375,8 @@ class Runner:
 
         if urgency_level == "immediate_emergency":
             fields["safety_template"] = (
-                "gas" if reading.issue_category == "gas" or "gas_smell" in reading.hazard_flags
-                or re.search(r"\bgas\b", incoming.text, re.I) else "smoke_fire_co"
+                "gas" if "gas_smell" in reading.hazard_flags
+                or safety_kind == "gas_leak" else "smoke_fire_co"
             )
         related = (bank_request or reading.message_kind != "other"
                    or (sender and sender["role"] == "tenant" and urgency_level == "immediate_emergency"))

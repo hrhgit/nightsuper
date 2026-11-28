@@ -138,9 +138,12 @@ async def test_provider_failure_records_reader_failure_and_takes_no_action(
     monkeypatch.setattr(model.client.responses, "create", AsyncMock(side_effect=error))
     try:
         await runner.run()
-        logged, = events(runner, "model_error")
-        assert logged["status"] == (503 if failure == "server" else None)
-        assert logged["error"] == type(error).__name__
+        errors = events(runner, "model_error")
+        assert [row["role"] for row in errors] == ["safety_screen", "reader"]
+        for logged in errors:
+            assert logged["status"] == (503 if failure == "server" else None)
+            assert logged["error"] == type(error).__name__
+        assert events(runner, "safety_screen")[0]["source"] == "unavailable_keyword_fallback"
         assert events(runner, "triage")[0]["disposition"] == "reader_failed"
         assert not runner.mail.attempts
         assert not runner.db.execute("SELECT 1 FROM work_orders").fetchone()
@@ -155,7 +158,7 @@ async def test_reader_retries_malformed_json_once_then_files_failure(tmp_path):
     install_fixtures(runner)
     try:
         await runner.run()
-        assert [role for role, _ in model.requests] == ["reader", "reader"]
+        assert [role for role, _ in model.requests] == ["safety_screen", "reader", "reader"]
         assert "twice" in events(runner, "reader_failed")[0]["error"]
         assert events(runner, "triage")[0]["disposition"] == "reader_failed"
         assert not runner.mail.attempts

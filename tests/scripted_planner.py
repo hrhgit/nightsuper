@@ -5,14 +5,14 @@ from fake_llm import FakeModel
 
 
 class ScriptedPlanner:
-    def __init__(self, readings, steps):
-        self.reader = FakeModel(*readings)
+    def __init__(self, readings, steps, checks=None):
+        self.reader = FakeModel(*readings, checks=checks)
         self.steps = iter(steps)
         self.plans = 0
         self.snapshots = []
 
     async def request(self, role, **params):
-        if role == "reader":
+        if role != "planner":
             return await self.reader.request(role, **params)
         snapshot = json.loads(params["content"])
         self.snapshots.append(snapshot)

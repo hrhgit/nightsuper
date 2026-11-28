@@ -139,7 +139,7 @@ async def evaluate(case, allocation, provider, key, limits, property_):
         finally:
             await model.client.close()
             audit.close()
-        for row in db.execute("SELECT 1 FROM events WHERE kind='model_request' AND json_extract(data,'$.role')<>'reader'"):
+        for row in db.execute("SELECT 1 FROM events WHERE kind='model_request' AND json_extract(data,'$.role')='planner'"):
             raise AssertionError("An evaluation case invoked the planner.")
         records = [json.loads(row[0]) for row in db.execute("SELECT data FROM events ORDER BY id")]
         usage = [usage_only(row["step"], **{k: v for k, v in row.items() if k != "step"})
