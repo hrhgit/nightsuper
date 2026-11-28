@@ -593,8 +593,7 @@ class Runner:
                     self.db.execute("UPDATE work_orders SET quote_cents=? WHERE id=?", (price, order_id))
                     self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? "
                                     "AND reason='vendor_response'", (order_id,))
-                if price is not None:
-                    self._void_queued(order_id, {"message": lambda payload: payload["template"] == "follow_up"})
+                self._recheck_held_vendor_work(order_id)
                 if order["state"] == State.INVOICED:
                     self._recheck_unpaid_invoice(order_id)
         elif (sender["role"] == "tenant" and (reading.message_kind == "availability" or
@@ -607,9 +606,9 @@ class Runner:
                 obsolete_templates = {"confirm_slot"}
                 if booking_withdrawn(self.db, current_order, self.clock.now, booked_for):
                     obsolete_templates.update(confirmation_templates(current_order))
-                self._void_queued(order_id, {"book_visit": lambda payload:
-                                  not contains(booked_for, Window.model_validate(payload["slot"])),
-                                  "message": lambda payload: payload["template"] in obsolete_templates})
+                self._void_queued(order_id, {"book_visit": lambda item:
+                                  not contains(booked_for, Window.model_validate(item["payload"]["slot"])),
+                                  "message": lambda item: item["payload"]["template"] in obsolete_templates})
             with self.db:
                 self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason IN "
                                 "('tenant_response','visit_completion','invoice')", (order_id,))
@@ -944,7 +943,7 @@ class Runner:
                            invoice_id=invoice["id"], amount_cents=invoice["amount_cents"],
                            reason_code=reason, note="revised quote; held for owner")
         if held:
-            self._void_queued(order_id, {"create_pending_payment": lambda payload: payload["invoice_id"] in held})
+            self._void_queued(order_id, {"create_pending_payment": lambda item: item["payload"]["invoice_id"] in held})
             self.orders.transition(order_id, State.HELD)
 
     def _register_invoice(self, order, incoming, reading, facts):
@@ -1091,12 +1090,31 @@ class Runner:
             if arguments.get("template") == "acknowledgement":
                 self.dirty[order_id] = None
 
+    def _recheck_held_vendor_work(self, order_id):
+        order = self.orders.get(order_id)
+
+        def rejected(item):
+            outbound = Outbound(item["id"], order_id, item["action"], item["payload"])
+            release = max(self.clock.now, datetime.fromisoformat(item["at"]))
+            return self._release_verdict(outbound, order, release, []).deny is not None
+
+        def obsolete_message(item):
+            template = item["payload"]["template"]
+            if template == "follow_up":
+                return bool(order["quote_cents"])
+            return template == "confirm_slot" and rejected(item)
+
+        self._void_queued(order_id, {
+            "dispatch_vendor": rejected, "book_visit": rejected, "propose_times": lambda _: True,
+            "message": obsolete_message,
+        })
+
     def _void_queued(self, order_id, checks):
         cancelled = []
         with self.db:
             for item in outbounds(self.db, order_id, ("queued",)):
                 check = checks.get(item["action"])
-                if check and check(item["payload"]):
+                if check and check(item):
                     self.db.execute("UPDATE outbox SET status='voided' WHERE id=?", (item["id"],))
                     cancelled.append(item["id"])
         for key in cancelled:
@@ -1432,13 +1450,16 @@ class Runner:
             return result
         raise ValueError("Unknown outbox action")
 
-    async def _release_policy(self, item, order, now):
+    def _release_verdict(self, item, order, now, checks):
         args = {**item.payload, "reason": "Recheck before release"}
         if item.action not in {"message", "create_pending_payment"}:
             args["work_order"] = item.work_order
+        return evaluate(self.db, order, Proposal(item.action, args), self.limits, now=now,
+                        calendar=self.calendar, releasing_id=item.id, calendar_checks=checks)
+
+    async def _release_policy(self, item, order, now):
         checks = []
-        verdict = evaluate(self.db, order, Proposal(item.action, args), self.limits, now=now,
-                           calendar=self.calendar, releasing_id=item.id, calendar_checks=checks)
+        verdict = self._release_verdict(item, order, now, checks)
         denial, explanation = verdict.deny, verdict.explanation
         try:
             free = not checks or bool(denial) or await self.outbox.call(self._calendar_available, checks)

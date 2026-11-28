@@ -441,3 +441,33 @@ def test_zero_css_visibility_survives_invalid_overrides(rule, wrapper):
         result = decode(payload, suffix)
         assert result.text.strip() == "The hallway is open."
         assert "hidden_content" in result.flags
+
+
+@pytest.mark.parametrize("new_hour", [9, 10, 12])
+async def test_new_vendor_offer_replans_only_incompatible_held_bookings(tmp_path, new_hour):
+    from test_faults import install_fixtures
+    from test_phase6 import ingest, open_order
+    from test_scenarios import window
+
+    day = "2026-12-04"
+    old = window(day, "09:00", "10:00")
+    new = window(day, f"{new_hour:02}:00", f"{new_hour + 1:02}:00")
+    model = FakeModel(reader("quote", amount=165, windows=[old]),
+                      reader("vendor_reply", windows=[new]))
+    runner = setup_run(tmp_path, model)
+    install_fixtures(runner)
+    try:
+        order_id = open_order(runner, "DISPATCHED")
+        add_tenant_windows(runner, order_id, [window(day, "08:00", "16:00")])
+        await ingest(runner, order_id, "Estimate $165. December 4 from 09:00 to 10:00.", vendor=True)
+        await runner._plan_order(order_id)
+        first = runner.db.execute("SELECT id FROM outbox WHERE action='book_visit'").fetchone()[0]
+        await ingest(runner, order_id, f"December 4 from {new_hour:02}:00 to {new_hour + 1:02}:00.",
+                     vendor=True)
+        await runner._plan_order(order_id)
+        status = runner.db.execute("SELECT status FROM outbox WHERE id=?", (first,)).fetchone()[0]
+        assert status == ("queued" if new_hour == 9 else "voided")
+        (pending,) = runner.db.execute("SELECT payload FROM outbox WHERE action='book_visit' AND status='queued'")
+        assert json.loads(pending[0])["slot"] == new
+    finally:
+        close(runner)
