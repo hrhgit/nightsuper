@@ -110,3 +110,15 @@ def test_declared_currency_column_preserves_large_amount_but_scrubs_other_digits
     safe = scope.replace_values(source)
     assert "12345000" in safe
     assert "81700311759" not in safe
+
+
+@pytest.mark.parametrize("filename", ["04-courtyard.txt", "06-briefing.html.eml"])
+async def test_numbered_document_labels_remain_readable(tmp_path, filename):
+    runner = setup_run(tmp_path, FakeModel(reader("other")))
+    try:
+        await runner._intake(mail("The courtyard will be cleaned on Friday."), ".eml", "email", filename=filename)
+        entries = [row for row in map(json.loads, (tmp_path / "trace.jsonl").read_text().splitlines())
+                   if row["step"] == "triage"]
+        assert entries[0]["filename"] == filename
+    finally:
+        close(runner)

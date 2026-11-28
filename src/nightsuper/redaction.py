@@ -15,6 +15,7 @@ URL = re.compile(r"(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>\"']+|\b(?:[a-z0-9-]+\.)+
 CURRENCY_MARK = re.compile(r"[$€£¥]|\b(?:USD|CAD|AUD|EUR|GBP|JPY|CHF|NZD)\b")
 MONEY_HEADING = re.compile(r"^[ \t]*(?:[$€£¥]|USD|CAD|AUD|EUR|GBP|JPY|CHF|NZD)[ \t]*$")
 IBAN = re.compile(r"\b[A-Z]{2}[0-9]{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7} [A-Z0-9]{1,4})\b")
+NUMBERED_DOCUMENT = re.compile(r"[0-9]+(?:-[a-z]+)+(?:\.[a-z]+)+")
 BANK_ALIAS = re.compile(r"⟦B[0-9]+⟧")
 WORK_ORDER = re.compile(r"WO-[a-f0-9]{12}-[0-9]+", re.I)
 DATE_TIME = re.compile(r"[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}(?:T[0-9:.+-]+Z?|T[0-9]{2})?")
@@ -152,7 +153,7 @@ class Redaction:
                 continue
             end = last
             value = text[first:last]
-            if metadata and kind == "opaque_reference" and re.fullmatch(r"[0-9]+(?:-[a-z]+)+\.[a-z]+", value):
+            if metadata and kind in {"opaque_reference", "opaque_token"} and NUMBERED_DOCUMENT.fullmatch(value):
                 continue  # A numbered lowercase filename is a document label.
             if value.casefold() in self._protected_folded or value in self.aliases:
                 continue
