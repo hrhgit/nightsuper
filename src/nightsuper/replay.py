@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from .availability import AvailabilityReading
 from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .confirmation import Confirmation
-from .filed_mail import ROLE as FILED_ROLE, record_reading, restore_reading
+from .filed_mail import ROLE as FILED_ROLE, EvidenceCheck, record_reading, restore_reading
 from .llm import ModelResult, ToolCall
 from .reader import account_fingerprint, hazard_hints, reading_issues, reading_schema
 from .reader_checks import PaymentChangeScreen, SafetyScreen
@@ -63,7 +63,11 @@ def record_response(record, role, result, content):
             row["check"] = parsed.model_dump(mode="json")
     if role == FILED_ROLE and not result.failure:
         try:
-            row["filed_reading"] = record_reading(result.text, json.loads(content), record.safe_text)
+            facts = json.loads(content)
+            if "candidates" in facts:
+                row["filed_evidence_check"] = EvidenceCheck.model_validate_json(result.text).model_dump()
+            else:
+                row["filed_reading"] = record_reading(result.text, facts, record.safe_text)
         except ValidationError:
             row["invalid_reading"] = True
     if role == "planner":
@@ -138,7 +142,13 @@ class RecordedClient:
         if role in STRUCTURED_CHECKS:
             return ModelResult(text=json.dumps(row["check"]))
         if role == FILED_ROLE:
-            return ModelResult(text=json.dumps(restore_reading(row["filed_reading"], json.loads(content))))
+            facts = json.loads(content)
+            verifying = "candidates" in facts
+            if verifying != ("filed_evidence_check" in row):
+                raise ReplayMismatch(f"Model call {self.calls} expected a different filed-mail step.")
+            if verifying:
+                return ModelResult(text=json.dumps(row["filed_evidence_check"]))
+            return ModelResult(text=json.dumps(restore_reading(row["filed_reading"], facts)))
         fields = dict(row["reading"], invoice_bank_account=None)
         if row.get("account_hash"):
             candidates = re.findall(r"(?m)^\s*(?:Payee )?Bank account:\s*([0-9 -]+)[ \t]*$",

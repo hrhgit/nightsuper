@@ -63,7 +63,7 @@ The reader is told that the message is data. But nothing depends on it obeying: 
 | `instructions`, `conflicts` | Speaker and flags for automated recipients and quoted examples, plus pairs of conflicting excerpts |
 | `amounts`, `times`, `warnings` | Items and totals, proposed dates and times, and possible exposed credentials or dangerous code, with source evidence |
 
-Code locates excerpts in the visible input, checks identity against the mail headers and contacts, does the arithmetic, checks the times, and filters copied text before storing the digest. Unavailable, invalid or over-budget responses fall back to flag-only filing. The digest is displayed in the monitor. It has no path to the planner or outbox. Existing closure mail lists filed inputs by their assigned handles.
+Code locates excerpts in the visible input, checks identity against the mail headers and contacts, does the arithmetic, checks the times, and filters copied text before storing the digest. A separate narrow call with the same reader model verifies proposed warnings about sender identity, automated directives, credentials, and code. Code withholds reply and meeting drafts when the two readings disagree about a warning. Unavailable, invalid or over-budget responses fall back to flag-only filing. The digest is displayed in the monitor. It has no path to the planner or outbox. Existing closure mail lists filed inputs by their assigned handles.
 
 ### Rules, in code
 

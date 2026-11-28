@@ -12,14 +12,16 @@ class FakeModel:
 
     async def request(self, role, **params):
         self.requests.append((role, params))
-        if role in self.checks:
+        if self.checks.get(role):
             output = self.checks[role].popleft()
         elif role == "safety_screen":
             output = dict(life_safety_now=False, kind="none", evidence="")
         elif role == "payment_change_screen":
             output = dict(requests_payment_detail_change=False)
         elif role == "filed_reader":
-            output = ModelResult(failure="no_filed_reading_fixture")
+            candidates = json.loads(params["content"]).get("candidates")
+            output = (dict(confirmed=[item["id"] for item in candidates]) if candidates is not None else
+                      ModelResult(failure="no_filed_reading_fixture"))
         elif role == "tenant_windows":
             from datetime import datetime, time
             from zoneinfo import ZoneInfo

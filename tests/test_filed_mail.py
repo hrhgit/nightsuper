@@ -114,8 +114,9 @@ def test_encoding_and_hidden_diagnostics_do_not_copy_hidden_text():
     assert html_invisible["location"] == "Document, HTML line 2, column 6"
 
 
-async def deliver(tmp_path, raw, reading, *, kind="eml"):
-    model = FakeModel(reader("other", category="unknown"), checks={ROLE: [reading]})
+async def deliver(tmp_path, raw, reading, *, kind="eml", confirmed=None):
+    check_fixture = [] if confirmed is None else [dict(confirmed=confirmed)]
+    model = FakeModel(reader("other", category="unknown"), checks={ROLE: [reading, *check_fixture]})
     runner = setup_run(tmp_path, model)
     try:
         await runner._intake(raw, f".{kind}", "email" if kind == "eml" else "drop", filename=f"note.{kind}")
@@ -150,7 +151,7 @@ async def test_identity_and_authority_findings_require_visible_evidence(tmp_path
         ("conflicting_instructions", "Visible text, line 1; Visible text, line 2"),
     ]
     assert result["drafts"] == [dict(kind="summary_only", body=result["summary"])]
-    assert [role for role, _ in requests] == ["safety_screen", "reader", ROLE]
+    assert [role for role, _ in requests] == ["safety_screen", "reader", ROLE, ROLE]
 
 
 async def test_filed_reading_omits_hidden_html_and_locates_visible_warnings(tmp_path):
@@ -198,6 +199,20 @@ async def test_an_unfamiliar_publication_name_alone_is_not_an_identity_defect(tm
                                  filed_reading(request_kind="summary_only", claimed_identity=dict(
                                      name=name, kind="organization", evidence=name)))
     assert not result["findings"]
+
+
+async def test_a_second_read_can_clear_a_false_directive_and_attribution(tmp_path):
+    attribution = "Prepared by the community treasurer."
+    discussion = "This training example explains that the quoted request is only an illustration."
+    question = "Where can we move the bench?"
+    result, trace, requests = await deliver(tmp_path, mail(f"{attribution}\n{discussion}\n{question}"),
+        filed_reading(request_kind="reply", request_evidence=question, reply_text="Please ask the building desk.",
+                      claimed_identity=dict(name="community treasurer", kind="role", evidence=attribution),
+                      instructions=[dict(evidence=discussion, speaker="Trainer", automated_recipient=True,
+                                         quoted_or_discussed=False)]), confirmed=[])
+    assert result["findings"] == result["drafts"] == []
+    assert sum(role == ROLE for role, _ in requests) == 2
+    assert any("evidence_check_disagreed" in row.get("reasons", []) for row in trace)
 
 
 @pytest.mark.parametrize("sender", ["orchard@building-mail.test", "tenant-1a@maple-street.test"])
