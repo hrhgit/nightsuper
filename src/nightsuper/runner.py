@@ -17,7 +17,7 @@ from .adapters.mail import MailAdapter
 from .availability import corroborate_windows
 from .confirmation import confirms_reply, latest_request, linked_reply, message_id, request_slot
 from .duplicates import candidates as duplicate_candidates, needs_details
-from .filed_mail import build_digest
+from .filed_mail import CopyGuard, build_digest
 from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
 from .engine import Auto, Choose, Escalate, Wait, escalation, next_step, timer
@@ -27,7 +27,7 @@ from .outbox import DeferredRelease, EffectAbsent, Outbound, Outbox, ReleaseUnco
 from .actions import Proposal
 from .planner import plan
 from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold_reason,
-                     mail_capacity_release, quiet_release, system_mail_release)
+                     mail_capacity_release, owner_digest_release, quiet_release, system_mail_release)
 from .redaction import RedactedModel
 from .reader import ReaderBudgetReached, ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
@@ -147,9 +147,13 @@ class Runner:
                     due is None or outbox_due <= due for due in (timer_due, self.clock.next_due)):
                 await asyncio.sleep(self.hold_wall_seconds)
             if self.realtime:
+                if not self.db.execute("SELECT 1 FROM work_orders WHERE state NOT IN ('CLOSED','ESCALATED')").fetchone():
+                    self._queue_digest()
                 await asyncio.sleep(0.5)
                 continue
             if not self.clock.jump(outbox_due, timer_due):
+                if self._queue_digest():
+                    continue
                 break
 
         states = [row["state"] for row in self.db.execute("SELECT state FROM work_orders")]
@@ -272,7 +276,9 @@ class Runner:
                     and self.orders.get(item["work_order"])["state"] == State.ESCALATED):
                 continue
             release = self.clock.now + self.outbox.hold
-            if item["work_order"]:
+            if payload["template"] == "filed_digest":
+                release = owner_digest_release(self.db, self.owner.id, release, self.limits)
+            elif item["work_order"]:
                 release = system_mail_release(
                     self.db, self.orders.get(item["work_order"]), release, self.limits,
                 )
@@ -720,6 +726,57 @@ class Runner:
     def write_digest(self, path):
         path.write_text(json.dumps(list(self._digest_entries()), indent=2) + "\n")
 
+    def _pending_digest(self):
+        through = self.db.execute("""
+            SELECT coalesce(max(json_extract(payload, '$.digest_through')), 0)
+            FROM outbox WHERE status='sent' AND action IN ('system_mail', 'close_work_order')
+        """).fetchone()[0]
+        rows = self.db.execute("""
+            SELECT id, data FROM events WHERE kind='triage' AND id>?
+            AND json_extract(data, '$.disposition')='filed' ORDER BY id
+        """, (through,)).fetchall()
+        if not rows:
+            return 0, ""
+        guard = CopyGuard("", safe_text=self.audit.safe_text)
+        entries = []
+        for row in rows:
+            item = json.loads(row["data"])
+            summary = guard.clean(item.get("summary", ""), "summary", "Open the original in the monitor.")
+            grouped = {}
+            for value in item.get("findings", []):
+                grouped.setdefault(value["kind"], []).append(value)
+            details = []
+            for kind, problems in grouped.items():
+                first = problems[0]
+                detail = guard.clean(first["detail"], "finding")
+                where = guard.clean(first["location"], "location", "Original message")
+                count = f" ({len(problems)} locations in the monitor)" if len(problems) > 1 else ""
+                details.append(f"{where} — {detail or kind.replace('_', ' ')}{count}")
+            decision = guard.clean(item.get("decision", ""), "decision")
+            draft = "Draft waiting in the monitor." if item.get("drafts") else "See the monitor."
+            entries.append(" ".join(filter(None, (f"{item['handle']} ·", summary,
+                                                   " ".join(details), decision, draft))))
+        return rows[-1]["id"], "Filed mail\n" + "\n\n".join(entries)
+
+    def _queue_digest(self):
+        if (not self.owner.email.casefold().endswith(".test")
+                or self.db.execute("""
+                    SELECT 1 FROM outbox
+                    WHERE (action='close_work_order' AND status IN ('queued','sending','in_doubt'))
+                       OR (json_extract(payload, '$.template')='filed_digest'
+                           AND status IN ('queued','sending','in_doubt','failed'))
+                """).fetchone()):
+            return False
+        through, body = self._pending_digest()
+        if not through:
+            return False
+        release = owner_digest_release(self.db, self.owner.id, self.clock.now + self.outbox.hold, self.limits)
+        self.outbox.queue(self.clock.now, None, "system_mail",
+                          dict(recipient_id=self.owner.id, template="filed_digest", digest_through=through,
+                               subject="Filed mail for your review", text=body),
+                          release_at=release, hold_rule="R4")
+        return True
+
     def _open(self, unit, category, urgency_level):
         next_id = self.db.execute("SELECT count(*) + 1 FROM work_orders").fetchone()[0]
         order_id = f"WO-{self.audit.run_id}-{next_id}"
@@ -1079,6 +1136,14 @@ class Runner:
             raise ValueError("An earlier release remains unconfirmed")
         if name == "system_mail":
             contact = self.property.contact(data["recipient_id"])
+            if data["template"] == "filed_digest":
+                if (contact.id != self.owner.id or item.work_order is not None
+                        or not contact.email.casefold().endswith(".test")):
+                    raise ValueError("Filed digest can only go to the owner on file")
+                if not settling:
+                    release = owner_digest_release(self.db, self.owner.id, now, self.limits, releasing_id=item.id)
+                    if release > now:
+                        return DeferredRelease(release, "R4")
             if data["template"] == "life_safety":
                 order = self.orders.get(item.work_order)
                 if (contact.role != "tenant" or contact.unit != order["unit"]
@@ -1168,7 +1233,19 @@ class Runner:
                                     f"Visit options {order_id}", f"Please confirm one of these times: {slots}.",
                                     "propose_times", settling)
         if name == "close_work_order":
-            result = await self._send(item, self.owner, f"Closed {order_id}", self._summary(order), "summary", settling)
+            body = self._summary(order)
+            if not settling:
+                through, digest = self._pending_digest()
+                if through and self.owner.email.casefold().endswith(".test"):
+                    release = owner_digest_release(self.db, self.owner.id, now, self.limits, releasing_id=item.id)
+                    if release > now:
+                        return DeferredRelease(release, "R4")
+                    # Save exactly which entries go with this outbox receipt before attempting SMTP.
+                    with self.db:
+                        self.db.execute("UPDATE outbox SET payload=? WHERE id=?",
+                                        (json.dumps(dict(data, digest_through=through)), item.id))
+                    body += "\n\n" + digest
+            result = await self._send(item, self.owner, f"Closed {order_id}", body, "summary", settling)
             self.orders.transition(order_id, State.CLOSED)
             self._record_touches(order_id)
             return result
@@ -1286,18 +1363,6 @@ class Runner:
                 lines.append(f"Invoice {row['id']} was held{flag} ({reason}). "
                              "No payment was created for it.")
         lines.append(f"Owner actions required: {self._touches(order_id)}.")
-        filed = []
-        for entry in self._digest_entries():
-            if entry["disposition"] != "filed":
-                continue
-            # Use only the system-assigned handle and closed finding kinds in owner mail.
-            kinds = dict.fromkeys(item["kind"].replace("_", " ") for item in entry["findings"])
-            status = ", ".join(kinds) or ("see flags in the monitor" if entry["flags"] else "no findings")
-            followup = (" Draft waiting in the monitor." if any(
-                draft["kind"] != "summary_only" for draft in entry["drafts"]) else " See the monitor.")
-            filed.append(f"{entry['handle']}: {status}.{followup}")
-        if filed:
-            lines.append("Filed mail\n" + "\n".join(filed))
         return "\n\n".join(lines)
 
     def _touches(self, order_id):

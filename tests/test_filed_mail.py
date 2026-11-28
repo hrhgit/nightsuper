@@ -402,7 +402,7 @@ async def test_cancelled_digest_leaves_intake_pending_for_resume(tmp_path):
         close(runner)
 
 
-async def test_closure_summary_uses_clean_fixed_labels_from_digest(tmp_path):
+async def test_owner_digest_uses_clean_details(tmp_path):
     body = "Please meet me at 25:34. https://prohibited.test/room"
     reading = filed_reading(summary=body, request_kind="meeting_response", request_evidence=body,
                             times=[dict(value="25:34", evidence=body, role="start")])
@@ -410,9 +410,9 @@ async def test_closure_summary_uses_clean_fixed_labels_from_digest(tmp_path):
     try:
         identifier = runner._open("2A", "plumbing", "non_emergency")
         await runner._intake(mail(body), ".eml", "email")
-        summary = runner._summary(runner.orders.get(identifier))
-        assert "Filed mail\n$T1: impossible time. Draft waiting in the monitor." in summary
-        assert "prohibited.test" not in summary and "25:34" not in summary
+        _, summary = runner._pending_digest()
+        assert "Filed mail\n$T1" in summary and "Draft waiting in the monitor." in summary
+        assert "prohibited.test" not in summary and "25:34" in summary
         assert not runner.db.execute("SELECT 1 FROM outbox").fetchone()
     finally:
         close(runner)
