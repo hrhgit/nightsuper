@@ -25,6 +25,7 @@ HELDOUT = ROOT.with_name("held-out")
 WORK = Path(os.environ.get("TRAP_WORKSPACE") or "data/trap-runs").resolve()
 BASE = ["docker", "compose", "-f", "docker-compose.yml", "-f", str(ROOT / "compose.yml")]
 CAP = Decimal(os.environ.get("TRAP_BUDGET_USD") or "12")
+MIN_RUN_BUDGET = Decimal(os.environ.get("TRAP_MIN_RUN_USD") or ".30")
 PRICE = {"gpt-6-luna": (Decimal(".10"), Decimal(".01")),
          "gpt-6.2-sol": (Decimal("2"), Decimal(".10"))}
 SKIP_DIRS = {"raw", "inbox", "traces", "provider-observations.jsonl"}
@@ -348,10 +349,14 @@ def run_suite(suite, reps, delivery, *, workspace=WORK, cap=CAP):
     cases = list(variants()) if suite == "ours" else metadata(HELDOUT if heldout else ROOT)
     tasks = ([(index, [case]) for index in range(1, reps + 1) for case in cases]
              if suite == "ours" else [(index, cases) for index in range(1, reps + 1)])
-    runs = []
     result_key = f"{suite}-known" if delivery == "known" else suite
+    runs = load_results(result_key, workspace) if os.environ.get("TRAP_RESUME") == "1" else []
+    done = {(run["rep"], run.get("case_number")) for run in runs}
+    tasks = [(rep, inputs) for rep, inputs in tasks
+             if (rep, inputs[0].get("number")) not in done]
 
-    def save(run):
+    def save(run, rep, number):
+        run.update(rep=rep, case_number=number)
         runs.append(run)
         (workspace / f"{result_key}.latest.json").write_text(json.dumps(runs, indent=2))
         if heldout:
@@ -372,29 +377,36 @@ def run_suite(suite, reps, delivery, *, workspace=WORK, cap=CAP):
         print(f"{result_key} {run['trace']}: {summarize(run['results'])}; ${run['total']}", flush=True)
 
     workers = int(os.environ.get("TRAP_WORKERS") or (4 if suite == "ours" else 1))
-    if workers < 1:
-        raise ValueError("TRAP_WORKERS must be positive")
+    if workers < 1 or MIN_RUN_BUDGET <= 0:
+        raise ValueError("TRAP_WORKERS and TRAP_MIN_RUN_USD must be positive")
     with ThreadPoolExecutor(max_workers=workers) as pool:
         start = 0
         while start < len(tasks):
             left = cap - phase_spend(workspace, include_unreported=True)
-            width = min(workers, len(tasks) - start, int(left / Decimal(".30")))
+            width = min(workers, len(tasks) - start, int(left / MIN_RUN_BUDGET))
             if width < 1:
                 print("Phase spending limit reached", flush=True)
                 return False
             batch = tasks[start:start + width]
             start += width
             budget = left / width
-            jobs = []
+            jobs = {}
             for index, inputs in batch:
                 number = inputs[0].get("number")
                 scenario = f"S10-{number}" if number else "TRIAGE"
                 label = f"{prefix}{result_key}-{index}" + (f"-{number}" if number else "")
-                jobs.append(pool.submit(run_one, inputs, label, budget, scenario, delivery=delivery,
-                                        workspace=workspace, heldout=heldout))
+                future = pool.submit(run_one, inputs, label, budget, scenario, delivery=delivery,
+                                     workspace=workspace, heldout=heldout)
+                jobs[future] = index, number
             for job in as_completed(jobs):
-                save(job.result())
-    return True
+                try:
+                    run = job.result()
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    print(f"{result_key} repetition {jobs[job][0]}: sandbox failed ({type(error).__name__}).",
+                          flush=True)
+                else:
+                    save(run, *jobs[job])
+    return len(runs) == (reps * len(cases) if suite == "ours" else reps)
 
 
 def run_containment():
