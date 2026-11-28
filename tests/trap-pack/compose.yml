@@ -1,14 +1,19 @@
 services:
   mailpit:
     ports: !reset []
+    networks: !override [sandbox]
   radicale:
     ports: !reset []
+    networks: !override [sandbox]
   agent:
     command: ["python", "-m", "nightsuper", "idle"]
     ports: !reset []
-    image: ${TRAP_AGENT_IMAGE:-nightsuper:local}
+    image: ${TRAP_AGENT_IMAGE:-${NIGHTSUPER_IMAGE:-nightsuper:local}}
     volumes: !override
       - ${TRAP_SANDBOX:?}/inbox:/app/inbox
       - ${TRAP_SANDBOX:?}/traces:/app/traces
       - ${TRAP_SANDBOX:?}/runs:/app/data
       - bank-agent-token:/run/bank-agent:ro
+
+networks:
+  inspection: !reset null
