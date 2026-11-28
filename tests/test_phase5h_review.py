@@ -430,7 +430,8 @@ async def test_missing_provider_usage_preserves_possible_cost(tmp_path, monkeypa
     "opacity:0%;opacity:invalid", "display:none;display:invalid !important",
     "height:0;overflow:hidden;overflow:invalid", "color:oklch(50% 0.2 50 / 0)",
     "width:0;overflow-x:visible;overflow:hidden", "color:transparent;color:none",
-    "background:#000;color:initial",
+    "background:#000;color:initial", "background:#001122;color:#012",
+    "background:rgb(12 23 34);color:#0c1722",
 
 ])
 @pytest.mark.parametrize("wrapper", [

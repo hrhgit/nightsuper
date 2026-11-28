@@ -162,9 +162,18 @@ def is_zero(value):
 
 
 def colour(value):
-    value = value.replace(" ", "").lower()
-    return {"white": "#ffffff", "#fff": "#ffffff", "rgb(255,255,255)": "#ffffff",
-            "black": "#000000", "#000": "#000000", "rgb(0,0,0)": "#000000"}.get(value, value)
+    if value in {"white", "black"}:
+        return "#ffffff" if value == "white" else "#000000"
+    if HEX.fullmatch(value):
+        if len(value) in {4, 5}:
+            return "#" + "".join(channel * 2 for channel in value[1:4])
+        return value[:7]
+    if RGB.fullmatch(value):
+        channels = re.findall(ALPHA, value)[:3]
+        rgb = [float(channel.rstrip("%")) * (255 / 100 if channel.endswith("%") else 1)
+               for channel in channels]
+        return "#" + "".join(f"{round(max(0, min(255, channel))):02x}" for channel in rgb)
+    return value
 
 
 def transparent(value):
