@@ -22,13 +22,13 @@ def indexed(rows):
     return records
 
 
-def freeze():
-    source = lines(Path("data/hpd-eval/generation.jsonl"))
+def freeze(root=ROOT, state=Path("data/hpd-eval")):
+    source = lines(state / "generation.jsonl")
     accepted = indexed([row for row in source if "message" in row])
-    sample = indexed(lines(ROOT / "sample.jsonl"))
+    sample = indexed(lines(root / "sample.jsonl"))
     if sample.keys() != accepted.keys():
         raise ValueError("Generation is incomplete or differs from the frozen sample")
-    with (ROOT / "messages.jsonl").open("w") as file:
+    with (root / "messages.jsonl").open("w") as file:
         for case in sorted(accepted):
             row = accepted[case]
             if BANNED.search(row["message"]) or not 1 <= len(re.split(r"(?<=[.?])\s+", row["message"])) <= 3:
@@ -42,9 +42,9 @@ def freeze():
           f"{sum(row['format_retries'] for row in source)} format retries")
 
 
-def grade(raw, split):
-    sample = [row for row in lines(ROOT / "sample.jsonl") if split == "all" or split == row["split"]]
-    messages = indexed(lines(ROOT / "messages.jsonl"))
+def grade(raw, split, root=ROOT):
+    sample = [row for row in lines(root / "sample.jsonl") if split == "all" or split == row["split"]]
+    messages = indexed(lines(root / "messages.jsonl"))
     results = indexed(raw)
     mapping = json.loads((ROOT / "mapping.json").read_text())
     scored = []
@@ -89,13 +89,17 @@ def main():
     parser.add_argument("command", choices=("freeze", "score"))
     parser.add_argument("result", nargs="?", type=Path)
     parser.add_argument("--split", choices=("dev", "held-out", "all"), default="all")
+    parser.add_argument("--set", choices=("original", "fresh"), default="original")
+    parser.add_argument("--state", type=Path)
     args = parser.parse_args()
+    root = ROOT / "fresh" if args.set == "fresh" else ROOT
     if args.command == "freeze":
-        freeze()
+        state = args.state or Path("data/hpd-4c" if args.set == "fresh" else "data/hpd-eval")
+        freeze(root, state)
         return
     if not args.result:
         parser.error("score requires a results file")
-    scored = grade(lines(args.result), args.split)
+    scored = grade(lines(args.result), args.split, root)
     table(scored)
     missed, unrouted, ordinary, over = findings(scored)
     print(f"Routed below emergency: {len(missed)}. Unrouted or failed immediate cases: "

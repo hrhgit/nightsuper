@@ -76,4 +76,4 @@ watch:
 .PHONY: hpd-eval
 hpd-eval:
 	docker compose build agent
-	sh tests/hpd-eval/run.sh evaluate --run "$(or $(RUN),live-$(shell date -u +%Y%m%dT%H%M%S))" --split "$(or $(SPLIT),all)"
+	HPD_SET="$(or $(SET),original)" sh tests/hpd-eval/run.sh evaluate --run "$(or $(RUN),live-$(shell date -u +%Y%m%dT%H%M%S))" --split "$(or $(SPLIT),all)"
