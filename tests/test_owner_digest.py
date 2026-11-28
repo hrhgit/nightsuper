@@ -27,7 +27,7 @@ async def test_digest_reaches_only_owner_after_quiet_hours_and_is_reported_once(
         (message, recipient), = sent
         assert recipient == runner.owner.email and recipient.endswith(".test")
         assert "approve the renewal" in message.get_content()
-        assert "Draft waiting in the monitor." in message.get_content()
+        assert "Draft waiting in the monitor." not in message.get_content()
         assert not runner._queue_digest()
     finally:
         close(runner)

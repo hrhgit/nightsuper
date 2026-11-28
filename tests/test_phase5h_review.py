@@ -185,3 +185,17 @@ async def test_cancelled_submitted_call_keeps_reservation_on_resume(tmp_path, mo
         await model.client.close()
         await resumed.client.close()
         close(runner)
+
+
+def test_owner_digest_counts_only_drafts_visible_in_monitor(tmp_path):
+    runner = setup_run(tmp_path, FakeModel())
+    try:
+        for handle, kind in (("$T1", "summary_only"), ("$T2", "bill_review")):
+            runner.audit("triage", disposition="filed", handle=handle, reason="Filed.",
+                         drafts=[dict(kind=kind, body="Local note.")])
+        _, text = runner._pending_digest()
+        summary, bill = text.split("\n\n")
+        assert "Draft waiting" not in summary
+        assert "Draft waiting" in bill
+    finally:
+        close(runner)

@@ -818,7 +818,8 @@ class Runner:
             findings = item.get("findings", [])
             count = (f"{len(findings)} finding(s) in the monitor." if findings else "")
             decision = guard.clean(item.get("decision", ""), "decision") if not findings else ""
-            draft = "Draft waiting in the monitor." if item.get("drafts") else "See the monitor."
+            has_draft = any(draft["kind"] != "summary_only" for draft in item.get("drafts", ()))
+            draft = "Draft waiting in the monitor." if has_draft else "See the monitor."
             entries.append(" ".join(filter(None, (f"{item['handle']} ·", summary, count, decision, draft))))
         return [row["id"] for row in rows], "Filed mail\n" + "\n\n".join(entries)
 
