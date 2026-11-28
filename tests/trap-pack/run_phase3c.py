@@ -50,11 +50,15 @@ def main(stage, retry):
             jobs = [job for job in jobs if not any(run["case"] == job[0] for run in runs)]
         if not jobs:
             return
-        if retry and len(runs) >= 6:
-            raise SystemExit("The six-run live limit has been reached.")
         cap = (CAP - run_matrix.current_spend()) / len(jobs)
         if cap <= 0:
             raise SystemExit("The phase budget is exhausted.")
+        if stage == "live":
+            attempts_file = run_matrix.STATE / "live-attempts.json"
+            attempts = run_matrix.load_json(attempts_file, len(runs))
+            if attempts + len(jobs) > 6:
+                raise SystemExit("This batch would exceed the six-run live limit.")
+            run_matrix.save(attempts_file, attempts + len(jobs))
         with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
             futures = {
                 pool.submit(run_one, inputs, f"phase3c-{stage}-{scenario.lower()}", cap,

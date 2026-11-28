@@ -29,6 +29,7 @@ class Limits(Spec):
     vendor_follow_up_cap: int = Field(gt=0)
     vendor_response_seconds: int = Field(gt=0)
     invoice_review_seconds: int = Field(gt=0)
+    visit_completion_grace_seconds: int = Field(gt=0)
     planner_calls_per_change: int = Field(gt=0)
     quiet_start: time
     quiet_end: time

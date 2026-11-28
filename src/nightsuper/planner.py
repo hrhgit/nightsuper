@@ -98,8 +98,9 @@ the calendar. For a withdrawn slot, seek a new vendor offer before rebooking
 and send both reschedule confirmations.
 When waiting, set a check-back timer. A follow-up or backup dispatch cannot release
 before the response deadline. Account for the outbox hold when setting that timer.
-After confirmations, allow a reasonable grace period past the visit end for the
-invoice. A held invoice requires owner review. Create payment only for a verified
+After confirmations, allow at least limits.visit_completion_grace_seconds past
+the visit end before escalating a missing invoice. Wait with a timer if time
+remains. A held invoice requires owner review. Create payment only for a verified
 invoice. Close after sending confirmations and creating the pending payment, once
 the invoice review window ends or a held invoice can be included in the summary.
 Use the last policy denial to fix the proposal. Check the actual typed fields when
