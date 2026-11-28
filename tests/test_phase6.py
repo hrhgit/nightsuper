@@ -291,3 +291,22 @@ async def test_unreadable_vendor_reply_on_escalated_order_notifies_owner(make_ru
     await ingest(runner, identifier, "I have more information about this repair.", vendor=True)
     await runner.run()
     assert [address for address, _ in runner.mail.sent] == ["owner@maple-street.test"]
+
+
+def test_mail_capacity_timer_accounts_for_the_outbox_hold(make_runner):
+    from nightsuper.engine import Wait, mail_step, message
+
+    runner = make_runner()
+    identifier = open_order(runner)
+    now = runner.clock.now + timedelta(hours=7)
+    runner.limits.hourly_mail_cap = 1
+    sent_at = now - timedelta(minutes=50)
+    key = runner.outbox.queue(sent_at, identifier, "message", {"template": "update",
+                              "recipient_id": "tenant-2a"}, release_at=sent_at)
+    runner.db.execute("UPDATE outbox SET status='sent' WHERE id=?", (key,))
+    facts = resolve_facts(runner.db, runner.orders.get(identifier), now,
+                          limits=runner.limits, hold=runner.outbox.hold)
+    proposed = message("tenant", "tenant-2a", "acknowledgement")
+    assert mail_step(facts, proposed, now) == Wait(
+        "mail_capacity", sent_at + timedelta(hours=1) - runner.outbox.hold,
+    )

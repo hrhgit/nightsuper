@@ -6,7 +6,7 @@ from math import ceil
 from .facts import OrderFacts
 from .orders import EscalationReason, State, TERMINAL
 from .actions import Proposal
-from .policy import quiet_release
+from .policy import mail_capacity_release, quiet_release
 from .workflow import since_booking
 
 
@@ -78,14 +78,14 @@ def timer(facts, wait, now):
 def mail_step(facts, proposal, now):
     args = proposal.arguments
     release = now + facts.hold
-    if args.get("recipient_role") == "tenant" and facts.urgency.value == "non_emergency":
-        release = quiet_release(release, facts.limits.value)
-    mail = {"message", "system_mail", "dispatch_vendor", "propose_times", "close_work_order",
-            "escalate_to_owner"}
-    nearby = [datetime.fromisoformat(item["at"]) for item in facts.history if item["action"] in mail
-              and abs(datetime.fromisoformat(item["at"]) - release) < timedelta(hours=1)]
-    if len(nearby) >= facts.limits.value.hourly_mail_cap:
-        return Wait("mail_capacity", min(nearby) + timedelta(hours=1))
+    limits = facts.limits.value
+    tenant_quiet = args.get("recipient_role") == "tenant" and facts.urgency.value == "non_emergency"
+    if tenant_quiet:
+        release = quiet_release(release, limits)
+    next_release = mail_capacity_release(facts.history, {"vendor_id": facts.vendor_id},
+                                         release, limits, tenant_quiet=tenant_quiet)
+    if next_release > release:
+        return Wait("mail_capacity", next_release - facts.hold)
     return Auto(proposal)
 
 

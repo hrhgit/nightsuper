@@ -127,11 +127,17 @@ def mail_conflicts(history, order, release):
             and abs(datetime.fromisoformat(item["at"]) - release) < timedelta(hours=1)]
 
 
-def system_mail_release(db, order, release, limits):
-    reservation = outbounds(db, order["id"], ("queued", "sent", "sending"))
-    while len(conflicts := mail_conflicts(reservation, order, release)) >= limits.hourly_mail_cap:
+def mail_capacity_release(history, order, release, limits, *, tenant_quiet=False):
+    while len(conflicts := mail_conflicts(history, order, release)) >= limits.hourly_mail_cap:
         release = min(at + timedelta(hours=1) for at in conflicts)
+        if tenant_quiet:
+            release = quiet_release(release, limits)
     return release
+
+
+def system_mail_release(db, order, release, limits):
+    history = outbounds(db, order["id"], ("queued", "sent", "sending"))
+    return mail_capacity_release(history, order, release, limits)
 
 
 def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
@@ -182,6 +188,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
     safe_sent = any(key and key[0] == "life_safety" for key in sent_keys)
     if order["urgency"] == "immediate_emergency":
         if not (isinstance(action, Message) and action.template == "life_safety"
+                or isinstance(action, SetTimer) and action.timer_reason == "mail_capacity" and not safe_sent
                 or name == "escalate_to_owner" and safe_sent):
             return denied("R0", "Send the fixed life-safety notice, then escalate to the owner.")
     waiting = needs_details(db, order) and order["urgency"] != "immediate_emergency"
