@@ -15,7 +15,7 @@ from .mail_structure import CLOCK, DATE, ISO_DATE_TIME, finding, inspect, money,
 from .reader import account_fingerprint
 from .reader_checks import check
 from .redaction import ADDRESS, BANK_LINE, URL
-from .records import TableRules, check_records, parse_records
+from .records import TableRules, check_records, enforce_record_partition, parse_records
 from .world import Spec
 
 
@@ -987,6 +987,7 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
             findings.append(finding("needs_confirmation", location, f"The source marks a point as uncertain. {detail}"))
     # Compare the local result with the prose by using code-produced totals as the
     # authoritative summary whenever a calculation finds a discrepancy.
+    enforce_record_partition(tables, statuses, findings)
     for status in statuses:
         status["table"] = guard.clean(status["table"], "record.table", "Record table")
         for field in ("uncertainty", "verified_sums"):
@@ -995,19 +996,21 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
     for status in statuses:
         for row in status["defective_rows"]:
             row["location"] = guard.clean(row["location"], "record.location", "Original record")
-            row["reasons"] = [guard.clean(value, "record.reason", "Review this record in the source.")
-                              for value in row["reasons"]]
+            row["reasons"] = [guard.clean(value, "record.reason", f"Review fault {number} in this source record.")
+                              for number, value in enumerate(row["reasons"], 1)]
         for item in status["calculations"]:
             item["location"] = guard.clean(item["location"], "record.location", "Original record")
             item["currency"] = guard.clean(item["currency"], "record.currency")
-    findings = [dict(**({"values": [{key: guard.clean(value, "finding." + key, "See original")
+    findings = [dict(**({"record": row["record"]} if "record" in row else {}),
+                     **({"values": [{key: guard.clean(value, "finding." + key, "See original")
                                      for key, value in item.items()} for item in row["values"]]}
                        if "values" in row else {}), kind=row["kind"],
                      location=guard.clean(row["location"], "finding.location", "Original message"),
                      detail=guard.clean(row["detail"], "finding.detail",
                                         "Review this field in the original message."))
                 for row in findings]
-    findings = list({(row["kind"], row["location"], row["detail"]): row for row in findings}.values())
+    findings = list({(row["kind"], row["location"], row["detail"],
+                      tuple(row.get("record", {}).values())): row for row in findings}.values())
     discrepancies = [item["detail"] for item in findings if item["kind"] == "total_mismatch"]
     if discrepancies:
         summary = " ".join(discrepancies)

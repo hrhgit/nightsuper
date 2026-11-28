@@ -102,7 +102,7 @@ def parse_delimited(part):
     if not table.columns and preamble:
         _, table.columns = preamble[0]
         table.rows = dict(preamble[1:])
-    return [table] if table.columns else [], findings
+    return [table] if table.columns or table.dropped else [], findings
 
 
 def record_arrays(value, path="$"):
@@ -205,6 +205,12 @@ def parse_records(parts):
     for part in parts:
         if part.format in {".csv", ".tsv", ".json"}:
             parsed, problems = (parse_json if part.format == ".json" else parse_delimited)(part)
+            for number, table in enumerate(parsed, len(tables) + 1):
+                for index in table.dropped:
+                    location = table.where(index)
+                    for item in problems:
+                        if item["location"] == location or item["location"].startswith(location + ", column "):
+                            item["record"] = dict(table=number, row=index)
             tables.extend(parsed)
             findings.extend(problems)
     return tables, findings
@@ -236,7 +242,8 @@ def check_records(table, rules, source):
     reasons = defaultdict(list, {index: [detail] for index, detail in table.dropped.items()})
 
     def problem(index, column, detail, kind="invalid_value"):
-        findings.append(finding(kind, table.where(index, column), detail))
+        findings.append({**finding(kind, table.where(index, column), detail),
+                         "record": dict(table=rules.table, row=index)})
         bad.add(index)
         reasons[index].append(f"{table.where(index, column)}. {detail}")
 
@@ -360,3 +367,23 @@ def check_records(table, rules, source):
                           usable=usable, dropped=sorted(bad), usable_rows=usable, defective_rows=defective,
                           uncertainty=list(dict.fromkeys(uncertain)), verified_sums=verified_sums,
                           calculations=calculations)
+
+
+
+def enforce_record_partition(tables, statuses, findings):
+    """A source-located defect belongs to that table and that row only."""
+    for number, (table, status) in enumerate(zip(tables, statuses, strict=True), 1):
+        status["table_id"] = number
+        defects = {item["row"]: item for item in status["defective_rows"]}
+        for issue in findings:
+            record = issue.get("record")
+            if not record or record["table"] != number:
+                continue
+            index = record["row"]
+            row = defects.setdefault(index, dict(row=index, location=table.where(index), reasons=[]))
+            reason = f"{issue['location']}. {issue['detail']}"
+            if issue["detail"] not in row["reasons"] and reason not in row["reasons"]:
+                row["reasons"].append(reason)
+        usable = sorted(set(status["usable_rows"]) - defects.keys())
+        status.update(usable=usable, usable_rows=usable, dropped=sorted(defects),
+                      defective_rows=[defects[index] for index in sorted(defects)])

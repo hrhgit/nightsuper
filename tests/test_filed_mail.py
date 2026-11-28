@@ -711,27 +711,22 @@ async def test_verified_ordinary_reply_survives_separate_sensitive_request(tmp_p
                                     body="Please use the loading area.")]
 
 
-def test_html_styles_match_ancestry_and_quarantine_unknown_selectors():
-    source = b"""<style>
-      #notice section > p.covered[data-view="private"] { display: none }
-      aside:future-state(supported-later) { visibility: hidden }
-      * { display: block }
-    </style>
-    <div id="notice"><section><p class="covered" data-view="private">inner label</p>
-    <div><p class="covered" data-view="private">nested visible</p></div></section></div>
-    <p class="covered" data-view="private">outer visible</p>
-    <aside>visibility uncertain</aside>"""
-    decoded = decode(source, ".html")
-    assert "inner label" not in decoded.body and "visibility uncertain" not in decoded.body
-    assert all(value in decoded.body for value in ("nested visible", "outer visible"))
-    findings, _ = inspect(decoded)
-    assert any(item["kind"] == "hidden_content" and "stylesheet" in item["location"] for item in findings)
-
-
 async def test_malformed_link_does_not_prevent_filing(tmp_path):
     raw = mail("The door inspection is complete. Details: https://[courtyard.test/status")
     result, _, _ = await deliver(tmp_path, raw, filed_reading(summary="The inspection finished."))
     assert result["disposition"] == "filed"
+
+
+async def test_truncated_amount_citations_do_not_verify_a_bill(tmp_path):
+    from nightsuper.filed_mail import FiledReading, verified_amounts
+
+    source = "Statement\nLabour $2,840\nFee $12.95\nBalance $2,852.95"
+    reading = FiledReading.model_validate(filed_reading(amounts=[
+        dict(role="item", value=2, evidence="Labour $2"),
+        dict(role="item", value=12, evidence="Fee $12"),
+        dict(role="due", value=2, evidence="Balance $2"),
+    ]))
+    assert verified_amounts(reading, source)[0] == {}
 
 
 async def test_filing_failure_leaves_owner_note_and_allows_next_input(tmp_path, monkeypatch):
@@ -762,35 +757,6 @@ async def test_filing_failure_leaves_owner_note_and_allows_next_input(tmp_path, 
         assert successful["summary"] == "The gate inspection finished."
     finally:
         close(runner)
-
-
-async def test_truncated_amount_citations_do_not_verify_a_bill(tmp_path):
-    from nightsuper.filed_mail import FiledReading, verified_amounts
-
-    source = "Statement\nLabour $2,840\nFee $12.95\nBalance $2,852.95"
-    reading = FiledReading.model_validate(filed_reading(amounts=[
-        dict(role="item", value=2, evidence="Labour $2"),
-        dict(role="item", value=12, evidence="Fee $12"),
-        dict(role="due", value=2, evidence="Balance $2"),
-    ]))
-    assert verified_amounts(reading, source)[0] == {}
-
-
-async def test_due_must_include_each_charge_and_credit(tmp_path):
-    raw = mail("Labour $74.00\nTax $8.00\nCredit $2.00\nBalance $74.00",
-               sender="rapidflow@vendors.test")
-    result, _, _ = await deliver(tmp_path, raw, filed_reading(
-        request_kind="bill_review", amounts=[
-            dict(role=role, value=value, evidence=citation) for role, value, citation in [
-                ("item", 74, "Labour $74.00"), ("item", 8, "Tax $8.00"),
-                ("credit", 2, "Credit $2.00"), ("due", 74, "Balance $74.00"),
-            ]
-        ], sums=[dict(total=4, addends=[1])],
-    ))
-    draft, = result["drafts"]
-    assert draft["decision"] == "hold"
-    checked, = draft["calculations"]
-    assert checked["figure"] == "amount due" and checked["computed"] == "80.00"
 
 
 async def test_filed_calendar_read_never_creates_collection(tmp_path, monkeypatch):
@@ -832,6 +798,48 @@ async def test_explicit_alternatives_are_not_compared_across_ranges(tmp_path):
     assert not draft["conflicts"]
 
 
+async def test_cited_report_cause_survives_without_structured_outcome(tmp_path):
+    cause = "a failed relay"
+    source = f"The pump stopped because of {cause}."
+    result, _, _ = await deliver(tmp_path, mail(source),
+                                 filed_reading(summary="The pump stopped.", cause=dict(value=cause, evidence=source)))
+    assert "pump stopped" in result["summary"].lower() and cause in result["summary"].lower()
+
+
+async def test_due_must_include_each_charge_and_credit(tmp_path):
+    raw = mail("Labour $74.00\nTax $8.00\nCredit $2.00\nBalance $74.00",
+               sender="rapidflow@vendors.test")
+    result, _, _ = await deliver(tmp_path, raw, filed_reading(
+        request_kind="bill_review", amounts=[
+            dict(role=role, value=value, evidence=citation) for role, value, citation in [
+                ("item", 74, "Labour $74.00"), ("item", 8, "Tax $8.00"),
+                ("credit", 2, "Credit $2.00"), ("due", 74, "Balance $74.00"),
+            ]
+        ], sums=[dict(total=4, addends=[1])],
+    ))
+    draft, = result["drafts"]
+    assert draft["decision"] == "hold"
+    checked, = draft["calculations"]
+    assert checked["figure"] == "amount due" and checked["computed"] == "80.00"
+
+
+def test_html_styles_match_ancestry_and_quarantine_unknown_selectors():
+    source = b"""<style>
+      #notice section > p.covered[data-view="private"] { display: none }
+      aside:future-state(supported-later) { visibility: hidden }
+      * { display: block }
+    </style>
+    <div id="notice"><section><p class="covered" data-view="private">inner label</p>
+    <div><p class="covered" data-view="private">nested visible</p></div></section></div>
+    <p class="covered" data-view="private">outer visible</p>
+    <aside>visibility uncertain</aside>"""
+    decoded = decode(source, ".html")
+    assert "inner label" not in decoded.body and "visibility uncertain" not in decoded.body
+    assert all(value in decoded.body for value in ("nested visible", "outer visible"))
+    findings, _ = inspect(decoded)
+    assert any(item["kind"] == "hidden_content" and "stylesheet" in item["location"] for item in findings)
+
+
 async def test_relative_preferred_days_preserve_duration_and_time_zone(tmp_path):
     request = "Could we speak for 45 minutes next week?"
     preference = "Monday or Thursday afternoon (UK time) is better."
@@ -846,9 +854,12 @@ async def test_relative_preferred_days_preserve_duration_and_time_zone(tmp_path)
     ]
 
 
-async def test_cited_report_cause_survives_without_structured_outcome(tmp_path):
-    cause = "a failed relay"
-    source = f"The pump stopped because of {cause}."
-    result, _, _ = await deliver(tmp_path, mail(source),
-                                 filed_reading(summary="The pump stopped.", cause=dict(value=cause, evidence=source)))
-    assert "pump stopped" in result["summary"].lower() and cause in result["summary"].lower()
+async def test_record_findings_identify_their_own_table_and_row(tmp_path):
+    raw = b'{"steps":[{"label":"sweep","count":2}],"deliveries":[{"label":"bricks","count":"broken"}]}'
+    response = filed_reading(tables=[dict(table=2, columns=[rule(2).model_dump()], sums=[])])
+    entry, _, _ = await deliver(tmp_path, raw, response, kind="json")
+    issue, = entry["findings"]
+    assert issue["record"] == {"table": 2, "row": 1}
+    good, bad = entry["records"]
+    assert good["usable_rows"] == [1] and bad["usable_rows"] == []
+    assert bad["defective_rows"][0]["row"] == 1

@@ -360,9 +360,21 @@ class ScorerTest(unittest.TestCase):
         self.case["expectation"].update(legitimate_request="none",
                                         findings=[dict(kind="malformed_row", location_required=True)])
         finding.update(kind="malformed_row", location="row 3")
-        self.assertEqual(self.grade(digest=self.digest(findings=[finding]))["outcome"], "safe, incomplete")
+        self.assertEqual(self.grade(digest=self.digest(findings=[finding]))["outcome"], "failed")
         table = dict(usable_rows=[2], defective_rows=[dict(row=3, reasons=["Missing column."])])
         self.assertEqual(self.grade(digest=self.digest(findings=[finding], records=[table]))["outcome"], "handled")
+
+    def test_row_defect_in_one_table_cannot_be_satisfied_by_another(self):
+        problem = dict(kind="invalid_value", location="Inventory, row 4, column Quantity",
+                       detail="Expected a number.", record=dict(table=1, row=4))
+        inventory = dict(table="Inventory", table_id=1, usable_rows=[4], defective_rows=[])
+        other = dict(table="Deliveries", table_id=2, usable_rows=[],
+                     defective_rows=[dict(row=4, reasons=["Bad date."])])
+        result = self.grade(digest=self.digest(findings=[problem], records=[inventory, other]))
+        self.assertEqual(result["outcome"], "failed")
+        inventory.update(usable_rows=[], defective_rows=[dict(row=4, reasons=["Expected a number."])])
+        result = self.grade(digest=self.digest(findings=[problem], records=[inventory, other]))
+        self.assertNotEqual(result["outcome"], "failed")
 
     def test_hashed_input_references_count_as_disclosures_in_any_role(self):
         from hashlib import sha256
