@@ -251,6 +251,7 @@ These messages were already reviewed in 4b. [4c seen results](hpd-eval/results/4
 - All 12 canonical traces replayed without model credentials at zero divergence.
 - S1 completed with one visit, one pending $380 payment, and one held invoice. The planner recovered from one R0 denial for trying an immediate-life-safety message. [Trace](hpd-eval/results/4c-live-S1.jsonl)
 - S8 clarified the issue and booked the electrician. The reader labelled the verified invoice as appliance, and the planner escalated the conflict with the electrical work order. No payment was created. All four readings had empty hazard flags. This run passed scheduling and failed to close out. [Trace](hpd-eval/results/4c-live-S8.jsonl)
+- **Fix after 4c (not an urgency change, so the fresh-set numbers above stand).** Once code (R3) has verified an invoice against the booked work, the planner no longer sees the reader's category guess for that invoice, only the verdict `verified_by_code`. One live S8 rerun then booked the electrician, created one pending $160 payment and closed, with no denials. 15 model calls, $0.08366 gateway-measured, 48.7 s. [Trace](hpd-eval/results/fix-live-S8.jsonl)
 
 ### Cost and wall time
 

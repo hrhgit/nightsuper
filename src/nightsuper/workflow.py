@@ -105,6 +105,14 @@ def outbound_history(db, order_id: str) -> list[dict]:
     return history
 
 
+def verified_invoice_fields(field: dict) -> dict:
+    """Once code has checked an invoice against the booked work, its verdict replaces the
+    reader's guesses about what the invoice is for, so the planner cannot second-guess it."""
+    safe = {key: value for key, value in field.items() if key != "issue_category"}
+    safe["invoice_check"] = "verified_by_code"
+    return safe
+
+
 class Workflow:
     def __init__(self, orders: Orders, property_, limits, calendar, hold_seconds):
         self.orders, self.db = orders, orders.db
@@ -147,9 +155,14 @@ class Workflow:
                     result.extend(Window(start=start, end=end).model_dump(mode="json")
                                   for start, end in self.calendar.free_windows(
                                       max(now, window.start), window.end, exclude_uid=skip))
-        invoices = [dict(row) for row in self.db.execute("""
-            SELECT id, amount_cents, status, hold_reason FROM invoices WHERE work_order=? ORDER BY input_id
-        """, (order_id,))]
+        invoice_rows = self.db.execute("""
+            SELECT id, input_id, amount_cents, status, hold_reason FROM invoices WHERE work_order=? ORDER BY input_id
+        """, (order_id,)).fetchall()
+        invoices = [dict(id=row["id"], amount_cents=row["amount_cents"], status=row["status"],
+                         hold_reason=row["hold_reason"]) for row in invoice_rows]
+        checked = {f"$T{row['input_id']}" for row in invoice_rows if row["status"] in {"verified", "pending"}}
+        fields = [verified_invoice_fields(field) if field.get("description") in checked else field
+                  for field in fields]
         timers = [dict(row) for row in self.db.execute(
             "SELECT reason, due_at FROM timers WHERE work_order=? AND NOT fired ORDER BY due_at",
             (order_id,),
