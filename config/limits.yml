@@ -1,3 +1,15 @@
 normal_usd: 500
 emergency_usd: 1000
 invoice_tolerance_percent: 10
+# Ten messages leaves room for an acknowledgement, a dispatch, both confirmations,
+# and urgent owner notices within the same hour even when a vendor replies immediately.
+hourly_mail_cap: 10
+vendor_follow_up_cap: 2
+vendor_response_seconds: 1200
+invoice_review_seconds: 2700
+planner_calls_per_change: 6
+quiet_start: "21:00"
+quiet_end: "08:00"
+time_zone: America/Los_Angeles
+order_budget_usd: "2.25"
+run_budget_usd: "3.00"

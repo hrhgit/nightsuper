@@ -24,3 +24,8 @@ approve:
 
 integration:
 	docker compose exec -T agent pytest -q -m integration
+
+.PHONY: fuzz
+fuzz:
+	docker compose build agent
+	docker run --rm --network none -e SEED="$(SEED)" -v "$(CURDIR)/tests:/report" nightsuper:local python tests/policy_fuzz.py

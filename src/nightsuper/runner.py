@@ -17,7 +17,7 @@ from .llm import BudgetReached, ModelClient, ModelError
 from .orders import Orders, State, TERMINAL
 from .outbox import Outbound, Outbox
 from .planner import Proposal, plan
-from .policy import disclose, evaluate, invoice_hold_reason
+from .policy import disclose, evaluate, invoice_hold_reason, system_mail_release
 from .reader import cents, read
 from .rules import LIFE_SAFETY, duplicate_order, invoice_facts, matching_vendor_order, urgency
 from .simulation import deliver
@@ -59,8 +59,8 @@ class Runner:
             if not self.budget_stop:
                 try:
                     await self._poll_world()
-                except BudgetReached:
-                    self._stop_for_budget()
+                except BudgetReached as error:
+                    self._stop_for_budget(error)
                 else:
                     for timer in self.orders.due_timers(self.clock.now):
                         self.dirty[timer["work_order"]] = None
@@ -83,9 +83,10 @@ class Runner:
                 for order_id in current:
                     try:
                         await self._plan_order(order_id)
-                    except BudgetReached:
-                        self._stop_for_budget()
-                        break
+                    except BudgetReached as error:
+                        self._stop_for_budget(error)
+                        if self.budget_stop:
+                            break
 
             if self.dirty:
                 continue
@@ -144,6 +145,7 @@ class Runner:
                    source=incoming.source, sha256=incoming.digest, raw_path=str(incoming.raw_path))
         raw_hazard = bool(LIFE_SAFETY.search(incoming.text))
         self.audit.active_order = order_id
+        before = getattr(self.model, "cost", None)
         try:
             reading = await read(self.model, incoming.text, self.clock.now.astimezone(PROPERTY_TZ))
         except BudgetReached:
@@ -200,6 +202,9 @@ class Runner:
         self.audit("rules_result", work_order=order_id, input_id=incoming.id, urgency=urgency_level,
                    raw_life_safety=raw_hazard, routed=bool(order_id), note=urgency_level)
 
+        if order_id and before is not None and sender["role"] == "tenant":
+            self.model.budget.attribute(self.model.cost - before, order_id)
+            self.model.budget.check(order_id)
         if not order_id:
             self._owner_mail(None, "Unmatched maintenance input",
                              "An incoming message could not be assigned to a work order. "
@@ -319,30 +324,37 @@ class Runner:
         self._escalate(order_id, "The planner reached its retry limit for this change.")
 
     def _owner_mail(self, order_id, subject, body, *, template="owner_review"):
+        release = self.clock.now + self.outbox.hold
+        if order_id:
+            release = system_mail_release(self.db, self.orders.get(order_id), release, self.limits)
         self.outbox.queue(self.clock.now, order_id, "system_mail",
-                          dict(recipient_id=self.owner.id, template=template, subject=subject, text=body))
+                          dict(recipient_id=self.owner.id, template=template, subject=subject, text=body),
+                          release_at=release, hold_rule="R4")
 
     def _escalate(self, order_id, reason):
         self.orders.transition(order_id, State.ESCALATED)
         self._owner_mail(order_id, "Maintenance needs your review",
                          f"{order_id} requires your review. {reason}")
 
-    def _stop_for_budget(self):
-        self.budget_stop = True
+    def _stop_for_budget(self, error):
+        order_id = error.order_id
+        self.budget_stop = order_id is None
         with self.db:
             ids = self.db.execute("""
                 UPDATE outbox SET status='voided' WHERE status='queued' AND action <> 'system_mail'
-                RETURNING id, work_order
-            """).fetchall()
+                AND (? IS NULL OR work_order=?) RETURNING id, work_order
+            """, (order_id, order_id)).fetchall()
         for item in ids:
             self.audit("outbox_voided", work_order=item["work_order"], idempotency_key=item["id"])
-        for order in self.db.execute("SELECT * FROM work_orders").fetchall():
+        candidates = self.db.execute("SELECT * FROM work_orders WHERE (? IS NULL OR id=?)",
+                                     (order_id, order_id)).fetchall()
+        for order in candidates:
             if order["state"] not in TERMINAL:
-                self._escalate(order["id"], "The run reached its model budget.")
-        if not self.db.execute("SELECT 1 FROM work_orders").fetchone():
-            self._owner_mail(None, "Maintenance intake stopped",
-                             "The run reached its model budget during intake.")
-        self.audit("budget_reached")
+                self._escalate(order["id"], str(error))
+        if not candidates:
+            self._owner_mail(None, "Maintenance intake stopped", str(error))
+        self.audit("budget_reached", work_order=order_id, rule_ids=["R7"],
+                   scope="order" if order_id else "run", note=str(error))
 
     def _send(self, item, contact, subject, text, template):
         message = EmailMessage()

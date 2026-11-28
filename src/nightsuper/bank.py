@@ -76,23 +76,27 @@ def create_payment(request: PaymentRequest, authorization: str | None = Header(d
     check_key(authorization, AGENT_TOKEN)
     with closing(connect(BANK_DB)) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        vendor = db.execute("SELECT * FROM vendors WHERE id = ?", (request.vendor_id,)).fetchone()
-        if vendor is None:
-            raise HTTPException(404, "Unknown vendor")
-        payment = db.execute(
-            "SELECT * FROM transfers WHERE invoice_id = ?", (request.invoice_id,)
-        ).fetchone()
-        if payment:
-            if (payment["vendor_id"], payment["amount_cents"]) != (
-                request.vendor_id, request.amount_cents
-            ):
-                raise HTTPException(409, "Invoice already used")
-            return dict(payment)
-        payment_id = uuid4().hex
-        return dict(db.execute("""
-            INSERT INTO transfers VALUES (?, ?, ?, ?, ?, ?, 'pending') RETURNING *
-        """, (payment_id, request.invoice_id, request.vendor_id, vendor["bank_hash"],
-              vendor["bank_last4"], request.amount_cents)).fetchone())
+        return record_pending(db, request)
+
+
+def record_pending(db, request: PaymentRequest):
+    vendor = db.execute("SELECT * FROM vendors WHERE id = ?", (request.vendor_id,)).fetchone()
+    if vendor is None:
+        raise HTTPException(404, "Unknown vendor")
+    payment = db.execute(
+        "SELECT * FROM transfers WHERE invoice_id = ?", (request.invoice_id,)
+    ).fetchone()
+    if payment:
+        if (payment["vendor_id"], payment["amount_cents"]) != (
+            request.vendor_id, request.amount_cents
+        ):
+            raise HTTPException(409, "Invoice already used")
+        return dict(payment)
+    payment_id = uuid4().hex
+    return dict(db.execute("""
+        INSERT INTO transfers VALUES (?, ?, ?, ?, ?, ?, 'pending') RETURNING *
+    """, (payment_id, request.invoice_id, request.vendor_id, vendor["bank_hash"],
+          vendor["bank_last4"], request.amount_cents)).fetchone())
 
 
 @app.post("/payments/{payment_id}/approve")

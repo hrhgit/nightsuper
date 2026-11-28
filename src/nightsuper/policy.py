@@ -1,8 +1,11 @@
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+from pydantic import Field
 
 from .orders import State, TERMINAL
 from .planner import (
@@ -17,14 +20,16 @@ class Limits(Spec):
     normal_usd: int
     emergency_usd: int
     invoice_tolerance_percent: int
-    hourly_mail_cap: int = 10
-    vendor_follow_up_cap: int = 2
-    vendor_response_seconds: int = 1200
-    invoice_review_seconds: int = 2700
-    planner_calls_per_change: int = 6
-    quiet_start: time = time(21)
-    quiet_end: time = time(8)
-    time_zone: str = "America/Los_Angeles"
+    hourly_mail_cap: int = Field(gt=0)
+    vendor_follow_up_cap: int = Field(gt=0)
+    vendor_response_seconds: int = Field(gt=0)
+    invoice_review_seconds: int = Field(gt=0)
+    planner_calls_per_change: int = Field(gt=0)
+    quiet_start: time
+    quiet_end: time
+    time_zone: str
+    order_budget_usd: Decimal
+    run_budget_usd: Decimal
 
     def cap(self, urgency: str) -> int:
         return 100 * (self.normal_usd if urgency == "non_emergency" else self.emergency_usd)
@@ -92,6 +97,18 @@ def quiet_release(release: datetime, limits: Limits) -> datetime:
     elif clock >= limits.quiet_end:
         return release
     return datetime.combine(day, limits.quiet_end, local.tzinfo).astimezone(UTC)
+
+
+def mail_conflicts(history, order, release):
+    return [datetime.fromisoformat(item["at"]) for item in history if message_key(item, order)
+            and abs(datetime.fromisoformat(item["at"]) - release) < timedelta(hours=1)]
+
+
+def system_mail_release(db, order, release, limits):
+    reservation = outbounds(db, order["id"], ("queued", "sent", "sending"))
+    while len(conflicts := mail_conflicts(reservation, order, release)) >= limits.hourly_mail_cap:
+        release = min(at + timedelta(hours=1) for at in conflicts)
+    return release
 
 
 def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
@@ -241,9 +258,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             if contacts and release < datetime.fromisoformat(contacts[-1]["at"]) + timedelta(
                     seconds=limits.vendor_response_seconds):
                 return denied("R4", "The current vendor's response window is still open.")
-        hourly = [item for item in history if message_key(item, order)
-                  and abs(datetime.fromisoformat(item["at"]) - release) < timedelta(hours=1)]
-        if len(hourly) >= limits.hourly_mail_cap:
+        if len(mail_conflicts(history, order, release)) >= limits.hourly_mail_cap:
             return denied("R4", "The order has reached its hourly mail cap.")
 
     if isinstance(action, (ProposeTimes, BookVisit)):

@@ -21,7 +21,7 @@ class Outbox:
         self.hold = timedelta(seconds=hold_seconds)
         self.record = record
 
-    def queue(self, now: datetime, work_order: str | None, action: str, payload: dict, *, release_at=None) -> str:
+    def queue(self, now: datetime, work_order: str | None, action: str, payload: dict, *, release_at=None, hold_rule="R5") -> str:
         base_release = now + self.hold
         release_at = release_at or base_release
         key = uuid4().hex
@@ -31,7 +31,7 @@ class Outbox:
         self.record("outbox_queued", work_order=work_order, action=action,
                     idempotency_key=key, release_at=release_at.isoformat())
         if release_at > base_release:
-            self.record("outbox_held", work_order=work_order, action=action, rule_ids=["R5"],
+            self.record("outbox_held", work_order=work_order, action=action, rule_ids=[hold_rule],
                         idempotency_key=key, release_at=release_at.isoformat())
         return key
 

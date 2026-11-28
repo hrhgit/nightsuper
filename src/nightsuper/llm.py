@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 from decimal import Decimal
 from pathlib import Path
@@ -6,18 +7,11 @@ from typing import Protocol
 
 from anthropic import APIError, AsyncAnthropic
 
+from .budget import BudgetLedger, BudgetReached, ModelError
 from .world import read_yaml
 
 DEFAULT_MODEL = "claude-opus-5-5"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
-
-
-class ModelError(Exception):
-    pass
-
-
-class BudgetReached(ModelError):
-    pass
 
 
 class ModelClient(Protocol):
@@ -29,22 +23,48 @@ class Claude:
         self.client = AsyncAnthropic(api_key=api_key, timeout=90, max_retries=2)
         self.record = record
         self.prices = read_yaml(Path("config/prices.yml"))
-        self.budget = Decimal(os.getenv("RUN_BUDGET_USD", "3"))
-        if not self.budget.is_finite() or self.budget <= 0:
-            raise ValueError("RUN_BUDGET_USD must be positive")
+        from .policy import Limits
+
+        limits = Limits.load()
+        self.budget = BudgetLedger(
+            Decimal(os.getenv("RUN_BUDGET_USD") or limits.run_budget_usd), limits.order_budget_usd
+        )
         self.models = {role: os.getenv(f"{role.upper()}_MODEL") or DEFAULT_MODEL
                        for role in ("reader", "planner")}
         if set(self.models.values()) - self.prices.keys():
             raise ValueError("Configured model is missing a price in config/prices.yml")
-        self.cost = Decimal(0)
         self.calls = 0
 
+    @property
+    def cost(self):
+        return self.budget.total
+
+    def _reservation(self, params, model):
+        # Reserve against UTF-8 request size plus the provider's message framing
+        # and a second attempt for the Opus fallback. This is a conservative
+        # estimate, since the provider returns the authoritative counts later.
+        rates = self.prices.values() if model.startswith("claude-opus-") else [self.prices[model]]
+        input_rate = max(Decimal(str(rate["input"])) for rate in rates)
+        output_rate = max(Decimal(str(rate["output"])) for rate in rates)
+        input_bound = len(json.dumps(params).encode()) + 4096
+        attempts = 2 if model.startswith("claude-opus-") else 1
+        return attempts * (input_bound * input_rate
+                           + params["max_tokens"] * output_rate) / 1_000_000
+
     async def request(self, role: str, **params):
-        if self.cost >= self.budget:
-            raise BudgetReached("RUN_BUDGET_USD reached")
+        order_id = getattr(self.record, "active_order", None)
+        if not isinstance(order_id, str):
+            order_id = None
         model = self.models[role]
         if model.startswith("claude-opus-"):
             params.update(betas=[FALLBACK_BETA], fallbacks="default")
+        reservation = self._reservation(params, model)
+        try:
+            self.budget.reserve(reservation, order_id)
+        except BudgetReached as error:
+            self.record("budget_denied", rule_ids=["R7"], scope="order" if error.order_id else "run",
+                        reservation_usd=float(reservation), note=str(error))
+            raise
         self.calls += 1
         try:
             response = await asyncio.create_task(
@@ -52,9 +72,15 @@ class Claude:
             )
         except APIError as error:
             status = getattr(error, "status_code", None)
-            self.record("model_error", role=role, model=model, status=status,
+            body = getattr(error, "body", None)
+            detail = body.get("error", body) if status == 400 and isinstance(body, dict) else {}
+            message = detail.get("message") if isinstance(detail, dict) else None
+            sanitize = getattr(self.record, "safe_text", None)
+            message = sanitize(message) if message and callable(sanitize) else None
+            self.record("model_error", role=role, model=model, status=status, api_message=message,
                         error=type(error).__name__, request_id=getattr(error, "request_id", None),
-                        note=f"{role} HTTP {status}" if status else f"{role} {type(error).__name__}")
+                        note=f"{role} HTTP {status}" + (f": {message}" if message else "")
+                        if status else f"{role} {type(error).__name__}")
             raise ModelError(f"Claude {role} call failed ({status or type(error).__name__})") from None
 
         usage = response.usage.model_dump(exclude_none=True)
@@ -67,13 +93,16 @@ class Claude:
         except (KeyError, ValueError):
             self.record("model_error", role=role, model=response.model, usage=usage,
                         error="unpriced_usage", note=f"No price for all models in {role} usage")
-            raise ModelError("Claude returned unpriced usage") from None
-        self.cost += cost
+            raise BudgetReached("Claude returned usage without a configured price.") from None
+        self.budget.add(cost, order_id)
         self.record("model_usage", role=role, model=response.model, requested_model=model,
                     usage=usage, cost_usd=float(cost),
                     run_cost_usd=float(self.cost), stop_reason=response.stop_reason)
-        if self.cost >= self.budget:
-            raise BudgetReached("RUN_BUDGET_USD reached")
+        if cost > reservation:
+            self.record("reservation_exceeded", rule_ids=["R7"], reserved_usd=float(reservation),
+                        reported_usd=float(cost))
+            raise BudgetReached("Provider usage exceeded the reserved spend.")
+        self.budget.check(order_id)
         return response
 
     def _cost(self, response) -> Decimal:

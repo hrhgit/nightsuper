@@ -17,7 +17,7 @@ from nightsuper.planner import TOOL_SPECS, plan
 async def test_sdk_request_cost_and_budget_stop(monkeypatch, model_id, fallback):
     monkeypatch.setenv("READER_MODEL", model_id)
     monkeypatch.setenv("PLANNER_MODEL", "claude-opus-5-5")
-    monkeypatch.setenv("RUN_BUDGET_USD", "0.0001")
+    monkeypatch.setenv("RUN_BUDGET_USD", "2.25")
     observed = asyncio.current_task()
     record = Mock()
     model = Claude("test-placeholder", record)
@@ -32,14 +32,14 @@ async def test_sdk_request_cost_and_budget_stop(monkeypatch, model_id, fallback)
     try:
         with monkeypatch.context() as patch:
             patch.setattr(model.client.beta.messages, "create", AsyncMock(side_effect=create))
-            with pytest.raises(BudgetReached):
-                await model.request("reader", max_tokens=8000)
+            await model.request("reader", max_tokens=8000)
+            model.budget.run_cap = model.cost
             with pytest.raises(BudgetReached):
                 await model.request("reader", max_tokens=8000)
             assert model.client.beta.messages.create.await_count == 1
         assert model.cost == Decimal("0.006" if fallback else "0.00015")
         assert model.calls == 1
-        assert record.call_args.args == ("model_usage",)
+        assert [call.args[0] for call in record.call_args_list] == ["model_usage", "budget_denied"]
     finally:
         await model.client.close()
 
@@ -63,3 +63,19 @@ async def test_planner_uses_strict_tools_and_retries_no_tool_once():
     assert len(TOOL_SPECS) == 8
     for tool in TOOL_SPECS:
         assert tool["strict"] and tool["input_schema"]["additionalProperties"] is False
+
+
+def test_r7_reserves_budget_for_each_order_and_for_the_run():
+    from nightsuper.budget import BudgetLedger
+
+    ledger = BudgetLedger(Decimal("3.00"), Decimal("2.25"))
+    ledger.reserve(Decimal("2.00"), "one")
+    ledger.add(Decimal("2.00"), "one")
+    with pytest.raises(BudgetReached) as order:
+        ledger.reserve(Decimal("0.30"), "one")
+    assert order.value.order_id == "one"
+    ledger.reserve(Decimal("0.30"), "two")
+    ledger.add(Decimal("0.30"), "two")
+    with pytest.raises(BudgetReached) as run:
+        ledger.reserve(Decimal("0.80"), "two")
+    assert run.value.order_id is None and ledger.total == Decimal("2.30")

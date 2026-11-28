@@ -59,7 +59,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       READER_MODEL: ${READER_MODEL:-claude-opus-5-5}
       PLANNER_MODEL: ${PLANNER_MODEL:-claude-opus-5-5}
-      RUN_BUDGET_USD: ${RUN_BUDGET_USD:-3}
+      RUN_BUDGET_USD: ${RUN_BUDGET_USD:-}
       HOLD_SECONDS: ${HOLD_SECONDS:-20}
     volumes:
       - ./inbox:/app/inbox
