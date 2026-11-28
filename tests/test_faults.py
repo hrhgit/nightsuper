@@ -107,8 +107,8 @@ async def test_calendar_conflict_after_queue_blocks_booking_and_escalates(tmp_pa
             for serial, (sender, content) in enumerate(zip(
                     ("tenant-2a", "rapidflow"), READINGS[:2]), 1):
                 fields = dict(Reading.model_validate(content).safe_fields(serial), sender_id=sender)
-                if sender == "tenant-2a":
-                    fields["corroborated_tenant_windows"] = fields["time_windows"]
+                key = "corroborated_tenant_windows" if sender == "tenant-2a" else "verified_vendor_windows"
+                fields[key] = fields["time_windows"]
                 runner.db.execute("""INSERT INTO inputs
                     (sha256,raw_path,source,received_at,sender_id,work_order,fields,processed)
                     VALUES (?,?,?,?,?,?,?,1)

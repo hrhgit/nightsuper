@@ -349,3 +349,37 @@ async def test_booking_clock_is_checked_after_service_reads(tmp_path, phase):
         assert runner.orders.get(order)["state"] == "DISPATCHED"
     finally:
         close(runner)
+
+
+@pytest.mark.parametrize("proposed_hour", [9, 14])
+async def test_vendor_booking_requires_slot_in_cited_offer(tmp_path, proposed_hour):
+    from nightsuper.actions import Proposal
+    from test_faults import install_fixtures
+    from test_phase6 import ingest, open_order
+    from test_scenarios import window
+
+    slot = window("2026-12-02", f"{proposed_hour:02}:00", f"{proposed_hour + 1:02}:00")
+    runner = setup_run(tmp_path, FakeModel(reader("quote", amount=185, windows=[slot])))
+    install_fixtures(runner)
+    try:
+        order_id = open_order(runner, "DISPATCHED")
+        add_tenant_windows(runner, order_id, [slot])
+        await ingest(runner, order_id, "We can come on December 2 from 14:00 to 15:00 Pacific. Estimate $185.",
+                     vendor=True)
+        order = runner.orders.get(order_id)
+        proposal = Proposal("book_visit", dict(work_order=order_id, slot=slot, reason="Agreed."))
+        verdict = await runner._checked_verdict(order, proposal)
+        assert verdict.deny == ("R6" if proposed_hour == 9 else None)
+        stored, = (fields for fields in runner.orders.inputs(order_id)
+                   if fields["sender_id"] == "rapidflow")
+        if proposed_hour == 14:
+            citation, = stored["vendor_window_citations"]
+            body = "We can come on December 2 from 14:00 to 15:00 Pacific. Estimate $185."
+            assert body[citation["start"]:citation["end"]] == "December 2 from 14:00 to 15:00 Pacific"
+        if proposed_hour == 9:
+            assert not stored["vendor_window_citations"]
+            with pytest.raises(ValueError, match="policy"):
+                await runner._execute(Outbound("forged", order_id, "book_visit", dict(slot=slot)))
+            assert not runner.calendar.created
+    finally:
+        close(runner)

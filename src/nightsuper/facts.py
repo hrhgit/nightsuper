@@ -150,12 +150,12 @@ def resolve_facts(db, order, now, *, limits=None, calendar=None, hold=timedelta(
     )]
     conflicts = []
     offer_id, offer = vendor_offer(db, order)
-    vendor = [Window.model_validate(slot) for slot in offer.get("time_windows", [])]
+    vendor = [Window.model_validate(slot) for slot in offer.get("verified_vendor_windows", [])]
     price = order["quote_cents"]
     if price is not None and price > cap:
         conflicts.append(ConflictCode.QUOTE_OVER_CAP)
     complete = bool(price and 0 < price <= cap and any(slot.start > now + hold for slot in vendor))
-    quote = QuoteFacts(Fact(price, "reader"), Fact(vendor, "reader"),
+    quote = QuoteFacts(Fact(price, "reader"), Fact(vendor, "code_verified"),
                        Fact(False, "code_verified") if complete else
                        Fact(offer.get("needs_clarification", False), "reader"))
 

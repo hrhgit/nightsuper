@@ -99,7 +99,7 @@ async def test_r6_requires_linked_affirmative_from_the_units_tenant(
                 UPDATE work_orders SET state='DISPATCHED',vendor_id='rapidflow',cap_cents=50000,
                 quote_cents=16000 WHERE id=?
             """, (order_id,))
-            offer = json.dumps(dict(message_kind="quote", time_windows=[TUE]))
+            offer = json.dumps(dict(message_kind="quote", time_windows=[TUE], verified_vendor_windows=[TUE]))
             runner.db.execute("""
                 INSERT INTO inputs(sha256,raw_path,source,received_at,sender_id,work_order,fields)
                 VALUES ('offer','unused','mail','now','rapidflow',?,?)

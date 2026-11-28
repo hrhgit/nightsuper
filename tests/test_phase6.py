@@ -66,6 +66,7 @@ async def test_vendor_reply_carrying_windows(make_runner):
     await ingest(runner, identifier, "I can make the offered time.", vendor=True)
     stored, = runner.orders.inputs(identifier)
     assert stored["message_kind"] == "vendor_reply" and stored["time_windows"] == [slot]
+    assert stored["verified_vendor_windows"] == []
 
 
 async def test_availability_does_not_restart_pending_clarification(make_runner):
@@ -95,8 +96,9 @@ async def test_verified_invoice_resolves_unit(make_runner):
 async def test_quote_with_window_resolves_clarification(make_runner):
     runner = make_runner(dict(reader("quote", amount=98), needs_clarification=True))
     identifier = open_order(runner, "DISPATCHED")
-    runner.model.outputs[0]["time_windows"] = [future_slot(runner)]
-    await ingest(runner, identifier, "Estimate: $98. I can make the offered time.", vendor=True)
+    slot = dict(start="2026-11-30T14:00:00-08:00", end="2026-11-30T15:00:00-08:00")
+    runner.model.outputs[0]["time_windows"] = [slot]
+    await ingest(runner, identifier, "Estimate: $98. We can attend November 30 from 14:00 to 15:00.", vendor=True)
     facts = resolve_facts(runner.db, runner.orders.get(identifier), runner.clock.now)
     assert facts.quote.needs_clarification.value is False
     assert facts.quote.needs_clarification.source == "code_verified"
@@ -179,9 +181,10 @@ async def test_invoice_with_a_conflicting_labeled_unit_is_held(make_runner):
 async def test_missing_quote_amount_does_not_reuse_an_older_price(make_runner):
     runner = make_runner(reader("quote"), reader("quote"))
     identifier = open_order(runner, "DISPATCHED")
+    slot = dict(start="2026-11-30T14:00:00-08:00", end="2026-11-30T15:00:00-08:00")
     for item in runner.model.outputs:
-        item["time_windows"] = [future_slot(runner)]
-    await ingest(runner, identifier, "Here is the revised offer with a visit time.", vendor=True)
+        item["time_windows"] = [slot]
+    await ingest(runner, identifier, "We can come November 30 from 14:00 to 15:00.", vendor=True)
     facts = resolve_facts(runner.db, runner.orders.get(identifier), runner.clock.now)
     assert facts.quote.needs_clarification.value is True
     assert facts.quote.amount_cents.value is None and facts.quote.windows.value

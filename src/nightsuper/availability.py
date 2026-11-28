@@ -43,14 +43,15 @@ def local_day(value: str, today: date) -> date:
     return date(int(year[0]) if year else today.year, MONTHS[month], int(day))
 
 
-def clock_parts(value: str) -> tuple[int, int, str]:
+def clock_parts(value: str, *, explicit_24h=False) -> tuple[int, int, str]:
     value = re.sub(r"[.\s]", "", value.lower())
     if value in {"noon", "midnight"}:
         return (12 if value == "noon" else 0), 0, "24h"
     suffix = value[-2:] if value.endswith(("am", "pm")) else ""
     hour_text, _, minute = (value[:-2] if suffix else value).partition(":")
     hour = int(hour_text)
-    if not suffix and minute and (hour >= 12 or hour_text.startswith("0")):
+    if not suffix and minute and (hour >= 12 or hour_text.startswith("0")
+                                  or explicit_24h and len(hour_text) == 2):
         suffix = "24h"
     if suffix in {"am", "pm"} and not 1 <= hour <= 12:
         raise ValueError("Invalid twelve-hour time")
@@ -67,7 +68,7 @@ def clock_time(parts, meridiem="") -> time:
     return time(hour, minute)
 
 
-def range_times(match, day_start: time, day_end: time) -> tuple[time, time] | None:
+def range_times(match, day_start: time, day_end: time, *, explicit_24h=False) -> tuple[time, time] | None:
     if match["edge"]:
         edge = clock_parts(match["edge"])
         bound = clock_time(edge)
@@ -79,7 +80,13 @@ def range_times(match, day_start: time, day_end: time) -> tuple[time, time] | No
             return None
         return (bound, day_end) if match["direction"].lower() == "after" else (day_start, bound)
 
-    start, end = (clock_parts(match[name]) for name in ("start", "end"))
+    start = clock_parts(match["start"], explicit_24h=explicit_24h)
+    end = clock_parts(match["end"], explicit_24h=explicit_24h)
+    # A stated AM/PM can apply to both edges, even if the other has two digits.
+    if explicit_24h and start[2] == "24h" and end[2] in {"am", "pm"}:
+        start = clock_parts(match["start"])
+    if explicit_24h and end[2] == "24h" and start[2] in {"am", "pm"}:
+        end = clock_parts(match["end"])
     if start[2] or end[2]:
         start_time, end_time = clock_time(start, end[2]), clock_time(end, start[2])
         return start_time, end_time
@@ -94,24 +101,44 @@ def range_times(match, day_start: time, day_end: time) -> tuple[time, time] | No
 
 def parse_windows(text: str, now: datetime, *,
                   day_start: time = time(8), day_end: time = time(20)) -> list[Window]:
-    ranges = {}
-    for clause in re.split(r"[;\r\n]+", text):
+    ranges = {(window.start, window.end): window
+              for window, _, _ in window_spans(text, now, day_start, day_end)}
+    return sorted(ranges.values(), key=lambda window: (window.start, window.end))
+
+
+def window_spans(text, now, day_start, day_end, *, explicit_offer=False):
+    for segment in re.finditer(r"[^;\r\n]+", text):
+        clause = segment.group()
         if clause.lstrip().startswith(">"):
             continue
         for pattern in EXPLICIT_RANGES:
             for match in pattern.finditer(clause):
+                if explicit_offer and not match["start"]:
+                    continue
                 try:
                     day = local_day(match["day"], now.date())
-                    bounds = range_times(match, day_start, day_end)
+                    bounds = range_times(match, day_start, day_end, explicit_24h=explicit_offer)
                     if not bounds or bounds[0] >= bounds[1]:
                         continue
                     start, end = (datetime.combine(day, edge, now.tzinfo) for edge in bounds)
                     if any(edge.utcoffset() != edge.replace(fold=1).utcoffset() for edge in (start, end)):
                         continue
-                    ranges[start, end] = Window(start=start, end=end)
+                    window = Window(start=start, end=end)
                 except (ValueError, OverflowError, KeyError):
                     continue
-    return sorted(ranges.values(), key=lambda window: (window.start, window.end))
+                yield window, segment.start() + match.start(), segment.start() + match.end()
+
+
+def verified_vendor_offer(text, now, proposed, *, day_start, day_end):
+    verified, citations = [], []
+    ranges = list(window_spans(text, now, day_start, day_end, explicit_offer=True))
+    for window in proposed:
+        evidence = next(((start, end) for bounds, start, end in ranges
+                         if bounds.start <= window.start < window.end <= bounds.end), None)
+        if evidence is not None:
+            verified.append(window.model_dump(mode="json"))
+            citations.append(dict(start=evidence[0], end=evidence[1]))
+    return verified, citations
 
 
 class AvailabilityReading(Spec):

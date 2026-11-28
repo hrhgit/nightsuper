@@ -29,7 +29,7 @@ def visit_windows(db: Connection, order, *, as_of=None) -> tuple[list[Window], l
     request = latest_request(db, order["id"], basis, as_of=as_of)
     if request and request["accepted"]:
         tenant.append(request_slot(request))
-    return tenant, [Window.model_validate(slot) for slot in vendor_offer(db, order)[1].get("time_windows", [])]
+    return tenant, [Window.model_validate(slot) for slot in vendor_offer(db, order)[1].get("verified_vendor_windows", [])]
 
 
 def vendor_offer(db, order):

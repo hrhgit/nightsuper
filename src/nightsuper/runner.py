@@ -18,7 +18,7 @@ from pypdf.errors import PyPdfError
 from .adapters.bank import BankAdapter
 from .adapters.calendar import CalendarAdapter
 from .adapters.mail import MailAdapter
-from .availability import corroborate_windows
+from .availability import corroborate_windows, verified_vendor_offer
 from .confirmation import confirms_reply, latest_request, linked_reply, message_id, request_slot
 from .duplicates import candidates as duplicate_candidates, needs_details
 from .filed_mail import CopyGuard, build_digest
@@ -516,6 +516,11 @@ class Runner:
                 or safety_kind == "gas_leak" else "smoke_fire_co"
             )
         vendor_reference = bool(order_id and sender and sender["role"] == "vendor")
+        if vendor_reference and reading.message_kind in {"quote", "vendor_reply"} and reading.time_windows:
+            fields["verified_vendor_windows"], fields["vendor_window_citations"] = verified_vendor_offer(
+                incoming.decoded.body, local_now, reading.time_windows,
+                day_start=self.limits.availability_day_start, day_end=self.limits.availability_day_end,
+            )
         invoice = None
         if vendor_reference and reading.message_kind == "invoice":
             invoice = await self._invoice_facts(order, incoming, reading)
@@ -1101,7 +1106,8 @@ class Runner:
         kind = fields["message_kind"]
         windows = sorted({tuple(datetime.fromisoformat(slot[key]).astimezone(UTC).isoformat()
                                 for key in ("start", "end"))
-                          for slot in fields.get("corroborated_tenant_windows", fields["time_windows"])})
+                          for slot in (fields.get("verified_vendor_windows", []) if kind in {"quote", "vendor_reply"}
+                                       else fields.get("corroborated_tenant_windows", fields["time_windows"]))})
         details = sorted(set(fields["affected_areas"]))
         hazards = sorted(set(fields["hazard_flags"]))
         if kind in {"quote", "vendor_reply"} and (windows or fields["amount_cents"]):

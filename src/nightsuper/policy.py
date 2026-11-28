@@ -268,7 +268,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             return denied("R0", "The post-payment invoice review window is still open.")
     if name in {"propose_times", "book_visit"} and not active_vendor:
         return denied("R0", "There is no active vendor for this visit.")
-    if name == "book_visit" and not vendor:
+    if name == "book_visit" and not vendor_offer(db, order)[0]:
         return denied("R0", "The active vendor has not offered a visit window.")
     if name in {"book_visit", "propose_times"} and state == State.SCHEDULED and not reschedule:
         return denied("R0", "The current booking is still inside the tenant's availability.")
