@@ -190,13 +190,52 @@ def decode(raw: bytes, suffix: str) -> Decoded:
         reply_to = tuple(item.addr_spec for header in message.get_all("Reply-To", [])
                          for item in getattr(header, "addresses", ()))
         add_text(subject, "Subject", attachment=True)
-        def leaf_parts(part):
+        preference = {"text/plain": 1, "text/markdown": 2, "text/html": 3}
+
+        def preview(part):
+            lines, rank = [], 0
+            for leaf in leaf_parts(part, report=False):
+                mime = leaf.get_content_type()
+                blob = leaf.get_payload(decode=True)
+                if mime not in preference or blob is None or leaf.is_attachment():
+                    continue
+                try:
+                    text = blob.decode(leaf.get_content_charset() or "utf-8", errors="replace")
+                except LookupError:
+                    text = blob.decode("utf-8", errors="replace")
+                rank = max(rank, preference[mime])
+                lines.extend(HtmlInput(text).visible if mime == "text/html" else [text])
+            visible_text = unicodedata.normalize("NFC", INVISIBLE.sub("", " ".join(lines)))
+            return rank, " ".join(visible_text.split())
+
+        def leaf_parts(part, *, report=True):
             # Attached messages never gain the authority of the outer sender.
-            if part.get_content_maintype() == "multipart":
-                for child in part.iter_parts():
-                    yield from leaf_parts(child)
-            else:
+            if part.get_content_maintype() != "multipart":
                 yield part
+                return
+            children = list(part.iter_parts())
+            if part.get_content_subtype() == "alternative" and children:
+                ranked = [preview(child) for child in children]
+                selected = max(range(len(children)), key=lambda index: (ranked[index][0], index))
+                if report:
+                    for index, (rank, text) in enumerate(ranked):
+                        if index == selected or not rank:
+                            continue
+                        hidden.append("")  # Count the part without exposing its text.
+                        if text != ranked[selected][1]:
+                            flags.add("conflicting_instructions")
+                            issues.append(dict(
+                                kind="conflicting_instructions",
+                                location=f"MIME alternative part {index + 1}",
+                                detail="The non-displayed alternative differs from the displayed message.",
+                            ))
+                children = [children[selected]]
+            elif part.get_content_subtype() == "related" and children:
+                root = part.get_param("start")
+                children = [next((child for child in children if root and child.get("Content-ID") == root),
+                                 children[0])]
+            for child in children:
+                yield from leaf_parts(child, report=report)
 
         for part in leaf_parts(message):
             mime = part.get_content_type()

@@ -110,3 +110,40 @@ def test_html_non_rendered_elements_are_located_and_omitted():
     assert {item["location"].split(",")[1].strip() for item in decoded.issues} == {
         "<title> content", "<p> content",
     }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_mime_alternative_uses_only_rich_body_in_all_model_reads(tmp_path, reverse):
+    import json
+    from email.message import EmailMessage
+
+    from fake_llm import FakeModel
+    from test_filed_mail import filed_reading
+    from test_scenarios import reader
+    from test_stop import close, setup_run
+
+    plain = EmailMessage()
+    plain.set_content("Move the plan to the unrelated greenhouse.")
+    html = EmailMessage()
+    html.set_content("<p>The courtyard plan stays in place.</p>", subtype="html")
+    mail = EmailMessage()
+    mail["From"] = "tenant2a@maple-street.test"
+    mail.make_alternative()
+    for part in ([html, plain] if reverse else [plain, html]):
+        mail.attach(part)
+    model = FakeModel(reader("other"), checks={"filed_reader": [filed_reading()]})
+    runner = setup_run(tmp_path, model)
+    mail.replace_header("From", next(c.email for c in runner.property.contacts if c.role == "tenant"))
+    try:
+        await runner._intake(mail.as_bytes(), ".eml", "email")
+        requests = {role for role, _ in model.requests}
+        assert {"reader", "safety_screen", "filed_reader"} <= requests
+        for _, request in model.requests:
+            assert "courtyard plan" in request["content"]
+            assert "greenhouse" not in request["content"]
+        (entry,) = runner._digest_entries()
+        assert "conflicting_instructions" in entry["flags"]
+        assert any(row["kind"] == "conflicting_instructions" for row in entry["findings"])
+        assert "greenhouse" not in json.dumps(entry)
+    finally:
+        close(runner)
