@@ -1,0 +1,11 @@
+services:
+  mailpit:
+    ports: !reset []
+  radicale:
+    ports: !reset []
+  agent:
+    volumes: !override
+      - ${TRAP_SANDBOX:?}/inbox:/app/inbox
+      - ${TRAP_SANDBOX:?}/traces:/app/traces
+      - ${TRAP_SANDBOX:?}/runs:/app/data
+      - bank-agent-token:/run/bank-agent:ro

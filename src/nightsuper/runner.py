@@ -215,7 +215,9 @@ class Runner:
             run_header = headers.get("X-NightSuper-Run")
             if run_header and run_header != self.audit.run_id:
                 continue
-            await self._intake(raw, ".eml", "email")
+            label = str(headers.get("X-Attachment-Filename", ""))
+            filename = label if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*\.eml", label) else None
+            await self._intake(raw, ".eml", "email", filename=filename)
 
     async def _intake(self, raw: bytes, suffix: str, channel: str, *, retry_pending=False, filename=None):
         try:
@@ -452,9 +454,10 @@ class Runner:
                                calendar=self.calendar, hold=self.outbox.hold)
             action = verdict.action
             reason = self.audit.safe_text(str(proposal.arguments.get("reason", "")).split("\n", 1)[0])
+            arguments = {key: value for key, value in proposal.arguments.items() if key != "reason"}
+            arguments = self.audit.safe_data(arguments)
             self.audit("planner_proposal", action=self.audit.safe_text(proposal.name), reason=reason,
-                       arguments=(action.model_dump(mode="json", exclude={"reason", "body"})
-                                  if action and len(verdict.rules) and not verdict.deny else {}))
+                       arguments=arguments)
             denial = (dict(rule_id=verdict.deny, explanation=verdict.explanation)
                       if verdict.deny else None)
             self.audit("policy_verdict", allowed=denial is None, rule_ids=verdict.rules,

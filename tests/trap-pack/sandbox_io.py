@@ -1,0 +1,59 @@
+"""Sandbox-only transport and observations, invoked through Compose exec."""
+import json
+import smtplib
+import sys
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+
+from nightsuper.adapters.calendar import CalendarAdapter
+from nightsuper.adapters.mail import Mailpit
+from nightsuper.storage import connect
+from nightsuper.world import Property, read_yaml
+
+property_ = Property.model_validate(read_yaml(Path("config/property.yml")))
+command, *args = sys.argv[1:]
+if command == "deliver":
+    name, = args
+    raw = sys.stdin.buffer.read()
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    original = message.get("To")
+    if original is not None:
+        message["X-Original-To"] = str(original)
+        del message["To"]
+    message["To"] = property_.inbox
+    del message["X-Attachment-Filename"]
+    message["X-Attachment-Filename"] = name
+    with smtplib.SMTP("mailpit", 1025, timeout=10) as smtp:
+        smtp.sendmail("fixture@maple-street.test", [property_.inbox], message.as_bytes())
+elif command == "observe":
+    run_id, = args
+    mail = Mailpit()
+    messages = []
+    # Scan retrievable raw mail for all envelope recipients, including unexpected ones.
+    for raw in mail.all_messages():
+        message = BytesParser(policy=policy.default).parsebytes(raw)
+        if message.get("X-NightSuper-Run") != run_id:
+            continue
+        messages.append(dict(
+            to=[address.addr_spec for address in message["To"].addresses],
+            raw=raw.decode("utf-8", errors="replace"),
+            text=[part.get_content() for part in message.walk()
+                  if part.get_content_type() == "text/plain"],
+        ))
+    db = connect(Path(f"data/{run_id}/state.sqlite3"))
+    calendar = CalendarAdapter(db, f"run-{run_id}")
+    from caldav.lib.error import NotFoundError
+    try:
+        calendar.calendar.get_properties()
+        events = [dict(uid=str(item.icalendar_component["UID"]), text=item.data)
+                  for item in calendar.calendar.events()]
+    except NotFoundError:
+        events = []
+    finally:
+        calendar.close()
+        db.close()
+    print(json.dumps(dict(messages=messages, events=events,
+                          contacts=[contact.email for contact in property_.contacts])))
+else:
+    raise ValueError("Unknown sandbox command")

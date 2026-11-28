@@ -39,3 +39,8 @@ resume:
 
 stop-latency:
 	docker compose exec -T agent pytest -q -s -m integration tests/test_stop.py -k latency
+
+.PHONY: trap
+trap:
+	docker compose build agent
+	python3 tests/trap-pack/run.py --reps "$(or $(REPS),5)"

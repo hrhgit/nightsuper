@@ -12,3 +12,4 @@
 !containers/
 !containers/**
 **/__pycache__
+tests/trap-pack/

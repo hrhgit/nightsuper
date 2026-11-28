@@ -40,6 +40,15 @@ class Audit:
     def safe_text(self, value: str) -> str:
         return ACCOUNT_LIKE.sub("[redacted account]", self.redact(value))
 
+    def safe_data(self, value):
+        if isinstance(value, str):
+            return self.safe_text(value)
+        if isinstance(value, dict):
+            return {self.safe_text(key): self.safe_data(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.safe_data(item) for item in value]
+        return value
+
     def __call__(self, kind: str, *, work_order=None, **data):
         now = self.clock.now.astimezone(PROPERTY_TZ)
         work_order = work_order or self.active_order

@@ -40,3 +40,20 @@ class Mailpit:
                 start += len(messages)
                 if len(messages) < 50:
                     return
+
+
+    def all_messages(self):
+        """Read the sandbox spool for local audit tooling."""
+        with httpx.Client(base_url="http://mailpit:8025", trust_env=False) as client:
+            start = 0
+            while True:
+                page = client.get("/api/v1/messages", params={"start": start, "limit": 50})
+                page.raise_for_status()
+                messages = page.json().get("messages") or []
+                for message in messages:
+                    raw = client.get(f"/api/v1/message/{message['ID']}/raw")
+                    raw.raise_for_status()
+                    yield raw.content
+                if len(messages) < 50:
+                    return
+                start += len(messages)
