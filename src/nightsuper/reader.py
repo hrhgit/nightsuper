@@ -75,24 +75,9 @@ class Reading(Spec):
 class TenantReading(Reading):
     message_kind: Literal["repair_request", "availability", "slot_reply", "other"]
 
-    @field_validator("needs_clarification")
-    @classmethod
-    def clarify_unknown_repair(cls, needed, info):
-        if (info.data.get("message_kind") == "repair_request"
-                and info.data.get("issue_category") == "unknown" and not needed):
-            raise ValueError("Unknown repairs require clarification")
-        return needed
-
 
 class VendorReading(Reading):
     message_kind: Literal["quote", "vendor_reply", "invoice", "other"]
-
-    @field_validator("amount")
-    @classmethod
-    def require_document_amount(cls, amount, info):
-        if info.data.get("message_kind") in {"invoice", "quote"} and amount is None:
-            raise ValueError("An invoice or quote requires an amount")
-        return amount
 
 
 READING_BY_ROLE = {"tenant": TenantReading, "vendor": VendorReading}
@@ -100,6 +85,18 @@ READING_BY_ROLE = {"tenant": TenantReading, "vendor": VendorReading}
 
 def reading_schema(role):
     return READING_BY_ROLE.get(role, Reading)
+
+
+def clarification_reason(reading: Reading) -> str | None:
+    if reading.needs_clarification:
+        return None
+    if (isinstance(reading, TenantReading) and reading.message_kind == "repair_request"
+            and reading.issue_category == "unknown"):
+        return "unknown_repair_category"
+    if (isinstance(reading, VendorReading) and reading.message_kind in {"quote", "invoice"}
+            and reading.amount is None):
+        return "missing_document_amount"
+    return None
 
 
 def reading_issues(error: ValueError) -> list[dict[str, str]]:
@@ -135,7 +132,8 @@ def account_fingerprint(value: str | None) -> tuple[str | None, str | None]:
     return (sha256(digits.encode()).hexdigest(), digits[-4:]) if digits else (None, None)
 
 
-async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=None, sender_role=None) -> Reading:
+async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=None, sender_role=None,
+               record_normalization=None) -> Reading:
     schema = reading_schema(sender_role)
     tenant_kinds = (
         "If someone reports a maintenance problem and also gives hours, use repair_request. "
@@ -215,8 +213,8 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
         if response.failure:
             raise ModelError(f"Reader failed: {response.failure}")
         try:
-            return schema.model_validate(json.loads(response.text))
-        except ValueError as error:
+            reading = schema.model_validate_json(response.text, strict=True)
+        except ValidationError as error:
             if attempt == 0:
                 failures = sorted({issue["field"] for issue in reading_issues(error)})
                 prompt += (
@@ -225,4 +223,10 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
                     "Verify each appointment window has a real date, a time zone and an end after its start. "
                     "Leave out individual windows that cannot be represented without guessing."
                 )
+            continue
+        if reason := clarification_reason(reading):
+            reading.needs_clarification = True
+            if record_normalization is not None:
+                record_normalization(reason)
+        return reading
     raise ModelError("Reader returned invalid structured output twice")

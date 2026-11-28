@@ -176,3 +176,29 @@ async def test_invoice_with_a_conflicting_labeled_unit_is_held(make_runner):
     facts = resolve_facts(runner.db, runner.orders.get(identifier), runner.clock.now)
     assert facts.conflicts == ["invoice_unit_mismatch"]
     assert facts.invoices[0].unit.value is None and facts.invoices[0].status == "held"
+
+
+
+async def test_missing_quote_amount_does_not_reuse_an_older_price(make_runner):
+    runner = make_runner(reader("quote"), reader("quote"))
+    identifier = open_order(runner, "DISPATCHED")
+    for item in runner.model.outputs:
+        item["time_windows"] = [future_slot(runner)]
+    await ingest(runner, identifier, "Here is the revised offer with a visit time.", vendor=True)
+    facts = resolve_facts(runner.db, runner.orders.get(identifier), runner.clock.now)
+    assert facts.quote.needs_clarification.value is True
+    assert facts.quote.amount_cents.value is None and facts.quote.windows.value
+    normalized, = events(runner, "reader_normalized")
+    assert normalized["reason_code"] == "missing_document_amount"
+
+
+async def test_missing_invoice_amount_is_recorded_and_held_by_r3(make_runner):
+    bill = reader("invoice", account="0000011201")
+    runner = make_runner(bill, bill)
+    identifier = open_order(runner, "SCHEDULED")
+    await ingest(runner, identifier, "Please see the bill.\nBank account: 0000011201", vendor=True)
+    invoice = runner.db.execute("SELECT status,amount_cents,hold_reason FROM invoices").fetchone()
+    assert tuple(invoice) == ("held", None, "amount_exceeds_quote_or_unverified")
+    assert runner.orders.inputs(identifier)[0]["needs_clarification"]
+    assert not runner.db.execute("SELECT 1 FROM payments").fetchone()
+    assert not events(runner, "reader_failed")

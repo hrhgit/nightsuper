@@ -280,6 +280,10 @@ class Runner:
                         return
             reading = await read(self.model, incoming.text, local_now,
                                  sender_role=sender["role"] if sender else None,
+                                 record_normalization=lambda reason: self.audit(
+                                     "reader_normalized", input_id=incoming.id,
+                                     field="needs_clarification", reason_code=reason,
+                                 ),
                                  intake_facts={
                                      "flags": incoming.flags, "parse_error": incoming.parse_error,
                                      "hidden_text": f"$H{incoming.id}" if incoming.hidden_count else None,
@@ -432,9 +436,11 @@ class Runner:
             elif reading.message_kind in {"quote", "vendor_reply"} and (
                     order["state"] == State.DISPATCHED or order["state"] == State.SCHEDULED
                     and needs_reschedule(order, visit_windows(self.db, order)[0])):
+                price = cents(reading.amount)
+                if price is None and reading.message_kind == "vendor_reply":
+                    price = order["quote_cents"]
                 with self.db:
-                    self.db.execute("UPDATE work_orders SET quote_cents=coalesce(?,quote_cents) WHERE id=?",
-                                    (cents(reading.amount), order_id))
+                    self.db.execute("UPDATE work_orders SET quote_cents=? WHERE id=?", (price, order_id))
                     self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? "
                                     "AND reason='vendor_response'", (order_id,))
         elif (sender["role"] == "tenant" and (reading.message_kind == "availability" or

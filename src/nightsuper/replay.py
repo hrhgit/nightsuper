@@ -35,7 +35,7 @@ def record_response(record, role, result, content):
     row = {"role": role, "failure": result.failure}
     if role == "reader" and not result.failure:
         try:
-            reading = reading_schema(json.loads(content).get("sender_role")).model_validate_json(result.text)
+            reading = reading_schema(json.loads(content).get("sender_role")).model_validate_json(result.text, strict=True)
         except ValueError as error:
             row.update(invalid_reading=True, issues=reading_issues(error))
         else:
