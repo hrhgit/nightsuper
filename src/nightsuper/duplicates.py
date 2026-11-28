@@ -1,17 +1,8 @@
 """Candidate discovery uses contact and order facts, without linking a report."""
 import json
-import re
 from datetime import timedelta
 
 from .orders import State
-
-
-CONTEXT = re.compile(r"\b(?:bathroom|kitchen|hallway|ceiling|sink|toilet|tap|shower|floor|wall)\b", re.I)
-
-
-def report_context(text):
-    """Give the planner a few fixed location and fixture terms, never the message."""
-    return sorted({match.lower() for match in CONTEXT.findall(text)})
 
 
 def candidates(db, category, unit, urgency, now, seconds):

@@ -11,6 +11,10 @@ from .world import Spec
 
 Category = Literal["plumbing", "heat_hot_water", "electrical", "gas", "smoke_co_detector",
                    "fire", "pests", "door_lock", "appliance", "unknown"]
+AffectedArea = Literal[
+    "bathroom", "kitchen", "hallway", "ceiling", "sink", "toilet", "tap", "shower", "floor",
+    "wall", "door", "window", "roof", "stairs", "fixture", "equipment", "common_area",
+]
 Hazard = Literal["active_water", "no_heat", "gas_smell", "smoke_or_co_alarm", "active_fire", "no_power", "locked_out",
                  "structural_failure", "burn_risk", "fall_risk", "fire_protection_out",
                  "no_water", "no_sanitation"]
@@ -31,6 +35,7 @@ class Reading(Spec):
     message_kind: Literal["repair_request", "availability", "vendor_reply", "quote", "invoice", "other"]
     unit: Literal["1A", "1B", "2A"] | None
     issue_category: Category
+    affected_areas: list[AffectedArea]
     hazard_flags: list[Hazard]
     time_windows: list[Window]
     amount: float | None
@@ -89,7 +94,8 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
         "Classify identified repairs by the affected building system and skill needed, even when the "
         "message also gives appointment hours. Fixed wiring and installed electrical equipment are "
         "electrical. A fault in the building's heating or hot-water equipment is heat_hot_water. "
-        "Standalone equipment is appliance. "
+        "Standalone equipment is appliance. Use affected_areas only for places or fixtures the "
+        "sender identifies as affected, using the allowed enum. Do not infer a location. "
         "Use structural_failure when the report describes a building element actively falling or "
         "visibly failing in a way that could injure someone. Surface wear and cosmetic damage do not qualify. "
         "Use burn_risk for credible exposure to heat that could burn someone, such as excessively hot "

@@ -68,8 +68,9 @@ async def test_s9_links_once_and_uses_only_source_unit_hours(run_scenario):
     slot = window(day, "10:30", "11:30")
     reports = [
         {**reader("repair_request", unit="1A", windows=[window(day, "10:00", "12:00")]),
-         "hazard_flags": ["active_water"]},
-        reader("repair_request", unit="2A", windows=[window(day, "13:00", "15:00")]),
+         "hazard_flags": ["active_water"], "affected_areas": ["bathroom", "ceiling"]},
+        {**reader("repair_request", unit="2A", windows=[window(day, "13:00", "15:00")]),
+         "affected_areas": ["bathroom", "sink"]},
         reader("quote", windows=[slot], amount=160),
         reader("invoice", amount=160, account="0000011201"),
     ]
@@ -82,7 +83,10 @@ async def test_s9_links_once_and_uses_only_source_unit_hours(run_scenario):
         book(slot), *confirms("rapidflow", "tenant-1a"), timer(9000, "visit_completion"),
         pay(), timer(2700, "invoice"), work("close_work_order"),
     ]
-    order, _, payments, events, trace, _, _ = await run_scenario("S9", reports, steps)
+    order, _, payments, events, trace, _, snapshots = await run_scenario("S9", reports, steps)
+    candidate, = next(snapshot["pending_duplicate_reports"] for snapshot in snapshots
+                      if snapshot["pending_duplicate_reports"])
+    assert candidate["context"] == ["bathroom", "sink"]
     assert order["state"] == "CLOSED" and len(payments) == len(events) == 1
     assert len(kinds(trace, "work_order_opened")) == 1
     decision, = kinds(trace, "duplicate_linked")

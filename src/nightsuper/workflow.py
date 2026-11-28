@@ -182,7 +182,7 @@ class Workflow:
                              if clarification else None)
         pending_duplicates = [
             dict(input_id=row["input_id"], unit=row["unit"], category=row["category"],
-                 context=json.loads(row["fields"]).get("report_context", []),
+                 context=json.loads(row["fields"]).get("affected_areas", []),
                  candidates=eligible(self.db, row, now, self.limits.duplicate_window_seconds))
             for row in reviews(self.db, order_id)
         ]

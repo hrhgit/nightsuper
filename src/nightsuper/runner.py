@@ -15,7 +15,7 @@ from .adapters.calendar import CalendarAdapter
 from .adapters.mail import MailAdapter
 from .availability import corroborate_windows
 from .confirmation import confirms_reply, latest_request, linked_reply, message_id, request_slot
-from .duplicates import candidates as duplicate_candidates, needs_details, report_context
+from .duplicates import candidates as duplicate_candidates, needs_details
 from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
 from .orders import Orders, State, TERMINAL
@@ -333,7 +333,6 @@ class Runner:
                 reading.message_kind in {"repair_request", "availability"}
                 or urgency_level == "immediate_emergency" or winter_no_heat):
             fields["unit"] = sender["unit"]
-            fields["report_context"] = report_context(incoming.text)
             order = order or duplicate_order(self.db, sender["unit"], category, self.clock.now)
             if order and ((urgency_level == "immediate_emergency") !=
                           (order["urgency"] == "immediate_emergency")):

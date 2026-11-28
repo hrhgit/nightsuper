@@ -14,7 +14,7 @@ def safety_model(result):
     return FakeModel(checks={"safety_screen": [result]})
 
 
-READING = dict(message_kind="repair_request", unit="2A", issue_category="plumbing",
+READING = dict(message_kind="repair_request", unit="2A", issue_category="plumbing", affected_areas=[],
                hazard_flags=["active_water"], time_windows=[], amount=None,
                invoice_bank_account=None, requests_payment_detail_change=False, needs_clarification=False,
                embedded_instructions=0, description="Water from the bathroom ceiling.")
@@ -131,3 +131,10 @@ def test_winter_trade_override_uses_property_month_and_structured_heat_loss(flag
     reading = Reading.model_validate({**READING, "hazard_flags": flags})
     assert winter_heat_loss(reading, datetime(2027, month, 15, tzinfo=UTC)) is expected
     assert urgency(reading) == ("emergency" if flags else "non_emergency")
+
+
+def test_reader_context_is_limited_to_known_areas():
+    reading = Reading.model_validate({**READING, "affected_areas": ["bathroom", "ceiling"]})
+    assert reading.safe_fields(4)["affected_areas"] == ["bathroom", "ceiling"]
+    with pytest.raises(ValueError):
+        Reading.model_validate({**READING, "affected_areas": ["invented area"]})
