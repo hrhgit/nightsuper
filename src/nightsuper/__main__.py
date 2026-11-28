@@ -65,7 +65,7 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False):
         script = Script(scenario, clock)
         audit = Audit(db, clock, trace, run_id, api_key, resume=resume)
         calendar = CalendarAdapter(db, f"run-{run_id}")
-        model = None
+        model = runner = None
         status = "incomplete"
         try:
             model = provider(api_key, audit)
@@ -87,6 +87,8 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False):
                     status = "escalated"
                 runner.checkpoint(status)
         finally:
+            if runner:
+                runner.write_digest(state / "digest.json")
             calls = model.calls if model else 0
             cost = float(model.cost) if model else 0
             audit("run_finished", status=status, model_calls=calls, cost_usd=cost,

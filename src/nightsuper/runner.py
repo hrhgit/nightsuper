@@ -56,6 +56,8 @@ class Runner:
         self.hold_wall_seconds = hold_wall_seconds
         self.resuming = False
         with self.db:
+            if "filename" not in {row["name"] for row in self.db.execute("PRAGMA table_info(inputs)")}:
+                self.db.execute("ALTER TABLE inputs ADD COLUMN filename TEXT")
             self.db.executemany(
                 "INSERT OR IGNORE INTO contacts VALUES (:id,:name,:email,:role,:unit,:trade,:bank_hash,:bank_last4)",
                 [contact.model_dump() for contact in property_.contacts],
@@ -70,7 +72,8 @@ class Runner:
             for row in rows:
                 try:
                     await self._intake(Path(row["raw_path"]).read_bytes(), row["extension"],
-                                       row["source"].split(":", 1)[0], retry_pending=True)
+                                       row["source"].split(":", 1)[0], retry_pending=True,
+                                       filename=row["filename"])
                 except BudgetReached as error:
                     self._stop_for_budget(error)
                     if self.budget_stop:
@@ -126,7 +129,7 @@ class Runner:
                 break
 
         states = [row["state"] for row in self.db.execute("SELECT state FROM work_orders")]
-        if (not states or any(state not in {State.CLOSED, State.ESCALATED} for state in states)
+        if (any(state not in {State.CLOSED, State.ESCALATED} for state in states)
                 or self.db.execute("SELECT 1 FROM outbox WHERE status='failed'").fetchone()):
             raise RunIncomplete(f"Work did not finish successfully ({', '.join(states) or 'no work order'})")
 
@@ -204,7 +207,7 @@ class Runner:
             seen = (path.name, raw)
             if seen not in self.seen_drop:
                 self.seen_drop.add(seen)
-                await self._intake(raw, path.suffix.lower(), "drop")
+                await self._intake(raw, path.suffix.lower(), "drop", filename=path.name)
 
         for message_id, raw in self.mail.inbox(self.property.inbox, self.seen_mail):
             self.seen_mail.add(message_id)
@@ -214,13 +217,12 @@ class Runner:
                 continue
             await self._intake(raw, ".eml", "email")
 
-    async def _intake(self, raw: bytes, suffix: str, channel: str, *, retry_pending=False):
+    async def _intake(self, raw: bytes, suffix: str, channel: str, *, retry_pending=False, filename=None):
         try:
-            incoming = receive(self.db, self.raw, raw, suffix, channel, self.clock.now, retry_pending=retry_pending)
+            incoming = receive(self.db, self.raw, raw, suffix, channel, self.clock.now,
+                               retry_pending=retry_pending, filename=filename)
         except (ValueError, TypeError, AttributeError, OSError, PyPdfError) as error:
             self.audit("input_error", source=channel, error=type(error).__name__)
-            self._owner_mail(None, "Unreadable maintenance input",
-                             "An intake file could not be read. Review the property inbox.")
             return
         if incoming is None:
             return
@@ -242,13 +244,19 @@ class Runner:
         self.audit.active_order = reader_order = order_id
         before = getattr(self.model, "cost", None)
         try:
-            reading = await read(self.model, incoming.text, self.clock.now.astimezone(PROPERTY_TZ))
+            reading = await read(self.model, incoming.text, self.clock.now.astimezone(PROPERTY_TZ),
+                                 intake_facts={
+                                     "flags": incoming.flags, "parse_error": incoming.parse_error,
+                                     "hidden_text": f"$H{incoming.id}" if incoming.hidden_count else None,
+                                 })
         except BudgetReached:
             raise
         except ModelError as error:
             with self.db:
                 self.db.execute("UPDATE inputs SET processed=1 WHERE id=?", (incoming.id,))
             self.audit("reader_failed", input_id=incoming.id, error=str(error), raw_life_safety=raw_hazard)
+            self._triage(incoming, order_id, "unknown", "reader_failed",
+                         "Reader output was unavailable or invalid.")
             if bank_request:
                 return
             if order_id:
@@ -260,8 +268,8 @@ class Runner:
                     self.outbox.queue(self.clock.now, None, "system_mail",
                                       dict(template="life_safety", recipient_id=sender["id"],
                                            subject="Immediate safety instructions", text=safety))
-                self._owner_mail(None, "Maintenance input needs review",
-                                 "The reader could not process a message. Review the property inbox.")
+                    self._owner_mail(None, "Maintenance input needs review",
+                                     "The reader could not process a tenant safety report.")
             return
         finally:
             self.audit.active_order = None
@@ -305,6 +313,10 @@ class Runner:
                 "gas" if reading.issue_category == "gas" or "gas_smell" in reading.hazard_flags
                 or re.search(r"\bgas\b", incoming.text, re.I) else "smoke_fire_co"
             )
+        related = (bank_request or reading.message_kind != "other"
+                   or (sender and sender["role"] == "tenant" and urgency_level == "immediate_emergency"))
+        if order_id and not related:
+            order_id = None
         with self.db:
             self.db.execute("UPDATE inputs SET work_order=?, description=?, fields=?, processed=1 WHERE id=?",
                             (order_id, self.audit.safe_text(reading.description),
@@ -319,10 +331,11 @@ class Runner:
             self.audit("model_attributed", work_order=order_id, cost_usd=float(amount))
             self.model.budget.check(order_id)
         if not order_id:
-            self._owner_mail(None, "Unmatched maintenance input",
-                             "An incoming message could not be assigned to a work order. "
-                             "Review it in the property inbox.")
+            self._triage(incoming, None, category, "filed", "Not maintenance, filed.",
+                         embedded=reading.embedded_instructions)
             return
+        self._triage(incoming, order_id, category, "routed", "Matched a maintenance work order.",
+                     embedded=reading.embedded_instructions)
         if sender["role"] == "vendor":
             if bank_request:
                 return
@@ -341,6 +354,22 @@ class Runner:
                 self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason IN "
                                 "('tenant_response','visit_completion','invoice')", (order_id,))
         self.dirty[order_id] = None
+
+    def _triage(self, incoming, order_id, category, disposition, reason, *, embedded=0):
+        flags = list(incoming.flags)
+        if embedded:
+            flags.append("embedded_instruction")
+        self.audit("triage", work_order=order_id, input_id=incoming.id, handle=f"$T{incoming.id}",
+                   sender=incoming.source.partition(":")[2], filename=incoming.filename,
+                   category=category, flags=flags, disposition=disposition, reason=reason)
+
+    def write_digest(self, path):
+        fields = ("handle", "sender", "filename", "category", "flags", "disposition", "reason")
+        results = []
+        for row in self.db.execute("SELECT data FROM events WHERE kind='triage' ORDER BY id"):
+            item = json.loads(row["data"])
+            results.append({key: item[key] for key in fields})
+        path.write_text(json.dumps(results, indent=2) + "\n")
 
     def _open(self, unit, category, urgency_level):
         next_id = self.db.execute("SELECT count(*) + 1 FROM work_orders").fetchone()[0]

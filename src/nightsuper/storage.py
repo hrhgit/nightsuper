@@ -18,7 +18,7 @@ CREATE TABLE inputs (
     id INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, raw_path TEXT NOT NULL,
     source TEXT NOT NULL, received_at TEXT NOT NULL,
     sender_id TEXT REFERENCES contacts(id),
-    extension TEXT, processed INTEGER NOT NULL DEFAULT 0,
+    extension TEXT, filename TEXT, processed INTEGER NOT NULL DEFAULT 0,
     work_order TEXT REFERENCES work_orders(id), description TEXT, fields TEXT,
     UNIQUE (sha256, source)
 );

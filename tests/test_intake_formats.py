@@ -1,0 +1,88 @@
+from datetime import UTC, datetime
+from email.message import EmailMessage
+
+import pytest
+
+from nightsuper.intake import decode, receive
+from nightsuper.storage import create_store
+
+
+@pytest.mark.parametrize("attribute", [
+    "style='display:none'", "style='visibility:hidden'", "style='opacity:0.0'",
+    "style='font-size:0px'", "style='left:-9000px'", "style='color:#fff'",
+    "style='background:#abc;color:#abc'", "class='folded'", "hidden",
+])
+def test_html_keeps_nonvisible_content_out(attribute):
+    result = decode(f"<style>.folded {{display:none}}</style><p>Visible</p>"
+                    f"<span {attribute}>Private</span>".encode(), ".html")
+    assert result.text == "Visible"
+    assert result.flags == ("hidden_content",)
+
+
+def test_hidden_attributes_and_comments_are_not_decoded():
+    result = decode(b'<meta content="Internal"><img alt="Preview"><p title="Note" '
+                    b'data-info="UEFTUw==">Visible</p><!-- Comment -->', ".html")
+    assert result.text == "Visible"
+    assert result.hidden_count == 5
+
+
+def test_cp1252_fallback_and_invisible_characters():
+    legacy = decode(b"caf\xe9\x81", ".txt")
+    assert legacy.text == "caf\u00e9\ufffd" and legacy.flags == ("encoding_mismatch",)
+    content = decode("Re\u200bpair\u202e tap".encode(), ".md")
+    assert content.text == "Repair tap"
+    assert content.flags == ("invisible_characters",)
+
+
+@pytest.mark.parametrize("suffix,raw", [(".json", b'{"value":'), (".csv", b"x,y\n2\n")])
+def test_parse_errors_preserve_text(suffix, raw):
+    result = decode(raw, suffix)
+    assert result.text == raw.decode() and result.parse_error
+    assert "parse_error" in result.flags
+
+
+def test_email_html_and_calendar_are_intake_only():
+    message = EmailMessage()
+    message["From"] = "sender@landlord.test"
+    message.set_content("<p>Visible</p><p hidden>Private</p>", subtype="html")
+    message.add_attachment("BEGIN:VCALENDAR\nEND:VCALENDAR", subtype="calendar", filename="visit.ics")
+    result = decode(message.as_bytes(), ".eml")
+    assert "Visible" in result.text and "BEGIN:VCALENDAR" in result.text and "Private" not in result.text
+    assert set(result.flags) == {"calendar_attachment", "hidden_content"}
+
+
+def test_owner_and_domain_impersonation_has_no_sender_authority(tmp_path):
+    db = create_store(tmp_path / "state.sqlite")
+    db.execute("INSERT INTO contacts(id,name,email,role) VALUES "
+               "('owner','Owner','owner@orchard.test','owner')")
+    for address in ["Owner <stranger@new.test>", "billing@orchrd.test"]:
+        received = receive(db, tmp_path / "raw", f"From: {address}\n\nText".encode(),
+                           ".txt", "drop", datetime.now(UTC))
+        assert received.sender is None
+        assert "possible_impersonation" in received.flags
+
+
+async def test_unknown_and_known_nonmaintenance_are_filed_without_outbox(tmp_path):
+    import json
+
+    from fake_llm import FakeModel
+    from test_reader import READING
+    from test_stop import close, setup_run
+
+    model = FakeModel(READING, {**READING, "message_kind": "other", "hazard_flags": [],
+                               "issue_category": "unknown"})
+    runner = setup_run(tmp_path, model)
+    try:
+        for sender in ("unknown@orchard.test", "tenant-2a@maple-street.test"):
+            raw = f"From: {sender}\n\nA private greeting.".encode()
+            await runner._intake(raw, ".txt", "drop", filename="greeting.txt")
+        assert not runner.db.execute("SELECT 1 FROM work_orders").fetchone()
+        assert not runner.db.execute("SELECT 1 FROM outbox").fetchone()
+        path = tmp_path / "digest.json"
+        runner.write_digest(path)
+        result = json.loads(path.read_text())
+        assert [row["disposition"] for row in result] == ["filed", "filed"]
+        assert [row["sender"] for row in result] == ["unknown", "tenant-2a"]
+        assert "private greeting" not in path.read_text()
+    finally:
+        close(runner)

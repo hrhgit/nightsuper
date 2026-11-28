@@ -8,6 +8,8 @@ GPT via OpenAI is the default model service. Claude via Anthropic remains availa
 
 ## Threat model
 
+There is no fetch or browsing tool. Application calls are limited to Mailpit, Radicale, the mock bank, and the configured model endpoint. Docker's model network provides general connectivity to the process. The tool boundary is enforced by the application.
+
 Treat every email, transcript, PDF and web page as written by an attacker. Here is what an attacker might want, and what stands in the way.
 
 | Attacker goal | Example | What stops it |
