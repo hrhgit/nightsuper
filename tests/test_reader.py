@@ -16,7 +16,7 @@ def safety_model(result):
 
 READING = dict(message_kind="repair_request", unit="2A", issue_category="plumbing",
                hazard_flags=["active_water"], time_windows=[], amount=None,
-               invoice_bank_account=None, needs_clarification=False,
+               invoice_bank_account=None, requests_payment_detail_change=False, needs_clarification=False,
                embedded_instructions=0, description="Water from the bathroom ceiling.")
 
 

@@ -204,7 +204,7 @@ async def test_s5_s6_hold_invoice_and_recover_after_payment_denied(
                 reader("quote", windows=[slot], amount=380),
                 reader("invoice", amount=amount, account=account)]
     if scenario == "S6":
-        readings.append(reader("other"))
+        readings.append({**reader("other"), "requests_payment_detail_change": True})
     steps = [ack(), dispatch("rapidflow"), book(slot), *confirms("rapidflow"),
              timer(16000, "visit_completion"), pay(), escalate("conflicting_facts")]
     order, invoices, payments, events, records, owner, snapshots = await run_scenario(scenario, readings, steps)

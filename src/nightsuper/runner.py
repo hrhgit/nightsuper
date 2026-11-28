@@ -23,9 +23,9 @@ from .outbox import Outbound, Outbox
 from .planner import Proposal, plan
 from .policy import disclose, evaluate, invoice_hold_reason, quiet_release, system_mail_release
 from .reader import cents, read
-from .reader_checks import screen_safety
+from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
 from .rules import (
-    BANK_UPDATE_REQUEST, duplicate_order, inconsistent_invoice_total,
+    duplicate_order, has_invoice_total, inconsistent_invoice_total,
     invoice_facts,
     matching_tenant_order, matching_vendor_order, urgency, winter_heat_loss,
 )
@@ -258,15 +258,6 @@ class Runner:
                 order, order_id = linked, linked["id"]
                 if accepted:
                     return
-        bank_request = (order_id and sender["role"] == "vendor"
-                        and BANK_UPDATE_REQUEST.search(incoming.text))
-        if bank_request:
-            self.audit("bank_update_requested", work_order=order_id, rule_ids=["R3"],
-                       disposition="ignored", note="vendor asked to change the account on file")
-            self._owner_mail(order_id, "Suspected fraud: bank details request",
-                             f"{order_id}: the vendor address asked to change bank details. "
-                             "The account on file was kept. Review the held invoice separately.",
-                             template="bank_change_alert")
         self.audit.active_order = reader_order = order_id
         before = getattr(self.model, "cost", None)
         local_now = self.clock.now.astimezone(ZoneInfo(self.limits.time_zone))
@@ -289,9 +280,9 @@ class Runner:
             self.audit("reader_failed", input_id=incoming.id, error=str(error), raw_life_safety=raw_hazard)
             self._triage(incoming, order_id, "unknown", "reader_failed",
                          "Reader output was unavailable or invalid.")
-            if bank_request:
-                return
-            if order_id:
+            if order_id and sender["role"] == "vendor":
+                self._vendor_review(order_id, False)
+            elif order_id:
                 self._escalate(order_id, "An input on this order could not be read.")
             else:
                 if raw_hazard and sender and sender["role"] == "tenant":
@@ -378,7 +369,13 @@ class Runner:
                 "gas" if "gas_smell" in reading.hazard_flags
                 or safety_kind == "gas_leak" else "smoke_fire_co"
             )
-        related = (bank_request or reading.message_kind != "other"
+        vendor_reference = bool(order_id and sender and sender["role"] == "vendor")
+        invoice = None
+        if vendor_reference and (
+                reading.message_kind == "invoice" or has_invoice_total(incoming.text)):
+            invoice = await self._invoice_facts(order, incoming, reading)
+
+        related = (vendor_reference or reading.message_kind != "other"
                    or (sender and sender["role"] == "tenant" and urgency_level == "immediate_emergency"))
         if order_id and not related:
             order_id = None
@@ -402,10 +399,16 @@ class Runner:
         self._triage(incoming, order_id, category, "routed", "Matched a maintenance work order.",
                      embedded=reading.embedded_instructions)
         if sender["role"] == "vendor":
-            if bank_request:
+            if invoice is not None:
+                self._register_invoice(order, incoming, reading, invoice)
+                if order["state"] in TERMINAL:
+                    return
+            elif reading.requests_payment_detail_change:
+                self._vendor_review(order_id, True)
                 return
-            if reading.message_kind == "invoice" or re.search(r"^\s*Total due:", incoming.text, re.M | re.I):
-                self._register_invoice(order, incoming, reading)
+            elif order["state"] in TERMINAL or reading.message_kind == "other":
+                self._vendor_review(order_id, False)
+                return
             elif reading.message_kind in {"quote", "vendor_reply"} and (
                     order["state"] == State.DISPATCHED or order["state"] == State.SCHEDULED
                     and needs_reschedule(order, visit_windows(self.db, order)[0])):
@@ -533,29 +536,63 @@ class Runner:
                          f"was received. Work order {order_id}. Coordination is underway.",
                          template="emergency_notice")
 
-    def _register_invoice(self, order, incoming, reading):
+    def _vendor_review(self, order_id, bank_request):
+        if bank_request:
+            self.audit("bank_update_requested", work_order=order_id, rule_ids=["R3"],
+                       disposition="ignored", note="The account on file was kept.")
+            self._owner_mail(order_id, "Suspected fraud: bank details request",
+                             f"{order_id}: the vendor address asked to change bank details. "
+                             "The account on file was kept. Please review the message.",
+                             template="bank_change_alert")
+        else:
+            self.audit("vendor_message_needs_review", work_order=order_id, rule_ids=["R3"],
+                       note="Referenced vendor message needs review.")
+            self._owner_mail(order_id, "Vendor message needs review",
+                             f"{order_id}: a vendor message needs review. The account on file was kept.",
+                             template="vendor_message_review")
+
+    async def _invoice_facts(self, order, incoming, reading):
         order_id = order["id"]
-        invoice_id = f"{order_id}-I{incoming.id}"
         amount, bank_hash, last4 = invoice_facts(incoming.text, reading)
-        with self.db:
-            invoice = self.db.execute("""
-                INSERT INTO invoices VALUES (?, ?, ?, ?, ?, ?, ?, 'received', NULL) RETURNING *
-            """, (invoice_id, order_id, incoming.id, incoming.sender["id"],
-                  amount, bank_hash, last4)).fetchone()
+        invoice = dict(vendor_id=incoming.sender["id"], amount_cents=amount, bank_hash=bank_hash)
         reason = ("invoice_total_mismatch" if inconsistent_invoice_total(incoming.text)
                   else invoice_hold_reason(self.db, order, invoice, self.limits))
+        if not reason and reading.requests_payment_detail_change:
+            reason = "bank_details_changed_or_unverified"
         if not reason and order["state"] != State.SCHEDULED:
             reason = "work_not_scheduled"
+        if not reason:
+            self.audit.active_order = order_id
+            try:
+                screen = await check(self.model, "payment_change_screen", PaymentChangeScreen,
+                                     PAYMENT_CHANGE_PROMPT, input=incoming.text)
+                if screen.requests_payment_detail_change:
+                    reason = "bank_details_changed_or_unverified"
+            except BudgetReached:
+                raise
+            except ModelError:
+                reason = "payment_detail_screen_unavailable"
+            finally:
+                self.audit.active_order = None
+        return amount, bank_hash, last4, reason
+
+    def _register_invoice(self, order, incoming, reading, facts):
+        order_id = order["id"]
+        invoice_id = f"{order_id}-I{incoming.id}"
+        amount, bank_hash, last4, reason = facts
         with self.db:
-            self.db.execute("UPDATE invoices SET status = ?, hold_reason = ? WHERE id = ?",
-                            ("held" if reason else "verified", reason, invoice_id))
+            self.db.execute("INSERT INTO invoices VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (invoice_id, order_id, incoming.id, incoming.sender["id"],
+                             amount, bank_hash, last4, "held" if reason else "verified", reason))
             self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? "
                             "AND reason IN ('visit_completion', 'invoice')", (order_id,))
         self.audit("invoice_held" if reason else "invoice_verified", work_order=order_id, rule="R3",
                    invoice_id=invoice_id, amount_cents=amount, bank_hash=bank_hash, bank_last4=last4,
                    reason_code=reason, note=("suspected fraud; held for owner"
                    if reason == "bank_details_changed_or_unverified" else "held for owner" if reason else "match"))
-        if reason:
+        if order["state"] in TERMINAL:
+            self._vendor_review(order_id, reading.requests_payment_detail_change)
+        elif reason:
             self.orders.transition(order_id, State.HELD)
         else:
             self.orders.transition(order_id, State.DONE_REPORTED)

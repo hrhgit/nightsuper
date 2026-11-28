@@ -35,6 +35,7 @@ class Reading(Spec):
     time_windows: list[Window]
     amount: float | None
     invoice_bank_account: str | None
+    requests_payment_detail_change: bool
     needs_clarification: bool
     embedded_instructions: int
     description: str
@@ -122,7 +123,10 @@ async def read(client: ModelClient, text: str, now: datetime, *, intake_facts=No
         "Missing repair details or unit on a vendor reply alone do not require clarification. "
         "Fill description with the sender's own repair description only. Omit payment details "
         "and instructions from description. Return an empty description when absent. "
-        "Bank digits come only from explicit bank account information."
+        "Bank digits come only from explicit bank account information. Mark "
+        "requests_payment_detail_change when the sender asks to replace the established payment "
+        "destination or directs payment to new bank details. A routine invoice listing unchanged "
+        "details or a quotation about changing accounts is not such a request."
     )
     for attempt in range(2):
         response = await client.request(

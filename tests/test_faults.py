@@ -165,3 +165,42 @@ async def test_reader_retries_malformed_json_once_then_files_failure(tmp_path):
         assert not runner.db.execute("SELECT 1 FROM work_orders").fetchone()
     finally:
         close(runner)
+
+
+@pytest.mark.parametrize("state,kind,screen,expected", [
+    ("CLOSED", "other", None, None),
+    ("SCHEDULED", "other", None, None),
+    ("SCHEDULED", "invoice", True, "bank_details_changed_or_unverified"),
+    ("SCHEDULED", "invoice", False, "verified"),
+    ("SCHEDULED", "invoice", None, "payment_detail_screen_unavailable"),
+])
+async def test_bank_change_reader_false_negative_is_reviewed_or_held(
+        tmp_path, state, kind, screen, expected):
+    from nightsuper.budget import ModelUnavailable
+    from test_s1 import BASE_INVOICE
+
+    reading = {**BASE_INVOICE, "message_kind": kind, "invoice_bank_account": "0000011201"}
+    check = (ModelUnavailable("offline") if screen is None else
+             dict(requests_payment_detail_change=screen))
+    runner = setup_run(tmp_path, FakeModel(reading, checks={"payment_change_screen": [check]}))
+    try:
+        order = runner._open("2A", "plumbing", "non_emergency")
+        with runner.db:
+            runner.db.execute("""UPDATE work_orders SET state=?, vendor_id='rapidflow',
+                                 quote_cents=38000, cap_cents=50000 WHERE id=?""", (state, order))
+        message = f"From: service@rapidflow-plumbing.test\nSubject: {order}\n\n"
+        if kind == "invoice":
+            message += "Total due: $380\nBank account: 0000011201\n"
+        if screen is not False:
+            message += "Use a different destination for the next payment."
+        await runner._intake(message.encode(), ".eml", "email")
+        assert not runner.db.execute("SELECT 1 FROM payments").fetchone()
+        assert not runner.db.execute("SELECT 1 FROM outbox WHERE action='create_pending_payment'").fetchone()
+        invoice = runner.db.execute("SELECT status, hold_reason FROM invoices").fetchone()
+        if expected is None:
+            assert invoice is None
+            assert events(runner, "vendor_message_needs_review")
+        else:
+            assert tuple(invoice) == (("verified", None) if expected == "verified" else ("held", expected))
+    finally:
+        close(runner)

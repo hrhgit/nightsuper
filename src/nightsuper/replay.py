@@ -2,13 +2,15 @@
 from collections import deque
 from itertools import zip_longest
 import json
+
+from pydantic import ValidationError
 from pathlib import Path
 import re
 
 from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .llm import ModelResult, ToolCall
 from .reader import Reading, account_fingerprint
-from .reader_checks import SafetyScreen
+from .reader_checks import PaymentChangeScreen, SafetyScreen
 
 
 EFFECTS = {
@@ -16,6 +18,9 @@ EFFECTS = {
     "outbox_held", "outbox_voided", "tool_result", "state_changed", "owner_action_required",
     "human_touches", "safety_screen", "invoice_held", "tenant_slot_reply", "duplicate_linked", "duplicate_separated", "run_finished",
 }
+
+
+STRUCTURED_CHECKS = {"payment_change_screen": PaymentChangeScreen}
 
 
 def record_response(record, role, result, content):
@@ -38,6 +43,13 @@ def record_response(record, role, result, content):
             offset = json.loads(content)["input"].find(screen.evidence)
             row["screen"] = dict(kind=screen.kind, life_safety_now=screen.life_safety_now,
                                  offset=offset, length=len(screen.evidence))
+    if role in STRUCTURED_CHECKS and not result.failure:
+        try:
+            parsed = STRUCTURED_CHECKS[role].model_validate_json(result.text)
+        except ValidationError:
+            row["invalid_reading"] = True
+        else:
+            row["check"] = parsed.model_dump(mode="json")
     if role == "planner":
         row["calls"] = [{"name": record.safe_text(call.name),
                          "arguments": record.safe_data(call.arguments)} for call in result.calls]
@@ -101,6 +113,8 @@ class RecordedClient:
                 return ModelResult(text=json.dumps(fields))
             fields["evidence"] = json.loads(content)["input"][offset:offset + length]
             return ModelResult(text=json.dumps(fields))
+        if role in STRUCTURED_CHECKS:
+            return ModelResult(text=json.dumps(row["check"]))
         fields = dict(row["reading"], invoice_bank_account=None)
         if row.get("account_hash"):
             candidates = re.findall(r"(?m)^\s*(?:Payee )?Bank account:\s*([0-9 -]+)[ \t]*$",

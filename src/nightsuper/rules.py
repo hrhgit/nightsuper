@@ -12,12 +12,6 @@ EMERGENCY = {
     "active_water", "no_heat", "no_power", "locked_out", "structural_failure",
     "burn_risk", "fall_risk", "fire_protection_out", "no_water", "no_sanitation",
 }
-BANK_UPDATE_REQUEST = re.compile(
-    r"\b(?:update|change)\s+(?:our|the|my)\s+(?:payee\s+|bank\s+)?(?:account|bank details)\b",
-    re.I,
-)
-
-
 def urgency(reading: Reading, *, screened=False) -> str:
     tags = {reading.issue_category, *reading.hazard_flags}
     if tags & IMMEDIATE or screened:
@@ -40,9 +34,8 @@ def matching_vendor_order(db: sqlite3.Connection, incoming: Intake) -> sqlite3.R
     reference = next(iter(references))
     return db.execute("""
         SELECT * FROM work_orders WHERE lower(id) = ? AND vendor_id = ?
-        AND (state NOT IN ('CLOSED', 'ESCALATED', 'STOPPED')
-             OR (? AND state IN ('CLOSED','ESCALATED')))
-    """, (reference, incoming.sender["id"], bool(BANK_UPDATE_REQUEST.search(incoming.text)))).fetchone()
+        AND state <> 'STOPPED'
+    """, (reference, incoming.sender["id"])).fetchone()
 
 
 def matching_tenant_order(db: sqlite3.Connection, incoming: Intake) -> sqlite3.Row | None:
@@ -63,6 +56,10 @@ def duplicate_order(db: sqlite3.Connection, unit: str, category: str,
         SELECT * FROM work_orders WHERE unit = ? AND category = ? AND opened_at >= ?
         AND state NOT IN ('CLOSED', 'ESCALATED', 'STOPPED') ORDER BY opened_at DESC LIMIT 1
     """, (unit, category, (now - timedelta(hours=2)).isoformat())).fetchone()
+
+
+def has_invoice_total(text: str) -> bool:
+    return bool(re.search(r"^\s*Total due:", text, re.M | re.I))
 
 
 def invoice_facts(text: str, reading: Reading) -> tuple[int | None, str | None, str | None]:
