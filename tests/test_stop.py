@@ -379,3 +379,21 @@ async def test_budget_exhaustion_keeps_realtime_stop_window(tmp_path, monkeypatc
         assert runner.clock.now < midnight + timedelta(minutes=1)
     finally:
         close(runner)
+
+
+@pytest.mark.parametrize("realtime", [False, True])
+def test_resume_clock_retains_live_time_or_restores_simulation(tmp_path, realtime):
+    from datetime import timedelta
+
+    runner = setup_run(tmp_path, SlowModel())
+    try:
+        stopped_at = runner.clock.now
+        start = stopped_at + timedelta(minutes=1)
+        runner.stop(None, [], 0)
+        saved = restore_runtime(runner.db)
+        runner.clock.now = start + timedelta(hours=1)
+        runner.realtime = realtime
+        runner.resume(saved)
+        assert (runner.clock.now > start) == realtime
+    finally:
+        close(runner)

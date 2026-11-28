@@ -276,7 +276,8 @@ class Runner:
 
     def resume(self, saved):
         self.resuming = True
-        self.clock.now = datetime.fromisoformat(saved["sim_time"])
+        if not self.realtime:
+            self.clock.now = datetime.fromisoformat(saved["sim_time"])
         self.script.restore(saved["script"])
         with self.db:
             orders = self.db.execute("SELECT * FROM paused_orders").fetchall()
