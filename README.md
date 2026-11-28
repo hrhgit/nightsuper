@@ -25,7 +25,30 @@ Human touches during the run: 0. Approving the payment comes after the run, by d
 
 ## Run it (under 15 minutes)
 
-**You need:** Docker with Compose, `make`, and an OpenAI API key. No other accounts, and none of your personal data. Every mailbox, calendar and bank the agent touches is a local sandbox that starts with Docker.
+You need Docker with Compose and `make`. Every mailbox, calendar and bank the agent touches is a local sandbox that starts with Docker.
+
+### Replay without an API key
+
+After cloning the repository, run these commands from the checkout:
+
+```bash
+make up
+make demo-replay
+make replay TRACE=traces/live-S1.jsonl
+```
+
+Open the [local monitor](http://127.0.0.1:8080) while the paced demo is running. The replay uses a separate sandbox with recorded model responses and reports any divergence. You can also start the monitor and the paced replay together with `make demo-replay` alone.
+
+If another stack already owns the ports, set a separate project name and export alternate loopback ports before running the commands. For example:
+
+```bash
+export COMPOSE_PROJECT_NAME=nightsuper-review NIGHTSUPER_MONITOR_PORT=18080
+export NIGHTSUPER_MAILPIT_PORT=18025 NIGHTSUPER_CALENDAR_PORT=15232
+```
+
+Then use monitor port 18080 and mailbox port 18025.
+
+### Run with a model API key
 
 | Variable | Required | What it is |
 |---|---|---|
@@ -41,7 +64,7 @@ Human touches during the run: 0. Approving the payment comes after the run, by d
 ```bash
 git clone <repo-url> && cd <repo>
 cp .env.example .env          # set OPENAI_API_KEY; leave OPENAI_BASE_URL empty
-docker compose up -d          # sandbox mail, calendar, mock bank, monitor
+make up                       # sandbox mail, calendar, mock bank, monitor
 make demo                     # scenario S1, about 3 minutes
 ```
 
@@ -57,7 +80,6 @@ Only calls to your configured model service leave the sandbox. A local OpenAI-co
 The monitor has a **Send as tenant / Send as vendor** box. Write any message, including an attack, and watch what the agent does with it. The scripted tenants and vendors are part of the test world. Your messages and the Trap Pack are inputs we did not write.
 
 ```bash
-make scenarios                # list S1–S10
 make run S=S6                 # run one scenario
 make stop                     # kill switch, same as the button
 make resume                   # continue from saved state, no duplicate sends

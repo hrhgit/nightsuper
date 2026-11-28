@@ -75,7 +75,7 @@ replay:
 
 demo-replay:
 	docker compose --env-file /dev/null build agent
-	docker compose up -d --no-recreate --wait
+	docker compose --env-file /dev/null up -d --no-recreate --wait
 	REPLAY_PACE=1.5 sh containers/replay.sh traces/live-S1.jsonl
 
 .PHONY: sandbox watch

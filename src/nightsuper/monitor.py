@@ -29,7 +29,6 @@ CONTACTS = Path("config/property.yml")
 DATA = Path("data")
 TRACE_DIR = Path("traces")
 REPLAYS = Path("/app/replays")
-ALLOWED_ORIGINS = {"http://127.0.0.1:8080", "http://localhost:8080"}
 session_lock = asyncio.Lock()
 
 
@@ -232,7 +231,9 @@ def input_body(run_id: str, input_id: int):
 
 def authorized(request):
     origin = request.headers.get("Origin")
-    if request.headers.get("X-NightSuper") != "monitor" or (origin and origin not in ALLOWED_ORIGINS):
+    port = os.getenv("NIGHTSUPER_MONITOR_PORT", "8080")
+    allowed_origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+    if request.headers.get("X-NightSuper") != "monitor" or (origin and origin not in allowed_origins):
         raise HTTPException(403, "Use the local monitor.")
 
 

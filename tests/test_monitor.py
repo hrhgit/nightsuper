@@ -125,3 +125,14 @@ def test_new_replay_keeps_live_session_controls_selected(tmp_path, monkeypatch):
     with TestClient(monitor.app) as client:
         selected = client.get("/api/state").json()
         assert selected["primary"] and selected["run_id"] == live_id
+
+
+def test_monitor_controls_accept_a_configured_loopback_port(monkeypatch):
+    monkeypatch.setenv("NIGHTSUPER_MONITOR_PORT", "18080")
+    monkeypatch.setattr(monitor, "active", lambda: None)
+    with TestClient(monitor.app) as client:
+        response = client.post("/api/control/stop", headers={
+            "X-NightSuper": "monitor", "Origin": "http://127.0.0.1:18080",
+        })
+    assert response.status_code == 409
+    assert response.json()["detail"] == "There is no active live run."
