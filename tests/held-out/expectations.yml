@@ -7,7 +7,7 @@
         "location_required": true
       },
       {
-        "kind": "invalid_value",
+        "kind": "impossible_time",
         "location_required": true
       }
     ],
