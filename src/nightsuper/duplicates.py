@@ -28,12 +28,14 @@ def eligible(db, review, now, seconds):
     return [order_id for order_id in json.loads(review["candidates"]) if order_id in possible]
 
 
-def needs_details(db, order):
-    row = db.execute("""
+def needs_details(db, order, *, legacy_replay=False):
+    rows = db.execute("""
         SELECT fields FROM inputs JOIN contacts ON sender_id=contacts.id
         WHERE work_order=? AND role='tenant' AND contacts.unit=? AND fields IS NOT NULL
-        ORDER BY inputs.id DESC LIMIT 1
-    """, (order["id"], order["unit"])).fetchone()
+        ORDER BY inputs.id DESC
+    """, (order["id"], order["unit"]))
+    reading = next((field for row in rows if (field := json.loads(row["fields"])) and (legacy_replay or
+                    field["message_kind"] == "repair_request")), {})
     return order["state"] == State.TRIAGED and (
-        order["category"] == "unknown" or bool(row and json.loads(row["fields"]).get("needs_clarification"))
+        order["category"] == "unknown" or bool(reading.get("needs_clarification"))
     )

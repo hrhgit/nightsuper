@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from nightsuper.planner import Proposal
+from nightsuper.actions import Proposal
 from nightsuper.policy import Limits, disclose, evaluate
 from nightsuper.storage import create_store
 

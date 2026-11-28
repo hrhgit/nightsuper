@@ -18,20 +18,24 @@ from .confirmation import confirms_reply, latest_request, linked_reply, message_
 from .duplicates import candidates as duplicate_candidates, needs_details
 from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
-from .orders import Orders, State, TERMINAL
+from .engine import Auto, Choose, Escalate, Wait, escalation, next_step, timer
+from .facts import resolve_facts
+from .legacy_replay import replay_legacy_proposals
+from .orders import EscalationReason, Orders, State, TERMINAL
 from .outbox import Outbound, Outbox
-from .planner import Proposal, plan
+from .actions import Proposal
+from .planner import plan
 from .policy import disclose, evaluate, invoice_hold_reason, quiet_release, system_mail_release
-from .reader import cents, read
+from .reader import Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
 from .rules import (
-    duplicate_order, has_invoice_total, inconsistent_invoice_total, invoice_unit_mismatch,
+    duplicate_order, invoice_unit_mismatch, has_invoice_total, inconsistent_invoice_total,
     invoice_facts,
     matching_tenant_order, matching_vendor_order, urgency, winter_heat_loss,
 )
 from .simulation import deliver
 from .storage import save_runtime
-from .workflow import (Workflow, needs_reschedule, outbounds, owned_event_uid, tenant_availability,
+from .workflow import (contains, needs_reschedule, outbounds, owned_event_uid, tenant_availability,
                        visit_windows)
 from .world import Property, Script, SimClock, read_yaml
 
@@ -52,7 +56,6 @@ class Runner:
         self.audit, self.limits, self.drop, self.raw = audit, limits, drop, raw
         self.orders = Orders(db, audit)
         self.outbox = Outbox(db, hold_seconds, audit)
-        self.workflow = Workflow(self.orders, property_, limits, calendar, hold_seconds)
         self.safety_texts = read_yaml(Path("config/safety_texts.yml"))
         self.owner = next(contact for contact in property_.contacts if contact.role == "owner")
         self.dirty = {}
@@ -104,7 +107,7 @@ class Runner:
                 order = self.orders.get(item.work_order)
                 if result is None:
                     if item.action != "system_mail" and order["state"] not in TERMINAL:
-                        self._escalate(item.work_order, f"Tool failed: {item.action}")
+                        self._escalate(item.work_order, EscalationReason.TOOL_FAILED, f"Tool failed: {item.action}")
                 elif item.action != "system_mail":
                     self.dirty[item.work_order] = None
 
@@ -290,7 +293,7 @@ class Runner:
             if order_id and sender["role"] == "vendor":
                 self._vendor_review(order_id, False)
             elif order_id:
-                self._escalate(order_id, "An input on this order could not be read.")
+                self._escalate(order_id, EscalationReason.UNREADABLE_INPUT, "An input on this order could not be read.")
             else:
                 if raw_hazard and sender and sender["role"] == "tenant":
                     safety = self.safety_texts["gas" if safety_kind == "gas_leak" else "smoke_fire_co"]
@@ -305,7 +308,7 @@ class Runner:
 
         fields = reading.safe_fields(incoming.id)
         fields["sender_id"] = sender["id"] if sender else None
-        if sender and sender["role"] == "vendor" and reading.unit and not re.search(
+        if self.legacy_replay and sender and sender["role"] == "vendor" and reading.unit and not re.search(
                 rf"\b(?:unit|apt\.?)\s*#?\s*{re.escape(reading.unit)}\b", incoming.text, re.I):
             fields["unit"] = None
         if sender and sender["role"] == "tenant" and reading.time_windows:
@@ -351,7 +354,10 @@ class Runner:
                     order = candidates[0]
             if order:
                 order_id = order["id"]
-                if category != "unknown" and not reading.needs_clarification and needs_details(self.db, order):
+                if (category != "unknown"
+                        and (self.legacy_replay or reading.message_kind == "repair_request")
+                        and not fields["needs_clarification"]
+                        and needs_details(self.db, order, legacy_replay=self.legacy_replay)):
                     with self.db:
                         self.db.execute("UPDATE work_orders SET category=? WHERE id=?", (category, order_id))
                         self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason='tenant_response'",
@@ -423,7 +429,16 @@ class Runner:
                                     (cents(reading.amount), order_id))
                     self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? "
                                     "AND reason='vendor_response'", (order_id,))
-        elif sender["role"] == "tenant" and reading.message_kind == "availability":
+        elif (sender["role"] == "tenant" and (reading.message_kind == "availability" or
+                   reading.message_kind == "slot_reply" and reading.time_windows)
+              and (self.legacy_replay or not needs_details(self.db, self.orders.get(order_id)))):
+            if not self.legacy_replay and reading.time_windows:
+                booked_for, _ = visit_windows(self.db, self.orders.get(order_id))
+                current_basis, _, _ = tenant_availability(self.db, self.orders.get(order_id))
+                if current_basis == incoming.id:
+                    self._void_queued(order_id, {"book_visit": lambda payload:
+                                      not contains(booked_for, Window.model_validate(payload["slot"])),
+                                      "message": lambda payload: payload["template"] == "confirm_slot"})
             with self.db:
                 self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND reason IN "
                                 "('tenant_response','visit_completion','invoice')", (order_id,))
@@ -602,6 +617,9 @@ class Runner:
                              amount, bank_hash, last4, "held" if reason else "verified", reason))
             self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? "
                             "AND reason IN ('visit_completion', 'invoice')", (order_id,))
+        if not self.legacy_replay:
+            self.audit("workflow_step", work_order=order_id, mode="Auto", action="verify_invoice",
+                       arguments={"invoice_id": invoice_id})
         self.audit("invoice_held" if reason else "invoice_verified", work_order=order_id, rule="R3",
                    invoice_id=invoice_id, amount_cents=amount, bank_hash=bank_hash, bank_last4=last4,
                    reason_code=reason, note=("suspected fraud; held for owner"
@@ -609,6 +627,8 @@ class Runner:
         if order["state"] in TERMINAL:
             self._vendor_review(order_id, reading.requests_payment_detail_change)
         elif reason:
+            if not self.legacy_replay:
+                self._void_queued(order_id, {"create_pending_payment": lambda _: True})
             self.orders.transition(order_id, State.HELD)
         else:
             self.orders.transition(order_id, State.DONE_REPORTED)
@@ -619,67 +639,123 @@ class Runner:
             return
         self.audit.active_order = order_id
         try:
-            await self._proposal_loop(order_id)
+            if self.legacy_replay:
+                await replay_legacy_proposals(self, order_id)
+            else:
+                await self._advance_workflow(order_id)
         finally:
             self.audit.active_order = None
 
-    async def _proposal_loop(self, order_id):
-        denial = None
-        remaining = self.limits.planner_calls_per_change
+    async def _advance_workflow(self, order_id):
+        order = self.orders.get(order_id)
+        facts = resolve_facts(self.db, order, self.clock.now, limits=self.limits,
+                              calendar=self.calendar, hold=self.outbox.hold)
+        step = next_step(facts, State(order["state"]), self.clock.now)
+        if isinstance(step, Wait):
+            self.audit("workflow_step", mode="Wait", reason=step.reason, until=step.until.isoformat())
+            self._wait_for(order, facts, step)
+        elif isinstance(step, Auto):
+            self.audit("workflow_step", mode="Auto", action=step.action.name,
+                       arguments=step.action.arguments)
+            self._apply_step(order, step.action)
+        elif isinstance(step, Escalate):
+            self._apply_step(order, escalation(facts, step.reason_code))
+        elif isinstance(step, Choose):
+            await self._choose_step(order, facts, step)
 
-        def planner_call():
-            nonlocal remaining
-            if remaining == 0:
-                raise ModelError("The planner reached its call limit for this change.")
-            remaining -= 1
-
-        while True:
-            order = self.orders.get(order_id)
-            snapshot = self.workflow.snapshot(order, self.clock.now, denial=denial)
-            try:
-                proposal = await plan(self.model, snapshot, before_call=planner_call)
-            except BudgetReached:
-                raise
-            except ModelError as error:
-                self.audit("planner_failed", error=str(error))
-                self._escalate(order_id, str(error))
-                return
-            verdict = evaluate(self.db, order, proposal, self.limits, now=self.clock.now,
-                               calendar=self.calendar, hold=self.outbox.hold)
-            action = verdict.action
-            reason = self.audit.safe_text(str(proposal.arguments.get("reason", "")).split("\n", 1)[0])
-            arguments = {key: value for key, value in proposal.arguments.items() if key != "reason"}
-            arguments = self.audit.safe_data(arguments)
-            self.audit("planner_proposal", action=self.audit.safe_text(proposal.name), reason=reason,
-                       arguments=arguments)
-            denial = (dict(rule_id=verdict.deny, explanation=verdict.explanation)
-                      if verdict.deny else None)
-            self.audit("policy_verdict", allowed=denial is None, rule_ids=verdict.rules,
-                       denial=verdict.deny, explanation=verdict.explanation)
-            if denial:
-                with self.db:
-                    count = self.db.execute("""
-                        UPDATE work_orders SET denials = denials + 1 WHERE id=? RETURNING denials
-                    """, (order_id,)).fetchone()[0]
-                if count >= 2:
-                    self._escalate(order_id, f"Policy denied two consecutive actions ({verdict.deny}).")
-                    return
-                continue
-
-            with self.db:
-                self.db.execute("UPDATE work_orders SET denials=0 WHERE id=?", (order_id,))
-            arguments = action.model_dump(mode="json", exclude={"reason", "work_order"})
-            if proposal.name == "set_timer":
-                self.orders.timer(order_id, action.timer_reason,
-                                  self.clock.now + timedelta(seconds=action.delay_seconds))
-            elif proposal.name == "resolve_duplicate":
-                self._resolve_duplicate(order_id, action)
-            elif proposal.name == "escalate_to_owner":
-                self._escalate(order_id, action.reason_code)
-            else:
-                self.outbox.queue(self.clock.now, order_id, proposal.name, arguments,
-                                  release_at=verdict.release_at)
+    def _wait_for(self, order, facts, wait):
+        if wait.reason == "outbox_release":
             return
+        proposal = timer(facts, wait, self.clock.now)
+        expected = self.clock.now + timedelta(seconds=proposal.arguments["delay_seconds"])
+        pending = self.db.execute(
+            "SELECT count(*) FROM timers WHERE work_order=? AND NOT fired", (facts.id,)
+        ).fetchone()[0]
+        if pending == 1 and facts.pending_timers.get(wait.reason) == expected:
+            return
+        with self.db:
+            self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? AND NOT fired", (facts.id,))
+        self._apply_step(order, proposal)
+
+    def _evaluate(self, order, proposal):
+        return evaluate(self.db, order, proposal, self.limits, now=self.clock.now,
+                        calendar=self.calendar, hold=self.outbox.hold)
+
+    async def _choose_step(self, order, facts, step):
+        allowed = tuple(option for option in step.options if not self._evaluate(order, option.action).deny)
+        public = [option.public() for option in allowed]
+        if not any(option.action.name == "escalate_to_owner" for option in allowed):
+            self.audit("workflow_step", mode="Choose", options=public, choice=None)
+            self._engine_mismatch(order["id"], "escalate_to_owner", "owner_option_unavailable")
+            return
+        if len(allowed) == 1:
+            self._apply_step(order, allowed[0].action)
+            return
+        if len(allowed) == 2 and step.purpose in {"book_visit", "confirm_slot", "propose_times"}:
+            move = next(option.action for option in allowed if option.action.name != "escalate_to_owner")
+            self.audit("workflow_step", mode="Auto", action=move.name, arguments=move.arguments)
+            self._apply_step(order, move)
+            return
+        try:
+            decision = await plan(self.model, dict(facts=facts.choice_context(step.purpose, step.fallback),
+                                                  options=public, handles=facts.handles,
+                                                  purpose=step.purpose))
+        except BudgetReached:
+            self.audit("workflow_step", mode="Choose", options=public, choice=None)
+            raise
+        except ModelError as error:
+            self.audit("workflow_step", mode="Choose", options=public, choice=None)
+            self.audit("planner_failed", error=str(error))
+            self._escalate(order["id"], EscalationReason.PLANNER_FAILED, str(error))
+            return
+        self.audit("workflow_step", mode="Choose", options=public, choice=decision.option_id)
+        choice = next(option for option in allowed if option.option_id == decision.option_id)
+        args = dict(choice.action.arguments, reason=decision.reason)
+        if choice.update:
+            args.update(body=decision.body, handles=list(decision.handles))
+        proposal = Proposal(choice.action.name, args)
+        self.audit("planner_proposal", action=proposal.name, option_id=choice.option_id,
+                   reason=self.audit.safe_text(decision.reason.split("\n", 1)[0]),
+                   arguments=self.audit.safe_data({key: value for key, value in args.items() if key != "reason"}))
+        self._apply_step(order, proposal)
+
+    def _engine_mismatch(self, order_id, action, denial):
+        self.audit("engine_policy_mismatch", work_order=order_id, action=action, denial=denial)
+        self._escalate(order_id, EscalationReason.POLICY_BLOCKED, f"{action}: {denial}")
+
+    def _apply_step(self, order, proposal):
+        order_id = order["id"]
+        verdict = self._evaluate(order, proposal)
+        action = verdict.action
+        self.audit("policy_verdict", allowed=verdict.deny is None, rule_ids=verdict.rules,
+                   denial=verdict.deny, explanation=verdict.explanation)
+        if verdict.deny:
+            self._engine_mismatch(order_id, proposal.name, verdict.deny)
+        elif proposal.name == "set_timer":
+            self.orders.timer(order_id, action.timer_reason,
+                              self.clock.now + timedelta(seconds=action.delay_seconds))
+        elif proposal.name == "resolve_duplicate":
+            self._resolve_duplicate(order_id, action)
+            self.dirty[order_id] = None
+        elif proposal.name == "escalate_to_owner":
+            self._escalate(order_id, action.reason_code)
+        else:
+            arguments = action.model_dump(mode="json", exclude={"reason", "work_order"})
+            self.outbox.queue(self.clock.now, order_id, proposal.name, arguments,
+                              release_at=verdict.release_at)
+            if arguments.get("template") == "acknowledgement":
+                self.dirty[order_id] = None
+
+    def _void_queued(self, order_id, checks):
+        cancelled = []
+        with self.db:
+            for item in outbounds(self.db, order_id, ("queued",)):
+                check = checks.get(item["action"])
+                if check and check(item["payload"]):
+                    self.db.execute("UPDATE outbox SET status='voided' WHERE id=?", (item["id"],))
+                    cancelled.append(item["id"])
+        for key in cancelled:
+            self.audit("outbox_voided", work_order=order_id, idempotency_key=key)
 
     def _owner_mail(self, order_id, subject, body, *, template="owner_review"):
         release = self.clock.now + self.outbox.hold
@@ -695,10 +771,17 @@ class Runner:
                           dict(recipient_id=self.owner.id, template=template, subject=subject, text=body),
                           release_at=release, hold_rule="R4")
 
-    def _escalate(self, order_id, reason):
+    def _escalate(self, order_id, reason, detail=None):
+        if self.legacy_replay:
+            reason = detail or reason
+            detail = None
+        else:
+            reason = EscalationReason(reason)
+            self.audit("workflow_step", work_order=order_id, mode="Escalate", reason_code=reason)
+        detail = self.audit.safe_text(detail) if detail else None
         self.orders.transition(order_id, State.ESCALATED)
         self.audit("owner_action_required", work_order=order_id, action="escalation",
-                   reason_code=reason)
+                   reason_code=reason, **({"detail": detail} if detail else {}))
         order = self.orders.get(order_id)
         self._owner_mail(order_id, "Maintenance needs your review",
                          f"{order_id} requires your review. {reason}\n\n{self._summary(order)}")
@@ -718,9 +801,9 @@ class Runner:
                                      (order_id, order_id)).fetchall()
         for order in candidates:
             if order["state"] not in TERMINAL:
-                self._escalate(order["id"], str(error))
+                self._escalate(order["id"], EscalationReason.BUDGET_EXHAUSTED, str(error))
         if not candidates:
-            self._owner_mail(None, "Maintenance intake stopped", str(error))
+            self._owner_mail(None, "Maintenance intake stopped", self.audit.safe_text(str(error)))
         self.audit("budget_reached", work_order=order_id, rule_ids=["R7"],
                    scope="order" if order_id else "run", note=str(error))
 
@@ -747,7 +830,8 @@ class Runner:
         if name not in {"message", "create_pending_payment"}:
             args["work_order"] = order_id
         verdict = evaluate(self.db, order, Proposal(name, args), self.limits,
-                           now=self.clock.now, calendar=self.calendar, releasing_id=item.id)
+                           now=self.clock.now, calendar=self.calendar, releasing_id=item.id,
+                           legacy_replay=self.legacy_replay)
         if verdict.deny:
             self.audit("release_denied", work_order=order_id, rule_ids=verdict.rules,
                        denial=verdict.deny, explanation=verdict.explanation)

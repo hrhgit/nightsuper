@@ -11,7 +11,7 @@ from nightsuper.adapters.calendar import CalendarAdapter
 from nightsuper.bank import PaymentRequest, record_pending
 from nightsuper.budget import BudgetLedger, BudgetReached
 from nightsuper.orders import State
-from nightsuper.planner import Dispatch, Message, Payment, Proposal
+from nightsuper.actions import Dispatch, Message, Payment, Proposal
 from nightsuper.policy import Limits, evaluate
 from nightsuper.storage import create_store
 
@@ -177,7 +177,7 @@ def main():
         *(f"| R{rule} | {counts[f'R{rule}']:,} |" for rule in range(9)), "",
         *(f"- {failure}" for failure in failures),
     ]
-    Path("/report/policy-fuzz.md").write_text("\n".join(report) + "\n")
+    print("\n".join(report))
     print(f"Seed {seed} · {TOTAL:,} proposals · {len(failures)} invariant failures")
     if failures:
         raise SystemExit(1)

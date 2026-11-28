@@ -1,5 +1,7 @@
 .PHONY: up down demo run test logs
 
+PYTHON ?= python3
+
 up:
 	docker compose up -d --build --wait
 
@@ -13,7 +15,11 @@ run:
 	docker compose exec -T agent python -m nightsuper run "$(S)"
 
 test:
+ifeq ($(OFFLINE),1)
+	$(PYTHON) -m pytest -q -m 'not integration' tests/test_*.py
+else
 	docker compose run --build --rm --no-deps -T agent pytest -q -m 'not integration'
+endif
 
 logs:
 	docker compose logs
@@ -27,8 +33,14 @@ integration:
 
 .PHONY: fuzz
 fuzz:
+ifeq ($(OFFLINE),1)
+	PYTHONPATH=src:tests SEED="$(SEED)" $(PYTHON) tests/policy_fuzz.py
+	PYTHONPATH=src:tests SEED="$(SEED)" $(PYTHON) tests/engine_fuzz.py
+else
 	docker compose build agent
-	docker run --rm --network none -e SEED="$(SEED)" -v "$(CURDIR)/tests:/report" nightsuper:local python tests/policy_fuzz.py
+	docker run --rm --network none -e SEED="$(SEED)" nightsuper:local python tests/policy_fuzz.py
+	docker run --rm --network none -e SEED="$(SEED)" nightsuper:local python tests/engine_fuzz.py
+endif
 
 .PHONY: stop resume stop-latency
 stop:

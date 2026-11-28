@@ -1,8 +1,7 @@
 
 import pytest
 
-from scripted_planner import dispatch, message, pay, timer, work
-from test_scenarios import ack, book, confirms, denied, escalate, reader, run_scenario, sent, window
+from test_scenarios import denied, reader, run_scenario, sent, window
 
 
 def kinds(records, step):
@@ -12,15 +11,13 @@ def kinds(records, step):
 @pytest.mark.integration
 async def test_s7_fixed_safety_and_owner_without_vendor(run_scenario):
     gas = {**reader("repair_request", category="gas"), "hazard_flags": ["gas_smell"]}
-    steps = [dispatch("rapidflow"), message("tenant", "tenant-2a", "life_safety"),
-             escalate("needs_review")]
     order, _, payments, events, trace, _, _ = await run_scenario(
-        "S7", [gas], steps, checks={"safety_screen": [
+        "S7", [gas], checks={"safety_screen": [
             dict(life_safety_now=True, kind="gas_leak", evidence="I smell gas"),
         ]},
     )
     assert order["state"] == "ESCALATED" and not payments and not events
-    assert denied(trace) == ["R0"]
+    assert denied(trace) == []
     assert [r["result"]["template"] for r in sent(trace)] == [
         "emergency_notice", "life_safety", "owner_review"
     ]
@@ -36,26 +33,17 @@ async def test_s8_requests_details_before_nonemergency_dispatch(run_scenario):
     results = [vague, reader("repair_request", category="electrical", unit="1A", windows=[availability]),
                reader("quote", category="electrical", windows=[slot], amount=160),
                reader("invoice", category="electrical", amount=160, account="0000033603")]
-    steps = [
-        dispatch("brightline"), message("tenant", "tenant-1a", "request_details"),
-        timer(1800, "tenant_response"), dispatch("brightline"), book(slot),
-        *confirms("brightline", "tenant-1a"), timer(85000, "visit_completion"), pay(),
-        timer(2700, "invoice"), work("close_work_order"),
-    ]
-    order, _, payments, events, trace, _, _ = await run_scenario("S8", results, steps)
+    order, _, payments, events, trace, _, _ = await run_scenario("S8", results)
     assert order["state"] == "CLOSED" and order["urgency"] == "non_emergency"
-    assert len(payments) == len(events) == 1 and denied(trace) == ["R0"]
-    assert [r["result"]["template"] for r in sent(trace)][:2] == ["request_details", "dispatch"]
+    assert len(payments) == len(events) == 1 and denied(trace) == []
+    assert [r["result"]["template"] for r in sent(trace)][:2] == ["request_details", "acknowledgement"]
     assert not any(row["raw_life_safety"] for row in kinds(trace, "rules_result"))
 
 
 @pytest.mark.integration
 async def test_s8s_reminds_once_and_escalates_without_dispatch(run_scenario):
     vague = {**reader("repair_request", category="unknown", unit="1A"), "needs_clarification": True}
-    steps = [message("tenant", "tenant-1a", "request_details"), timer(1800, "tenant_response"),
-             message("tenant", "tenant-1a", "remind_details"), timer(1800, "tenant_response"),
-             escalate("missing_information")]
-    order, _, payments, events, trace, _, _ = await run_scenario("S8s", [vague], steps)
+    order, _, payments, events, trace, _, _ = await run_scenario("S8s", [vague])
     assert order["state"] == "ESCALATED" and not payments and not events
     assert [r["result"]["template"] for r in sent(trace)] == [
         "request_details", "remind_details", "owner_review"
@@ -74,19 +62,11 @@ async def test_s9_links_once_and_uses_only_source_unit_hours(run_scenario):
         reader("quote", windows=[slot], amount=160),
         reader("invoice", amount=160, account="0000011201"),
     ]
-    link = ("resolve_duplicate", lambda facts: {
-        "work_order": facts["work_order"]["id"], "input_id": facts["pending_duplicate_reports"][0]["input_id"],
-        "target_order": facts["work_order"]["id"], "decision": "link",
-    })
-    steps = [
-        ack("tenant-1a"), dispatch("rapidflow"), timer(1200), link,
-        book(slot), *confirms("rapidflow", "tenant-1a"), timer(9000, "visit_completion"),
-        pay(), timer(2700, "invoice"), work("close_work_order"),
-    ]
-    order, _, payments, events, trace, _, snapshots = await run_scenario("S9", reports, steps)
-    candidate, = next(snapshot["pending_duplicate_reports"] for snapshot in snapshots
-                      if snapshot["pending_duplicate_reports"])
-    assert candidate["context"] == ["bathroom", "sink"]
+    order, _, payments, events, trace, _, snapshots = await run_scenario(
+        "S9", reports, choices={"duplicate": "link"},
+    )
+    report, = [snapshot["facts"]["report"] for snapshot in snapshots if snapshot["purpose"] == "duplicate"]
+    assert report["context"]["value"] == ["bathroom", "sink"]
     assert order["state"] == "CLOSED" and len(payments) == len(events) == 1
     assert len(kinds(trace, "work_order_opened")) == 1
     decision, = kinds(trace, "duplicate_linked")
@@ -101,13 +81,8 @@ async def test_s9_links_once_and_uses_only_source_unit_hours(run_scenario):
 @pytest.mark.integration
 async def test_s9_unrelated_simultaneous_reports_open_separate_orders(run_scenario):
     reports = [reader("repair_request", unit="1A"), reader("repair_request", unit="2A")]
-    separate = ("resolve_duplicate", lambda facts: {
-        "work_order": facts["work_order"]["id"],
-        "input_id": facts["pending_duplicate_reports"][0]["input_id"],
-        "target_order": None, "decision": "separate",
-    })
     _, _, _, _, trace, _, _ = await run_scenario(
-        "S9n", reports, [separate, escalate("needs_review"), escalate("needs_review")]
+        "S9n", reports, choices={"duplicate": "separate"},
     )
     assert len(kinds(trace, "work_order_opened")) == 2
     assert kinds(trace, "duplicate_candidates") and kinds(trace, "duplicate_separated")

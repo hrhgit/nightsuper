@@ -66,7 +66,6 @@ async def test_vendor_reply_carrying_windows(make_runner):
     assert stored["message_kind"] == "vendor_reply" and stored["time_windows"] == [slot]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Availability restarts the clarification timer")
 async def test_availability_does_not_restart_pending_clarification(make_runner):
     runner = make_runner(reader("availability", category="unknown"))
     identifier = open_order(runner, category="unknown")
@@ -100,7 +99,6 @@ async def test_quote_with_window_resolves_clarification(make_runner):
     assert facts.quote.needs_clarification.source == "code_verified"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="The planner chooses life safety for non-immediate water damage")
 async def test_active_water_starts_with_fixed_acknowledgement(make_runner):
     runner = make_runner(
         dict(reader("repair_request"), hazard_flags=["active_water"]),
@@ -131,6 +129,20 @@ async def test_late_invoice_is_verified_without_payment(make_runner):
     assert runner.orders.get(identifier)["state"] == "ESCALATED"
     assert events(runner, "invoice_verified")
     assert not runner.db.execute("SELECT 1 FROM outbox WHERE action='create_pending_payment'").fetchone()
+
+
+async def test_engine_policy_mismatch_escalates_without_model_retry(make_runner, monkeypatch):
+    from nightsuper.policy import Verdict
+
+    runner = make_runner(reader("repair_request"))
+    await ingest(runner, "", "There is a dripping tap.")
+    identifier = next(iter(runner.dirty))
+    monkeypatch.setattr(runner, "_evaluate", lambda *_: Verdict(None, ("R0",), "R0"))
+    await runner._plan_order(identifier)
+    assert events(runner, "engine_policy_mismatch")[0]["action"] == "message"
+    outcome, = events(runner, "owner_action_required")
+    assert outcome["reason_code"] == "policy_blocked" and "R0" in outcome["detail"]
+    assert not any(role == "planner" for role, _ in runner.model.requests)
 
 
 async def test_invoice_with_a_conflicting_labeled_unit_is_held(make_runner):

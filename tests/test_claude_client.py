@@ -7,7 +7,7 @@ import pytest
 from anthropic.types.beta import BetaUsage
 
 from nightsuper.llm import BudgetReached, Claude, FALLBACK_BETA, ModelResult, ToolCall
-from nightsuper.planner import TOOL_SPECS, plan
+from nightsuper.planner import plan
 
 
 @pytest.mark.parametrize(("model_id", "fallback"), [
@@ -46,23 +46,23 @@ async def test_sdk_request_cost_and_budget_stop(monkeypatch, model_id, fallback)
         await model.client.close()
 
 
-async def test_planner_uses_strict_tools_and_retries_no_tool_once():
-    response = ModelResult()
-    proposal = ModelResult(calls=(ToolCall("close_work_order",
-                                           {"work_order": "test", "reason": "Complete."}),))
-    model = SimpleNamespace(request=AsyncMock(side_effect=[response, proposal]))
-    result = await plan(model, {"work_order": "test"})
-    assert result.name == "close_work_order"
-    assert model.request.await_count == 2
+async def test_planner_uses_one_strict_choice_tool():
+    proposal = ModelResult(calls=(ToolCall("choose", {"option_id": "first", "reason": "Fits."}),))
+    model = SimpleNamespace(request=AsyncMock(return_value=proposal))
+    options = [dict(option_id=name, arguments={}) for name in ("first", "second")]
+    result = await plan(model, {"options": options, "handles": []})
+    assert result.option_id == "first"
+    model.request.assert_awaited_once()
     args, params = model.request.call_args
     assert args == ("planner",)
     assert params["effort"] == "medium"
-    assert "exactly one tool" in params["system"]
-    assert params["max_tokens"] == 16000 and "thinking" not in params
-    assert len(TOOL_SPECS) == 9
-    assert any(tool["name"] == "resolve_duplicate" for tool in TOOL_SPECS)
-    for tool in TOOL_SPECS:
-        assert tool["strict"] and tool["input_schema"]["additionalProperties"] is False
+    tool, = params["tools"]
+    schema = tool["input_schema"]
+    assert tool["name"] == "choose" and tool["strict"]
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["option_id"]["enum"] == ["first", "second"]
+    assert set(schema["properties"]) == {"option_id", "reason"}
+
 
 
 def test_r7_reserves_budget_for_each_order_and_for_the_run():

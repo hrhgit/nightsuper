@@ -19,7 +19,8 @@ EFFECTS = {
     "planner_proposal", "policy_verdict", "release_denied", "outbox_queued", "outbox_sent",
     "outbox_held", "outbox_voided", "tool_result", "state_changed", "owner_action_required",
     "human_touches", "safety_screen", "invoice_held", "tenant_slot_reply", "tenant_windows_unconfirmed",
-    "duplicate_linked", "duplicate_separated", "run_finished",
+    "duplicate_linked", "duplicate_separated", "run_finished", "workflow_step",
+    "engine_policy_mismatch",
 }
 
 

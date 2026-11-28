@@ -18,6 +18,18 @@ class State(StrEnum):
     STOPPED = "STOPPED"
 
 
+class EscalationReason(StrEnum):
+    NEEDS_REVIEW = "needs_review"
+    NO_VENDOR = "no_vendor"
+    MISSING_INFORMATION = "missing_information"
+    CONFLICTING_FACTS = "conflicting_facts"
+    POLICY_BLOCKED = "policy_blocked"
+    UNREADABLE_INPUT = "unreadable_input"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    TOOL_FAILED = "tool_failed"
+    PLANNER_FAILED = "planner_failed"
+
+
 TERMINAL = {State.CLOSED, State.ESCALATED, State.STOPPED}
 NEXT_STATES = {
     State.NEW: {State.TRIAGED},

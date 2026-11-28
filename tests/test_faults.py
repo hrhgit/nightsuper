@@ -9,8 +9,8 @@ from fake_llm import FakeModel
 from nightsuper.llm import GPT, ModelResult
 from nightsuper.reader import Reading
 from nightsuper.runner import RunIncomplete
-from scripted_planner import ScriptedPlanner, dispatch, work
-from test_s1 import READINGS, VISIT
+from scripted_planner import ScriptedPlanner
+from test_s1 import READINGS
 from test_stop import close, setup_run
 
 
@@ -31,6 +31,8 @@ class MemoryMail:
 
 
 class CalendarFixture:
+    calendar_id = "test-calendar"
+
     def __init__(self, conflict=False):
         self.conflict = conflict
         self.checks = 0
@@ -56,7 +58,7 @@ class CalendarFixture:
 def install_fixtures(runner, *, fail=None, conflict=False):
     runner.mail = MemoryMail(fail)
     runner.calendar.close()
-    runner.calendar = runner.workflow.calendar = CalendarFixture(conflict)
+    runner.calendar = CalendarFixture(conflict)
 
 
 def events(runner, name):
@@ -74,7 +76,7 @@ def assert_owner_review(runner):
 
 async def test_smtp_timeout_is_recorded_without_retry_and_escalates(tmp_path):
     vendor = "service@rapidflow-plumbing.test"
-    model = ScriptedPlanner(READINGS[:1], [dispatch("rapidflow")])
+    model = ScriptedPlanner(READINGS[:1])
     runner = setup_run(tmp_path, model)
     install_fixtures(runner, fail=vendor)
     try:
@@ -90,7 +92,7 @@ async def test_smtp_timeout_is_recorded_without_retry_and_escalates(tmp_path):
 
 
 async def test_calendar_conflict_after_queue_blocks_booking_and_escalates(tmp_path):
-    model = ScriptedPlanner([], [work("book_visit", slot=VISIT)])
+    model = ScriptedPlanner([])
     runner = setup_run(tmp_path, model)
     install_fixtures(runner, conflict=True)
     try:

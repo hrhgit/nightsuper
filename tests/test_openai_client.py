@@ -8,7 +8,7 @@ import pytest
 from openai.types.responses import ResponseUsage
 
 from nightsuper.llm import GPT, ModelError, strict_schema
-from nightsuper.planner import TOOL_SPECS, plan
+from nightsuper.planner import plan
 from nightsuper.reader import Reading, read
 from test_reader import READING
 
@@ -30,9 +30,6 @@ def test_every_model_schema_is_strict():
     assert schema["properties"]["unit"]["type"] == ["string", "null"]
     assert None in schema["properties"]["unit"]["enum"]
     walk(schema)
-    for tool in TOOL_SPECS:
-        assert tool["strict"]
-        walk(tool["input_schema"])
 
 
 async def test_openai_responses_parameters_and_usage(monkeypatch):
@@ -48,15 +45,16 @@ async def test_openai_responses_parameters_and_usage(monkeypatch):
     planner = SimpleNamespace(status="completed", model="gpt-6.2-sol", usage=usage,
                               output_text="", output=[
         SimpleNamespace(type="reasoning"),
-        SimpleNamespace(type="function_call", name="close_work_order",
-                        arguments='{"work_order":"wo","reason":"Complete"}'),
+        SimpleNamespace(type="function_call", name="choose",
+                        arguments='{"option_id":"first","reason":"Complete"}'),
     ])
     model = GPT("test-placeholder", Mock())
     create = AsyncMock(side_effect=[reader, planner])
     monkeypatch.setattr(model.client.responses, "create", create)
     try:
         assert (await read(model, "input", datetime.now(UTC))).unit == "2A"
-        assert (await plan(model, {})).arguments["work_order"] == "wo"
+        assert (await plan(model, {"options": [dict(option_id="first", arguments={})],
+                                   "handles": []})).option_id == "first"
         first, second = (call.kwargs for call in create.await_args_list)
         assert first["model"] == "codex/gpt-6-luna"
         assert first["reasoning"] == {"effort": "low"}

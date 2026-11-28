@@ -9,15 +9,15 @@ from pydantic import Field
 
 from .confirmation import latest_request, request_slot
 from .duplicates import eligible, needs_details, reviews
-from .orders import State, TERMINAL
+from .orders import EscalationReason, State
 from .reader import Window
-from .planner import (
+from .actions import (
     Action, BookVisit, Dispatch, Message, Payment, Proposal, ProposeTimes, SetTimer,
-    ResolveDuplicate, WorkAction, parse_action,
+    Escalate, ResolveDuplicate, WorkAction, parse_action,
 )
 from .workflow import (
     confirmation_templates, contains, message_key, needs_reschedule, outbounds, owned_event_uid,
-    tenant_availability, visit_windows,
+    since_booking, tenant_availability, vendor_offer, visit_windows,
 )
 from .world import Spec, read_yaml
 
@@ -126,7 +126,7 @@ def system_mail_release(db, order, release, limits):
 
 
 def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
-             calendar=None, hold=timedelta(), releasing_id=None) -> Verdict:
+             calendar=None, hold=timedelta(), releasing_id=None, legacy_replay=False) -> Verdict:
     action = parse_action(proposal)
     rules = []
 
@@ -158,6 +158,9 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
         if not (name == "create_pending_payment" and state in {State.HELD, State.PENDING_PAYMENT}):
             return denied("R0", f"{name} is unavailable in {state}.")
     pending_reviews = reviews(db, order_id)
+    duplicate_review_escalation = (not legacy_replay and bool(pending_reviews) and
+                                   isinstance(action, Escalate) and
+                                   action.reason_code == EscalationReason.NEEDS_REVIEW)
     if isinstance(action, ResolveDuplicate):
         review = next((row for row in pending_reviews if row["input_id"] == action.input_id), None)
         if not review or (action.decision == "link" and action.target_order not in
@@ -165,21 +168,21 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             return denied("R0", "There is no eligible duplicate decision for that target.")
         if action.decision == "separate" and action.target_order is not None:
             return denied("R0", "A separate order must not name a link target.")
-    elif pending_reviews:
+    elif pending_reviews and not duplicate_review_escalation:
         return denied("R0", "Resolve the pending report before other scheduling decisions.")
     safe_sent = any(key and key[0] == "life_safety" for key in sent_keys)
     if order["urgency"] == "immediate_emergency":
         if not (isinstance(action, Message) and action.template == "life_safety"
                 or name == "escalate_to_owner" and safe_sent):
             return denied("R0", "Send the fixed life-safety notice, then escalate to the owner.")
-    waiting = needs_details(db, order) and order["urgency"] != "immediate_emergency"
+    waiting = needs_details(db, order, legacy_replay=legacy_replay) and order["urgency"] != "immediate_emergency"
     details_sent = [item for item in sent if (key := message_key(item, order)) and
                     key[0] in {"request_details", "remind_details"}]
     reply_due = (datetime.fromisoformat(details_sent[-1]["at"]) + timedelta(
         seconds=limits.clarification_response_seconds) if details_sent else None)
     if waiting and name == "dispatch_vendor":
         return denied("R0", "The tenant has not identified the repair.")
-    if waiting and name == "escalate_to_owner" and (
+    if waiting and name == "escalate_to_owner" and not duplicate_review_escalation and (
             len(details_sent) < 2 or now < reply_due):
         return denied("R0", "Ask the tenant and allow one reminder before escalating.")
     if isinstance(action, Message) and action.template in {"request_details", "remind_details"}:
@@ -222,7 +225,8 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             WHERE invoices.work_order=? AND payments.status='pending'
         """, (order_id,)).fetchone()
         confirmed = confirmation_templates(order)
-        present = {key[0] for key in sent_keys if key}
+        confirmation_history = sent if legacy_replay else since_booking(sent)
+        present = {key[0] for item in confirmation_history if (key := message_key(item, order))}
         if not has_payment or not confirmed <= present:
             return denied("R0", "A pending payment or a visit confirmation is still outstanding.")
         last_payment = next((item for item in reversed(sent)
@@ -297,8 +301,11 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             key = name, active_vendor
         else:
             key = None
+        duplicate_history = (since_booking(history) if not legacy_replay and key
+                             and (key[0].endswith("_confirmation") or name == "propose_times")
+                             else history)
         if key and key[0] not in {"follow_up", "update", "confirm_slot"} and any(
-                message_key(item, order) == key for item in history):
+                message_key(item, order) == key for item in duplicate_history):
             return denied("R4", "This template is already queued or sent to that recipient.")
         checks_vendor = (isinstance(action, Dispatch) and active_vendor
                          or isinstance(action, Message) and action.template == "follow_up")
@@ -330,6 +337,10 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             if any(Window.model_validate(item["payload"]["slot"]) == action.slot for item in prior):
                 return denied("R6", "The tenant has already been asked about this slot.")
         uid = owned_event_uid(db, order_id) if reschedule else None
+        if not legacy_replay and reschedule and (isinstance(action, BookVisit) or confirm_slot):
+            offer_id, _ = vendor_offer(db, order)
+            if basis and (not offer_id or offer_id <= basis):
+                return denied("R6", "A withdrawn booking requires a fresh vendor offer.")
         if (isinstance(action, BookVisit) or confirm_slot) and reschedule and (
                 not uid or calendar is None or not calendar.owns(uid)):
             return denied("R6", "The current event was not created by this agent.")

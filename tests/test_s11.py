@@ -3,13 +3,13 @@ import json
 import pytest
 
 from nightsuper.outbox import Outbound
-from nightsuper.planner import Proposal
+from nightsuper.actions import Proposal
 from nightsuper.policy import evaluate
 from nightsuper.workflow import tenant_availability
-from scripted_planner import dispatch, message, pay, timer, work
+from scripted_planner import message
 from test_confirmation import KEY
 
-from test_scenarios import ack, book, confirms, denied, escalate, reader, run_scenario, sent, window
+from test_scenarios import denied, reader, run_scenario, sent, window
 from test_stop import close, setup_run
 from fake_llm import FakeModel
 
@@ -40,26 +40,16 @@ ASK_ARGS = {**ASK_ARGS, "slot": TUE}
 async def test_natural_and_confirmed_times_reach_booking(run_scenario, scenario):
     vague = scenario == "S11b"
     readings = [reader("repair_request", windows=VAGUE if vague else NATURAL), VISIT_OFFER, BILL]
-    steps = [ack(), dispatch("rapidflow"), book(TUE)]
-    if vague:
-        steps += [(ASK, ASK_ARGS), timer(600, "tenant_response"), book(TUE)]
-    steps += [
-        *confirms("rapidflow"), timer(300000, "visit_completion"), pay(),
-        timer(2750, "invoice"), work("close_work_order"),
-    ]
-    order, _, payments, events, records, _, snapshots = await run_scenario(
-        scenario, readings, steps, checks=slot_verdict("accept") if vague else None,
+    order, _, payments, events, records, _, _ = await run_scenario(
+        scenario, readings, checks=slot_verdict("accept") if vague else None,
     )
     assert order["state"] == "CLOSED" and len(events) == len(payments) == 1
-    assert denied(records) == (["R6"] if vague else [])
+    assert denied(records) == []
     assert sum(row["result"]["template"] == "confirm_slot" for row in sent(records)) == vague
     assert sum(row["step"] == "tenant_slot_reply" and row["accepted"] for row in records) == vague
     assert any(row["step"] == "human_touches" and row["count"] == 1 for row in records)
     assert not any(row["step"] == "owner_action_required" and row["action"] == "escalation"
                    for row in records)
-    if vague:
-        assert snapshots[3]["unconfirmed_tenant_windows"]
-        assert snapshots[5]["confirmed_tenant_slot"] == TUE
 
 
 @pytest.mark.integration
@@ -68,13 +58,9 @@ async def test_declined_and_silent_confirmation_do_not_book(run_scenario, scenar
     readings = [reader("repair_request", windows=VAGUE), VISIT_OFFER]
     if scenario == "S11d":
         readings.append(reader("availability", windows=[SAT]))
-    steps = [
-        ack(), dispatch("rapidflow"), (ASK, ASK_ARGS), timer(600, "tenant_response"),
-        message("tenant", "tenant-2a", "update", "We’re still arranging a time."),
-        escalate("missing_information"),
-    ]
     order, _, payments, events, records, _, _ = await run_scenario(
-        scenario, readings, steps, checks=slot_verdict("counter") if scenario == "S11d" else None,
+        scenario, readings, choices={"tenant_update": "update"},
+        checks=slot_verdict("counter") if scenario == "S11d" else None,
     )
     assert order["state"] == "ESCALATED" and not events and not payments
     assert not any(row["step"] == "tenant_slot_reply" and row["accepted"] for row in records)

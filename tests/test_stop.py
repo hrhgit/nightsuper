@@ -17,8 +17,8 @@ from nightsuper.policy import Limits
 from nightsuper.runner import Runner
 from nightsuper.storage import connect, create_store, restore_runtime
 from nightsuper.world import Property, Script, SimClock, load_scenario, read_yaml
-from scripted_planner import ScriptedPlanner, dispatch
-from test_s1 import CHOICES, READINGS
+from scripted_planner import ScriptedPlanner
+from test_s1 import READINGS
 
 
 class SlowModel:
@@ -97,18 +97,17 @@ async def test_stop_latency_and_cancel_model_request(tmp_path, capsys):
 
 @pytest.mark.integration
 async def test_stop_voids_held_mail_and_resume_keeps_sent_mail_once(tmp_path):
-    first_dispatch, ack = CHOICES[1:3]
-    # Pause on the acknowledgement only, after the first dispatch is already sent.
-    class PausingPlanner(ScriptedPlanner):
-        async def request(self, role, **params):
-            value = await super().request(role, **params)
-            if role == "planner" and self.plans == 2:
-                runner.hold_wall_seconds = 20
-                held.set()
-            return value
-
     held = asyncio.Event()
-    runner = setup_run(tmp_path, PausingPlanner(READINGS[:1], [first_dispatch, ack]))
+    runner = setup_run(tmp_path, ScriptedPlanner(READINGS[:1]))
+    record = runner.outbox.record
+
+    def pause_before_release(kind, **data):
+        record(kind, **data)
+        if kind == "outbox_queued" and data["action"] == "message" and runner.orders.get(data["work_order"])["state"] == "DISPATCHED":
+            runner.hold_wall_seconds = 20
+            held.set()
+
+    runner.outbox.record = pause_before_release
     run_id = runner.audit.run_id
     try:
         async with httpx.AsyncClient(trust_env=False) as client:
@@ -118,14 +117,13 @@ async def test_stop_voids_held_mail_and_resume_keeps_sent_mail_once(tmp_path):
             assert await task == "stopped"
         old_ids = set(result["voided"])
         assert old_ids and runner.db.execute("SELECT state FROM work_orders").fetchone()[0] == "STOPPED"
-        assert not any(run_id.encode() in raw for _, raw in runner.mail.inbox("tenant-2a@maple-street.test"))
+        existing = [raw for _, raw in runner.mail.inbox("tenant-2a@maple-street.test")
+                    if run_id.encode() in raw]
+        assert len(existing) == 1 and b"We received the repair report" in existing[0]
     finally:
         close(runner)
 
-    # The first dispatch is history. Replan its unsent acknowledgement and finish.
-    remaining = list(CHOICES[2:])
-    resumed = setup_run(tmp_path, ScriptedPlanner(READINGS[1:], remaining),
-                        run_id=run_id, resume=True)
+    resumed = setup_run(tmp_path, ScriptedPlanner(READINGS[1:]), run_id=run_id, resume=True)
     try:
         saved = restore_runtime(resumed.db)
         resumed.resume(saved)
