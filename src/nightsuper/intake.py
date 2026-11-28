@@ -73,6 +73,11 @@ def decode(raw: bytes, suffix: str) -> Decoded:
         if not attachment:
             body.extend(html.visible)
         hidden.extend(html.hidden)
+        for number, rows in enumerate(html.tables, 1):
+            if rows:
+                exported = StringIO()
+                csv.writer(exported).writerows([" ".join(cell).strip() for cell in row] for row in rows)
+                parts.append(InputPart(f"{location}, HTML table {number}", ".csv", exported.getvalue()))
         issues.extend(dict(kind="hidden_content", location=f"{location}, {label}, line {line}, column {column}",
                            detail=f"{size} characters outside the visible message.")
                       for label, line, column, size in html.hidden_spans)

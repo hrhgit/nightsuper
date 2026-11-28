@@ -710,7 +710,8 @@ class Runner:
                    category=category, flags=flags, disposition=disposition, reason=reason, **(digest or {}))
 
     def _digest_entries(self):
-        fields = ("handle", "sender", "filename", "category", "flags", "disposition", "reason", "summary")
+        fields = ("handle", "sender", "filename", "category", "flags", "disposition", "reason",
+                  "summary", "decision", "records")
         for row in self.db.execute("SELECT data FROM events WHERE kind='triage' ORDER BY id"):
             item = json.loads(row["data"])
             entry = {key: item[key] for key in fields if key in item}

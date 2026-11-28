@@ -25,6 +25,7 @@ class HtmlInput(HTMLParser):
         super().__init__()
         self.visible, self.hidden, self.stack = [], [], []
         self.hidden_spans, self.visible_spans = [], []
+        self.tables, self.table_stack = [], []
         self.styles = [(selector.strip().lower(), declarations(body))
                        for style in STYLE.findall(source)
                        for selectors, body in RULE.findall(style)
@@ -65,6 +66,18 @@ class HtmlInput(HTMLParser):
         ignored = tag if tag in {"style", "script"} else parent_tag
         if tag not in VOID:
             self.stack.append((tag, bool(hidden), ignored, background, foreground))
+        if tag == "table":
+            rows = []
+            self.table_stack.append(rows)
+            if not hidden and not ignored:
+                self.tables.append(rows)
+        elif not hidden and not ignored and self.table_stack:
+            rows = self.table_stack[-1]
+            if tag == "tr":
+                rows.append([])
+            elif tag in {"td", "th"} and rows:
+                rows[-1].append([])
+
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -72,6 +85,8 @@ class HtmlInput(HTMLParser):
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
+        if tag == "table" and self.table_stack:
+            self.table_stack.pop()
         for index in range(len(self.stack) - 1, -1, -1):
             if self.stack[index][0] == tag:
                 del self.stack[index:]
@@ -89,3 +104,7 @@ class HtmlInput(HTMLParser):
             else:
                 self.visible.append(data)
                 self.visible_spans.append((*self.getpos(), data))
+                if self.table_stack and any(element[0] in {"td", "th"} for element in self.stack):
+                    rows = self.table_stack[-1]
+                    if rows and rows[-1]:
+                        rows[-1][-1].append(data)

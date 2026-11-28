@@ -116,10 +116,20 @@ function project(row) {
         }
         entry.append(findings);
       }
+      for (const record of row.records || []) {
+        const usable = record.usable.length ? record.usable.join(", ") : "none";
+        const dropped = record.dropped.length ? record.dropped.join(", ") : "none";
+        entry.append(node("p", `${record.table}. Usable rows ${usable}. Rows to review ${dropped}.`));
+        for (const detail of [...record.verified_sums, ...record.uncertainty]) {
+          entry.append(node("p", detail));
+        }
+      }
+      if (row.decision) entry.append(node("p", row.decision));
       for (const draft of row.drafts || []) {
         if (draft.kind === "summary_only") continue;
         entry.append(node("strong", `${words(draft.kind)} · draft, not sent`, "held"));
         if (draft.to) entry.append(node("p", `To ${draft.to}`));
+        else if (draft.recipient === "visible_sender") entry.append(node("p", "For the sender shown on the original message"));
         entry.append(node("pre", draft.body));
       }
     }

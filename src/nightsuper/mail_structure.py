@@ -1,11 +1,7 @@
 """Format checks for filed documents. A finding never needs the source payload."""
-import csv
-import json
 import re
-from collections import Counter
 from datetime import UTC, date, datetime, time
 from decimal import Decimal, InvalidOperation
-from io import StringIO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from icalendar import Calendar
@@ -17,7 +13,6 @@ CURRENCY = re.compile(r"([+-]?)([$€£¥])\s*(.+)")
 DATE = re.compile(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})")
 CLOCK = re.compile(r"(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?(Z|[+-]\d{2}:\d{2})?", re.I)
 ISO_DATE_TIME = re.compile(r"(\d{4}[-/]\d{1,2}[-/]\d{1,2})[T ](.+)")
-TOTAL_LABELS = {"total", "subtotal", "grand total"}
 
 
 def finding(kind, location, detail):
@@ -86,142 +81,6 @@ def time_display(value):
     if match := ISO_DATE_TIME.fullmatch(value):
         return match[1].replace("-", "/") + " " + match[2]
     return value.replace("-", "/") if DATE.fullmatch(value) else value
-
-
-def check_cells(header, rows, location):
-    """Rows carry their original locations, including rows with missing cells."""
-    totals = {index: total_label(row) for index, row in rows}
-    data = [(index, row) for index, row in rows if not totals[index]]
-    for column, label in enumerate(header):
-        values = [(index, row[column]) for index, row in data if column < len(row)
-                  and row[column] not in ("", None)]
-        types = Counter(kind for _, value in values if (kind := cell_type(value)))
-        predominant = None
-        if types:
-            kind, count = types.most_common(1)[0]
-            if count >= 2 and 2 * count > len(values):
-                predominant = kind
-        seen = {}
-        key_label = re.split(r"[\s_-]+", label.strip().casefold())
-        is_key = bool(key_label and key_label[-1] in {"key", "id", "uuid", "identifier"})
-        for index, value in values:
-            where = location(index, column, label)
-            actual = cell_type(value)
-            text = str(value).strip()
-            if actual in {"date", "time", "date and time"}:
-                try:
-                    temporal_value(text, actual)
-                except ValueError:
-                    yield finding("impossible_time", where, f"{time_display(text)!r} is an impossible {actual}.")
-            compatible = actual == predominant or {actual, predominant} == {"currency", "number"}
-            if predominant and not compatible:
-                yield finding("invalid_value", where, f"{text!r} does not match the column's {predominant} format.")
-            if is_key and isinstance(value, (str, int, float)) and text:
-                if text in seen:
-                    yield finding("invalid_value", where, f"Duplicate key. First used at {seen[text]}.")
-                else:
-                    seen[text] = where
-
-        yield from check_totals(rows, totals, column, label, location)
-
-
-def total_label(row):
-    # Conventional labels in exported tables, including a dedicated label column.
-    return next((value.strip().casefold() for value in row if isinstance(value, str)
-                 and value.strip().casefold() in TOTAL_LABELS), None)
-
-
-def check_totals(rows, totals, column, label, location):
-    all_items, group = [], []
-    for index, row in rows:
-        raw = row[column] if column < len(row) else None
-        amount = money(raw)
-        if not totals[index]:
-            all_items.append(amount)
-            group.append(amount)
-            continue
-        candidates = group if totals[index] == "subtotal" else all_items
-        if amount and candidates and all(candidates):
-            unit, stated = amount
-            units = {entry[0] for entry in candidates if entry[0]}
-            if unit:
-                units.add(unit)
-            computed = sum(entry[1] for entry in candidates)
-            if len(units) <= 1 and stated != computed:
-                prefix = next(iter(units), "")
-                yield finding("total_mismatch", location(index, column, label),
-                              f"Stated {prefix}{stated}. The rows add to {prefix}{computed}.")
-        if totals[index] == "subtotal":
-            group = []
-
-
-def check_table(part):
-    rows = csv.reader(StringIO(part.text, newline=""), strict=True,
-                      delimiter="\t" if part.format == ".tsv" else ",")
-    header, records, preamble = [], [], []
-    while True:
-        index = rows.line_num + 1
-        try:
-            row = next(rows, None)
-        except csv.Error:
-            yield finding("malformed_row", f"{part.name}, row {index}, column unknown",
-                          "A field could not be parsed because its quoting or structure is invalid.")
-            if header:
-                records.append((index, []))
-            continue
-        if row is None:
-            break
-        if not row:
-            continue
-        if not header and len(row) > 1:
-            header = row
-        elif header:
-            if len(row) != len(header):
-                label = header[len(row)] if len(row) < len(header) else f"#{len(header) + 1}"
-                yield finding("malformed_row", f"{part.name}, row {index}, column {label}",
-                              f"Expected {len(header)} columns and found {len(row)}.")
-            records.append((index, row))
-        else:
-            # Single-cell lines can precede a delimited table. They are also a valid one-column table.
-            preamble.append((index, row))
-    if not header and preamble:
-        _, header = preamble[0]
-        records = preamble[1:]
-    yield from check_cells(header, records, lambda index, column, label:
-                           f"{part.name}, row {index}, column {label or column + 1}")
-
-
-def record_arrays(value, path="$"):
-    if isinstance(value, dict):
-        for key, child in value.items():
-            yield from record_arrays(child, f"{path}.{key}")
-    if isinstance(value, list):
-        if any(isinstance(item, dict) for item in value):
-            yield path, list(enumerate(value))
-        for index, child in enumerate(value):
-            yield from record_arrays(child, f"{path}[{index}]")
-
-
-def check_json(part):
-    try:
-        data = json.loads(part.text)
-    except json.JSONDecodeError as error:
-        yield finding("malformed_document", f"{part.name}, line {error.lineno}, column {error.colno}",
-                      f"JSON could not be parsed. {error.msg}.")
-        return
-    except (RecursionError, ValueError):
-        yield finding("malformed_document", f"{part.name}, JSON root", "JSON exceeds parser limits.")
-        return
-    for path, records in record_arrays(data):
-        columns = list(dict.fromkeys(key for _, item in records if isinstance(item, dict) for key in item))
-        rows = []
-        for index, item in records:
-            if isinstance(item, dict):
-                rows.append((index, [item.get(key) for key in columns]))
-            else:
-                yield finding("malformed_row", f"{part.name}, {path}[{index}]",
-                              "Expected an object alongside the other records.")
-        yield from check_cells(columns, rows, lambda index, _, label: f"{part.name}, {path}[{index}].{label}")
 
 
 def event_value(value, where, findings, *, utc_with_tzid):
@@ -337,8 +196,4 @@ def inspect(decoded):
             problems, events = check_calendar(part)
             findings.extend(problems)
             slots.extend(events)
-        elif part.format == ".json":
-            findings.extend(check_json(part))
-        else:
-            findings.extend(check_table(part))
     return findings, slots
