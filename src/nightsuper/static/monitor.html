@@ -22,6 +22,7 @@
   <section class="panel"><h2>Work orders</h2><div id="orders"></div></section>
   <section class="panel activity"><h2>Activity</h2><div id="feed" role="log" tabindex="0"></div></section>
   <aside class="panel"><h2>Outbox</h2><div id="outbox"></div>
+    <details id="compose-box"><summary>Send a test message</summary>
     <form id="compose">
       <h2>Send as</h2><p class="muted">Open-session mail goes to the live model and uses API credit.</p>
       <label>Sender<select id="sender"><option value="">Other address</option></select></label>
@@ -30,6 +31,7 @@
       <label>Body<textarea id="body" rows="5" required></textarea></label>
       <button class="primary" type="submit">Send to maintenance</button>
     </form>
+    </details>
   </aside>
 </main>
 </body></html>

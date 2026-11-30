@@ -10,6 +10,26 @@ function node(tag, text, style) {
   if (style) item.className = style;
   return item;
 }
+function urgencyLine(order) {
+  const line = node("p");
+  line.append(node("span", words(order.urgency), "tag" + (order.urgency === "emergency" ? " emergency" : "")),
+              node("span", words(order.state), "tag state"));
+  return line;
+}
+const hhmm = value => new Date(value).toLocaleTimeString("en-US", {timeZone:"America/Los_Angeles", hour:"2-digit", minute:"2-digit", hour12:false});
+const day = value => new Date(value).toLocaleDateString("en-US", {timeZone:"America/Los_Angeles", month:"short", day:"numeric"});
+function describe(args) {
+  if (!args || typeof args !== "object") return "";
+  if (args.slot?.start && args.slot?.end) return `${day(args.slot.start)}, ${hhmm(args.slot.start)}–${hhmm(args.slot.end)}`;
+  return Object.entries(args).map(([key, value]) =>
+    `${words(key)}: ${typeof value === "object" ? JSON.stringify(value) : words(value)}`).join(" · ");
+}
+const tone = row => row.step === "invoice_held" || row.step === "engine_policy_mismatch" ||
+  (row.step === "workflow_step" && row.mode === "Escalate") ? "alert" :
+  row.step === "owner_action_required" ? "owner-entry" :
+  row.step === "STOP" || row.step === "RESUME" ? "control" :
+  row.step === "run_finished" ? "done" :
+  row.step === "workflow_step" && row.mode === "Choose" ? "decision" : "";
 let view, paintedAt = 0, pending = new Map(), refreshPending = false;
 function simNow() {
   const base = Date.parse(view?.sim_time);
@@ -41,7 +61,7 @@ async function refresh() {
   el("orders").replaceChildren(...view.orders.map(order => {
     const card = node("article", null, "card");
     card.append(node("strong", `Unit ${order.unit} · ${words(order.category)}`),
-      node("p", `${words(order.urgency)} · ${words(order.state)}`),
+      urgencyLine(order),
       node("p", `Owner actions: ${order.touches}`, "owner"));
     for (const t of order.timers) card.append(node("p", `${words(t.reason)} · ${local(t.due_at)}`, "muted"));
     for (const p of order.payments) {
@@ -84,7 +104,7 @@ function project(row) {
     previous.append(verdict);
     pending.delete(row.work_order);
   } else if (shown.has(row.step)) {
-    const entry = node("article", null, "entry");
+    const entry = node("article", null, ["entry", tone(row)].filter(Boolean).join(" "));
     const head = node("div", null, "entry-head");
     let label = words(row.action || row.step), detail = row.reason || row.note;
     if (row.step === "workflow_step") {
@@ -134,13 +154,13 @@ function project(row) {
       }
     }
     if (row.step === "workflow_step" && row.mode === "Choose") {
-      entry.append(node("p", row.choice ? "Selected " + row.choice : "No selection", "muted"));
-      const options = node("ul");
+      entry.append(node("p", row.choice ? "Planner chose " + row.choice : "No selection", "muted"));
+      const options = node("ul", null, "options");
       for (const option of row.options || []) {
-        const caption = option.option_id + " · " + words(option.action);
-        const item = node("li", caption);
-        if (option.option_id === row.choice) item.append(" (selected)");
-        item.append(node("pre", JSON.stringify(option.arguments, null, 2)));
+        const detail = describe(option.arguments);
+        const item = node("li", words(option.action) + (detail ? " · " + detail : ""),
+                          option.option_id === row.choice ? "chosen" : "");
+        item.title = option.option_id;
         options.append(item);
       }
       entry.append(options);
