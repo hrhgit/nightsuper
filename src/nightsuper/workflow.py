@@ -80,6 +80,22 @@ def outbounds(db: Connection, order_id: str, statuses=("sent",)) -> list[dict]:
     ]
 
 
+def vendor_queries(db, order, history, *, quote_conflict: bool) -> list[dict]:
+    """Vendor queries about the current conflict: one for the quote, then one for the invoices."""
+    queries = [item for item in history if item["action"] == "message"
+               and item["payload"].get("template") == "vendor_query"]
+    if quote_conflict:
+        return queries
+    first = db.execute("""
+        SELECT min(inputs.received_at) FROM invoices JOIN inputs ON inputs.id=invoices.input_id
+        WHERE invoices.work_order=?
+    """, (order["id"],)).fetchone()[0]
+    if first is None:
+        return queries
+    since = datetime.fromisoformat(first)
+    return [item for item in queries if datetime.fromisoformat(item["at"]) >= since]
+
+
 def message_key(item: dict, order) -> tuple[str, str | None] | None:
     name, payload = item["action"], item["payload"]
     if name in {"message", "system_mail"}:

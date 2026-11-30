@@ -18,7 +18,7 @@ from .actions import (
 )
 from .workflow import (
     confirmation_templates, contains, message_key, booking_withdrawn, needs_reschedule, outbounds, owned_event_uid,
-    since_booking, tenant_availability, vendor_offer, visit_windows,
+    since_booking, tenant_availability, vendor_offer, vendor_queries, visit_windows,
 )
 from .world import Spec, read_yaml
 
@@ -82,7 +82,16 @@ TEMPLATE_ROLES = {
 }
 
 
+def bank_details_held(db: sqlite3.Connection, order_id: str) -> bool:
+    """An order that ever held an invoice for bank details never pays automatically."""
+    return bool(db.execute("SELECT 1 FROM invoices WHERE work_order=? "
+                           "AND hold_reason='bank_details_changed_or_unverified' LIMIT 1",
+                           (order_id,)).fetchone())
+
+
 def invoice_hold_reason(db: sqlite3.Connection, order, invoice, limits: Limits) -> str | None:
+    if bank_details_held(db, order["id"]):
+        return "bank_details_changed_or_unverified"
     vendor = db.execute("SELECT * FROM contacts WHERE id = ? AND role = 'vendor'",
                         (invoice["vendor_id"],)).fetchone()
     if not vendor or invoice["vendor_id"] != order["vendor_id"]:
@@ -263,7 +272,7 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
                     }), None)
             if state not in {State.DISPATCHED, State.HELD} or conflict is None:
                 return denied("R0", "There is no payable conflict that a vendor query can resolve.")
-            if any(row["payload"].get("template") == "vendor_query" for row in history):
+            if vendor_queries(db, order, history, quote_conflict=conflict == "quote_over_cap"):
                 return denied("R0", "This conflict already has a vendor query.")
             if any(row["hold_reason"] == "bank_details_changed_or_unverified" for row in
                    db.execute("SELECT hold_reason FROM invoices WHERE work_order=?", (order_id,))):
@@ -363,7 +372,8 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
         duplicate_history = (since_booking(history) if key
                              and (key[0].endswith("_confirmation") or name == "propose_times")
                              else history)
-        if key and key[0] not in {"follow_up", "update", "confirm_slot"} and any(
+        # A vendor query is limited per conflict below, not per order.
+        if key and key[0] not in {"follow_up", "update", "confirm_slot", "vendor_query"} and any(
                 message_key(item, order) == key for item in duplicate_history):
             return denied("R4", "This template is already queued or sent to that recipient.")
         checks_vendor = (isinstance(action, Dispatch) and active_vendor
@@ -381,7 +391,10 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
                     seconds=limits.vendor_response_seconds):
                 return denied("R4", "The current vendor's response window is still open.")
         if isinstance(action, Message) and action.template == "vendor_query":
-            if sum(message_key(item, order) == ("vendor_query", active_vendor) for item in history) >= 1:
+            quote_conflict = bool(order["quote_cents"] and order["quote_cents"] > min(
+                order["cap_cents"] or 0, limits.cap(order["urgency"])))
+            if any(message_key(item, order) == ("vendor_query", active_vendor) for item in
+                   vendor_queries(db, order, history, quote_conflict=quote_conflict)):
                 return denied("R4", "A vendor query has already been sent for this conflict.")
         if releasing_id is not None:
             next_release = mail_capacity_release(sent, order, release, limits, tenant_quiet=tenant_quiet)

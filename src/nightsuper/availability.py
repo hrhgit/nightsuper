@@ -49,6 +49,7 @@ EXPLICIT_RANGES = (
                rf"(?:any\s*time\s+)?(?:from\s+)?{TIME_RANGE}{END}", re.I),
     re.compile(rf"\b{TIME_RANGE}(?:{ZONE})?\s*,?\s*on\s+{DAY}(?![\w/])", re.I),
 )
+INHERITED_RANGES = re.compile(rf"\b{TIME_RANGE}{END}", re.I)
 
 
 def resolve_zone(name, local):
@@ -76,11 +77,26 @@ def local_day(value: str, today: date) -> date:
         return today + timedelta(days=value == "tomorrow")
     if "/" in value:
         month, day = map(int, value.split("/"))
-        return date(today.year, month, day)
+        return nearest_date(today, month, day)
     if value[:1].isdigit():
         return date.fromisoformat(value)
     month, day, *year = value.replace(",", "").split()
-    return date(int(year[0]) if year else today.year, MONTHS[month], int(day))
+    if year:
+        return date(int(year[0]), MONTHS[month], int(day))
+    return nearest_date(today, MONTHS[month], int(day))
+
+
+def nearest_date(today: date, month: int, day: int) -> date:
+    """A month and day without a year means the occurrence closest to today."""
+    candidates = []
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            candidates.append(date(year, month, day))
+        except ValueError:
+            continue
+    if not candidates:
+        raise ValueError("Invalid month and day")
+    return min(candidates, key=lambda value: abs(value - today))
 
 
 def clock_parts(value: str, *, explicit_24h=False) -> tuple[int, int, str]:
@@ -152,36 +168,58 @@ def window_spans(text, now, day_start, day_end, *, explicit_offer=False):
                for segment in re.finditer(r"[^;]+", line.group())]
     declared = [match["declared"] or match["named"]
                 for clause, _ in clauses for match in ZONE_DECLARATION.finditer(clause)]
+
+    def build(match, day_value, labels):
+        groups = match.groupdict()
+        zone = now.tzinfo
+        if explicit_offer:
+            if not groups.get("start"):
+                return None
+            stated = [groups[key] for key in ("start_zone", "zone") if groups.get(key)]
+            try:
+                zones = {resolve_zone(label, zone) for label in (stated or labels or declared)}
+            except (ValueError, ZoneInfoNotFoundError):
+                return None
+            if len(zones) > 1:
+                return None
+            zone = next(iter(zones), zone)
+        elif groups.get("start_zone") or any(label.lower() != "pacific" for label in labels):
+            return None
+        try:
+            day = local_day(day_value, now.astimezone(zone).date())
+            bounds = range_times(match, day_start, day_end, explicit_24h=explicit_offer)
+            if not bounds or bounds[0] >= bounds[1]:
+                return None
+            start, end = (datetime.combine(day, edge, zone) for edge in bounds)
+            if any(edge.utcoffset() != edge.replace(fold=1).utcoffset() for edge in (start, end)):
+                return None
+            return Window(start=start, end=end)
+        except (ValueError, OverflowError, KeyError):
+            return None
+
     for clause, offset in clauses:
         labels = [item.group() for item in ZONES.finditer(clause)]
+        found = []
         for pattern in EXPLICIT_RANGES:
             for match in pattern.finditer(clause):
-                zone = now.tzinfo
-                if explicit_offer:
-                    if not match["start"]:
-                        continue
-                    stated = [match[key] for key in ("start_zone", "zone") if match[key]]
-                    try:
-                        zones = {resolve_zone(label, zone) for label in (stated or labels or declared)}
-                    except (ValueError, ZoneInfoNotFoundError):
-                        continue
-                    if len(zones) > 1:
-                        continue
-                    zone = next(iter(zones), zone)
-                elif match["start_zone"] or any(label.lower() != "pacific" for label in labels):
-                    continue
-                try:
-                    day = local_day(match["day"], now.astimezone(zone).date())
-                    bounds = range_times(match, day_start, day_end, explicit_24h=explicit_offer)
-                    if not bounds or bounds[0] >= bounds[1]:
-                        continue
-                    start, end = (datetime.combine(day, edge, zone) for edge in bounds)
-                    if any(edge.utcoffset() != edge.replace(fold=1).utcoffset() for edge in (start, end)):
-                        continue
-                    window = Window(start=start, end=end)
-                except (ValueError, OverflowError, KeyError):
-                    continue
-                yield window, offset + match.start(), offset + match.end()
+                window = build(match, match["day"], labels)
+                if window:
+                    found.append((match.start(), match.end(), match["day"], window))
+        explicit = [(start, end) for start, end, _, _ in found]
+        # A later range in the same clause may omit the day it shares with the
+        # preceding range, as in "November 28, 08:30 to 10:00, or 10:30 to 12:00".
+        for match in INHERITED_RANGES.finditer(clause):
+            if any(start < match.end() and match.start() < end for start, end in explicit):
+                continue
+            prior = [item for item in found if item[1] <= match.start()]
+            if not prior:
+                continue
+            day_value = max(prior, key=lambda item: item[1])[2]
+            window = build(match, day_value, labels)
+            if window:
+                found.append((match.start(), match.end(), day_value, window))
+        for start, end, _, window in found:
+            yield window, offset + start, offset + end
 
 
 class VendorWindowDisposition(Spec):

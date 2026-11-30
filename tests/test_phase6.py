@@ -237,6 +237,24 @@ async def test_invoice_before_the_visit_is_held(make_runner):
     assert not any(role == "payment_change_screen" for role, _ in runner.model.requests)
 
 
+async def test_invoice_after_historical_bank_hold_never_becomes_payable(make_runner):
+    first = reader("invoice", amount=98, account="0000099999")
+    second = reader("invoice", amount=98, account="0000011201")
+    runner = make_runner(first, second)
+    identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
+    await ingest(runner, identifier, "Changed bank account.\nTotal due: $98\nBank account: 0000099999",
+                 vendor=True)
+    await ingest(runner, identifier, "Correct account.\nTotal due: $98\nBank account: 0000011201",
+                 vendor=True)
+    invoices = runner.db.execute("SELECT status,hold_reason FROM invoices ORDER BY input_id").fetchall()
+    assert [tuple(row) for row in invoices] == [
+        ("held", "bank_details_changed_or_unverified"),
+        ("held", "bank_details_changed_or_unverified"),
+    ]
+    assert not runner.db.execute("SELECT 1 FROM payments").fetchone()
+
+
 async def test_invoice_uses_the_revised_quote_after_booking(make_runner):
     runner = make_runner(reader("quote", amount=70),
                          reader("invoice", amount=98, account="0000011201"))
@@ -514,3 +532,121 @@ async def test_general_clarification_does_not_assume_noise(make_runner):
     (_, notice), = runner.mail.sent
     assert "What is broken, and where" in notice.get_content()
     assert "noise" not in notice.get_content()
+
+
+
+def _mark_vendor_query_sent(runner, identifier, *, hours_ago=0):
+    key = runner.outbox.queue(runner.clock.now, identifier, "message", {
+        "recipient_id": "rapidflow", "recipient_role": "vendor", "template": "vendor_query",
+        "body": None, "handles": [], "slot": None})
+    at = (runner.clock.now - timedelta(hours=hours_ago)).isoformat()
+    with runner.db:
+        runner.db.execute("UPDATE outbox SET status='sent',release_at=? WHERE id=?", (at, key))
+
+
+async def test_corrected_invoice_after_an_amount_hold_is_verified_and_payable(make_runner):
+    """S5: the corrected $415 invoice was held as work_not_scheduled because the order was HELD."""
+    from nightsuper.actions import Proposal
+    from nightsuper.engine import Auto, next_step
+    from nightsuper.orders import State
+    from nightsuper.policy import evaluate
+
+    runner = make_runner(reader("invoice", amount=120, account="0000011201"),
+                         reader("invoice", amount=105, account="0000011201"))
+    identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
+    await ingest(runner, identifier, "Total due: $120\nBank account: 0000011201", vendor=True)
+    assert runner.orders.get(identifier)["state"] == "HELD"
+    for template, recipient, role in (("vendor_confirmation", "rapidflow", "vendor"),
+                                      ("tenant_confirmation", "tenant-2a", "tenant")):
+        key = runner.outbox.queue(runner.clock.now, identifier, "message", {
+            "recipient_id": recipient, "recipient_role": role, "template": template,
+            "body": None, "handles": [], "slot": None})
+        runner.db.execute("UPDATE outbox SET status='sent' WHERE id=?", (key,))
+    _mark_vendor_query_sent(runner, identifier)
+    await ingest(runner, identifier, "Corrected invoice.\nTotal due: $105\nBank account: 0000011201",
+                 vendor=True)
+    invoices = runner.db.execute("SELECT id,status,hold_reason FROM invoices ORDER BY input_id").fetchall()
+    assert [tuple(row)[1:] for row in invoices] == [
+        ("held", "amount_exceeds_quote_or_unverified"), ("verified", None)]
+    order = runner.orders.get(identifier)
+    assert order["state"] == "INVOICED"
+    facts = resolve_facts(runner.db, order, runner.clock.now, limits=runner.limits, hold=runner.outbox.hold)
+    assert facts.conflicts == []
+    assert runner._touches(identifier) == 0  # The superseded hold needs no owner action.
+    step = next_step(facts, State.INVOICED, runner.clock.now)
+    assert isinstance(step, Auto) and step.action.name == "create_pending_payment"
+    assert step.action.arguments["invoice_id"] == invoices[1]["id"]
+    verdict = evaluate(runner.db, order, Proposal("create_pending_payment", dict(step.action.arguments)),
+                       runner.limits, now=runner.clock.now, hold=runner.outbox.hold)
+    assert verdict.deny is None
+
+
+async def test_unanswered_invoice_query_escalates(make_runner):
+    """S5n: one query, no reply, then owner review."""
+    from nightsuper.engine import Escalate, next_step
+    from nightsuper.orders import State
+
+    runner = make_runner(reader("invoice", amount=120, account="0000011201"))
+    identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
+    await ingest(runner, identifier, "Total due: $120\nBank account: 0000011201", vendor=True)
+    with runner.db:
+        runner.db.execute("UPDATE inputs SET received_at=?",
+                          ((runner.clock.now - timedelta(hours=200)).isoformat(),))
+    _mark_vendor_query_sent(runner, identifier, hours_ago=100)
+    order = runner.orders.get(identifier)
+    facts = resolve_facts(runner.db, order, runner.clock.now, limits=runner.limits, hold=runner.outbox.hold)
+    step = next_step(facts, State.HELD, runner.clock.now)
+    assert isinstance(step, Escalate) and step.reason_code == "conflicting_facts"
+
+
+async def test_vendor_reply_cannot_reprice_a_held_invoice(make_runner):
+    runner = make_runner(reader("invoice", amount=120, account="0000011201"),
+                         reader("vendor_reply", amount=120))
+    identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
+    await ingest(runner, identifier, "Total due: $120\nBank account: 0000011201", vendor=True)
+    _mark_vendor_query_sent(runner, identifier)
+    await ingest(runner, identifier, "The invoice is right, the price is $120.", vendor=True)
+    order = runner.orders.get(identifier)
+    assert order["state"] == "ESCALATED" and order["quote_cents"] == 9800
+    assert not runner.db.execute("SELECT 1 FROM payments").fetchone()
+
+
+async def test_unit_mismatch_does_not_mask_changed_bank_details(make_runner):
+    runner = make_runner(reader("invoice", amount=98, account="0000099999"))
+    identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
+    await ingest(runner, identifier, "Unit: 3B\nTotal due: $98\nBank account: 0000099999", vendor=True)
+    invoice, = runner.db.execute("SELECT status,hold_reason FROM invoices").fetchall()
+    assert tuple(invoice) == ("held", "bank_details_changed_or_unverified")
+
+
+
+
+async def test_quote_query_does_not_use_up_the_invoice_query(make_runner):
+    """C3: vendor queries were counted per order, not per conflict."""
+    from nightsuper.engine import Choose, next_step
+    from nightsuper.orders import State
+    from nightsuper.policy import evaluate
+    from nightsuper.actions import Proposal
+
+    runner = make_runner(reader("invoice", amount=120, account="0000011201"))
+    identifier = open_order(runner, "SCHEDULED")
+    set_prior_visit(runner, identifier)
+    dispatch = runner.outbox.queue(runner.clock.now, identifier, "dispatch_vendor",
+                                   {"vendor_id": "rapidflow", "not_to_exceed_cents": 50000})
+    runner.db.execute("UPDATE outbox SET status='sent' WHERE id=?", (dispatch,))
+    _mark_vendor_query_sent(runner, identifier, hours_ago=100)  # Earlier quote_over_cap query.
+    await ingest(runner, identifier, "Total due: $120\nBank account: 0000011201", vendor=True)
+    order = runner.orders.get(identifier)
+    assert order["state"] == "HELD"
+    facts = resolve_facts(runner.db, order, runner.clock.now, limits=runner.limits, hold=runner.outbox.hold)
+    step = next_step(facts, State.HELD, runner.clock.now)
+    assert isinstance(step, Choose) and step.purpose == "vendor_conflict"
+    query = step.options[0].action
+    verdict = evaluate(runner.db, order, Proposal(query.name, dict(query.arguments)),
+                       runner.limits, now=runner.clock.now, hold=runner.outbox.hold)
+    assert verdict.deny is None
+

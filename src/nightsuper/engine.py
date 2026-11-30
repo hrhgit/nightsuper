@@ -199,6 +199,9 @@ def conflict_query(facts, now):
     if not facts.vendor_id:
         return Escalate(EscalationReason.CONFLICTING_FACTS)
     queried = sent(facts, template="vendor_query", recipient=facts.vendor_id)
+    if facts.invoice_since and not any(conflict.value == "quote_over_cap" for conflict in facts.conflicts):
+        # A query about an earlier quote does not count against an invoice conflict.
+        queried = [item for item in queried if last_at([item]) >= facts.invoice_since]
     if queried:
         due = last_at(queried) + timedelta(seconds=facts.limits.value.vendor_response_seconds)
         if now < due:

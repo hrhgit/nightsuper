@@ -43,8 +43,8 @@ from .rules import (
 )
 from .simulation import deliver
 from .storage import migrate_outbox, save_runtime
-from .workflow import (confirmation_templates, contains, booking_withdrawn, outbounds, owned_event_uid, tenant_availability,
-                       visit_windows)
+from .workflow import (confirmation_templates, contains, booking_withdrawn, message_key, outbounds, owned_event_uid,
+                       tenant_availability, vendor_queries, visit_windows)
 from .world import Property, Script, SimClock, read_yaml
 
 GENERATED_DROP = re.compile(r"^[a-f0-9]{12}-")
@@ -479,7 +479,7 @@ class Runner:
                     and urgency_level != "immediate_emergency"):
                 candidates = self.db.execute("""
                     SELECT * FROM work_orders WHERE unit=?
-                    AND state IN ('TRIAGED','DISPATCHED','SCHEDULED') LIMIT 2
+                    AND state IN ('TRIAGED','DISPATCHED','SCHEDULED','HELD') LIMIT 2
                 """, (sender["unit"],)).fetchall()
                 if len(candidates) == 1:
                     order = candidates[0]
@@ -589,6 +589,13 @@ class Runner:
                                        "The vendor withdrew or increased the booked quote.")
                         return
                 elif order["state"] not in {State.DISPATCHED, State.HELD} and not rescheduling:
+                    return
+                elif order["state"] == State.HELD and self.db.execute(
+                        "SELECT 1 FROM invoices WHERE work_order=? AND status='held'", (order_id,)).fetchone():
+                    # Only a corrected invoice can resolve a held invoice. A reply must not
+                    # rewrite the quote that the held invoice is checked against.
+                    self._escalate(order_id, EscalationReason.CONFLICTING_FACTS,
+                                   "The vendor reply did not resolve the invoice conflict.")
                     return
                 if price is None and reading.message_kind == "vendor_reply":
                     price = order["quote_cents"]
@@ -911,15 +918,19 @@ class Runner:
         amount, bank_hash, last4 = invoice_facts(incoming.text, reading,
                                                  resolve_account=self._model.active.account)
         invoice = dict(vendor_id=incoming.sender["id"], amount_cents=amount, bank_hash=bank_hash)
-        reason = ("invoice_total_mismatch" if inconsistent_invoice_total(incoming.text)
-                  else invoice_hold_reason(self.db, order, invoice, self.limits))
-        if not reason and reading.requests_payment_detail_change:
+        reason = invoice_hold_reason(self.db, order, invoice, self.limits)
+        # Changed or unverified bank details outrank every other hold reason, so the
+        # invoice is never treated as a conflict that a vendor query could resolve.
+        if reason == "bank_details_changed_or_unverified" or reading.requests_payment_detail_change:
             reason = "bank_details_changed_or_unverified"
-        if invoice_unit_mismatch(incoming.text, order["unit"]):
+        elif invoice_unit_mismatch(incoming.text, order["unit"]):
             reason = "invoice_unit_mismatch"
-        scheduled = order["state"] == State.SCHEDULED or (
-            order["state"] == State.ESCALATED
-            and order["slot_start"] and order["slot_end"])
+        elif inconsistent_invoice_total(incoming.text):
+            reason = "invoice_total_mismatch"
+        # A held order keeps its booking, so a corrected invoice gets the full R3 check.
+        scheduled = bool(order["slot_start"] and order["slot_end"] and order["state"] in {
+            State.SCHEDULED, State.ESCALATED, State.HELD,
+        })
         if not reason:
             reason = (invoice_visit_hold_reason(self.db, order, self.clock.now)
                       if scheduled else "work_not_scheduled")
@@ -980,9 +991,10 @@ class Runner:
             self._vendor_review(order_id, reading.requests_payment_detail_change)
         elif reason:
             self._void_queued(order_id, {"create_pending_payment": lambda _: True})
-            if order["state"] == State.HELD and self.db.execute(
-                    "SELECT 1 FROM outbox WHERE work_order=? AND status='sent' AND json_extract(payload, '$.template')='vendor_query'",
-                    (order_id,)).fetchone():
+            quote_conflict = bool(order["quote_cents"] and order["quote_cents"] > min(
+                order["cap_cents"] or 0, self.limits.cap(order["urgency"])))
+            if order["state"] == State.HELD and vendor_queries(
+                    self.db, order, outbounds(self.db, order_id), quote_conflict=quote_conflict):
                 self._escalate(order_id, EscalationReason.CONFLICTING_FACTS,
                                "The vendor reply did not resolve the invoice conflict.")
             else:
@@ -1084,32 +1096,53 @@ class Runner:
         self.audit("engine_policy_mismatch", work_order=order_id, action=action, denial=denial)
         self._escalate(order_id, EscalationReason.POLICY_BLOCKED, f"{action}: {denial}")
 
-    def _writer_facts(self, order, template):
-        history = outbounds(self.db, order["id"], ("sent", "queued", "sending"))
+    WRITER_TEMPLATES = {
+        "acknowledgement": ("tenant", "Tell the tenant that their repair report was received and "
+                                      "that a visit is being coordinated."),
+        "dispatch": ("vendor", "Ask the vendor to take this job within the not-to-exceed amount and "
+                               "to reply with an estimate and their earliest visit window."),
+        "follow_up": ("vendor", "Ask the vendor again whether they can take this job, and to reply "
+                                "with an estimate and their earliest visit window."),
+    }
+
+    def _writer_facts(self, order, template, recipient_id, *, cap_cents=None):
+        """Typed facts for one written body, scoped to its template and recipient."""
+        recipient_role, purpose = self.WRITER_TEMPLATES[template]
+        zone = ZoneInfo(self.limits.time_zone)
+        # Count only mail that already went to this recipient on this order.
+        contacts = [item for item in outbounds(self.db, order["id"], ("sent", "sending"))
+                    if (message_key(item, order) or (None, None))[1] == recipient_id]
+        contact_times = [datetime.fromisoformat(item["at"]).astimezone(zone).isoformat()
+                         for item in contacts]
         _, tenant_windows, _ = tenant_availability(self.db, order)
-        times = []
-        for window in tenant_windows:
-            times.extend((window.start.isoformat(), window.end.isoformat()))
-        for item in history:
-            times.append(item["at"])
+        window_times = [edge.astimezone(zone).isoformat() for window in tenant_windows
+                        for edge in (window.start, window.end)]
         hazards = sorted({flag for field in self.orders.inputs(order["id"])
                           for flag in field.get("hazard_flags", [])})
-        return dict(
+        facts = dict(
             template=template,
+            purpose=purpose,
+            recipient_role=recipient_role,
             property_name=self.property.name,
             unit=order["unit"],
             category=order["category"],
             urgency=order["urgency"],
             hazard_enums=hazards,
-            not_to_exceed_cents=order["cap_cents"] or self.limits.cap(order["urgency"]),
-            amounts_cents=[order["cap_cents"] or self.limits.cap(order["urgency"])]
-            + ([order["quote_cents"]] if order["quote_cents"] else []),
-            earlier_contact_count=len(history),
-            earlier_contact_times=times,
-            verified_tenant_windows=[window.model_dump(mode="json") for window in tenant_windows],
-            dates=[value for value in times if "T" in value],
-            times=times,
+            earlier_contact_count=len(contacts),
+            earlier_contact_times=contact_times,
+            verified_tenant_windows=[dict(start=window.start.astimezone(zone).isoformat(),
+                                          end=window.end.astimezone(zone).isoformat())
+                                     for window in tenant_windows],
+            time_zone=self.limits.time_zone,
+            amounts_cents=[],
+            dates=[*window_times, *contact_times],
+            times=[*window_times, *contact_times],
         )
+        if recipient_role == "vendor":
+            # A spending limit is for the vendor only; tenant mail carries no amounts.
+            cap = cap_cents or order["cap_cents"] or self.limits.cap(order["urgency"])
+            facts.update(not_to_exceed_cents=cap, amounts_cents=[cap])
+        return facts
 
     def _fixed_body(self, order, template, *, dispatch_cap=None):
         if template == "acknowledgement":
@@ -1121,9 +1154,9 @@ class Runner:
                 f"Do not exceed ${(dispatch_cap or order['cap_cents'] or self.limits.cap(order['urgency'])) / 100:,.2f}. "
                 "Reply with an estimate and the earliest visit window.")
 
-    async def _write_body(self, order, template):
-        facts = self._writer_facts(order, template)
-        fallback = self._fixed_body(order, template, dispatch_cap=facts["not_to_exceed_cents"])
+    async def _write_body(self, order, template, recipient_id, *, cap_cents=None):
+        facts = self._writer_facts(order, template, recipient_id, cap_cents=cap_cents)
+        fallback = self._fixed_body(order, template, dispatch_cap=facts.get("not_to_exceed_cents"))
         failures = []
         try:
             draft = await check(self._model, "writer", BodyDraft, BODY_PROMPT,
@@ -1169,8 +1202,11 @@ class Runner:
             arguments = action.model_dump(mode="json", exclude={"reason", "work_order"})
             if (proposal.name == "dispatch_vendor"
                     or arguments.get("template") in {"acknowledgement", "dispatch", "follow_up"}):
-                template = "dispatch" if proposal.name == "dispatch_vendor" else arguments["template"]
-                arguments["body"] = await self._write_body(order, template)
+                dispatching = proposal.name == "dispatch_vendor"
+                template = "dispatch" if dispatching else arguments["template"]
+                recipient = arguments["vendor_id"] if dispatching else arguments["recipient_id"]
+                arguments["body"] = await self._write_body(
+                    order, template, recipient, cap_cents=arguments.get("not_to_exceed_cents"))
             self.outbox.queue(self.clock.now, order_id, proposal.name, arguments,
                               release_at=verdict.release_at)
             if arguments.get("template") == "acknowledgement":
@@ -1702,6 +1738,13 @@ class Runner:
         return self.db.execute("""
             SELECT count(*) FROM events WHERE work_order=?
             AND kind IN ('owner_action_required','invoice_held')
+            -- A held invoice that a later verified invoice replaced needs no owner action.
+            AND NOT (kind='invoice_held' AND EXISTS (
+                SELECT 1 FROM invoices AS held JOIN invoices AS later
+                  ON later.work_order=held.work_order AND later.input_id>held.input_id
+                WHERE held.id=json_extract(events.data, '$.invoice_id') AND later.status<>'held'
+                  AND held.hold_reason<>'bank_details_changed_or_unverified'
+            ))
             AND (NOT ? OR NOT EXISTS (
                 SELECT 1 FROM payments WHERE status='approved'
                 AND id=json_extract(events.data, '$.payment_id')

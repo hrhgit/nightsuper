@@ -100,6 +100,7 @@ class OrderFacts:
     owns_booking: bool
     slot_request: dict | None
     hold: timedelta
+    invoice_since: datetime | None = None
 
     def choice_context(self, purpose, fallback):
         """Only the facts germane to the choice cross into the model request."""
@@ -178,13 +179,17 @@ def resolve_facts(db, order, now, *, limits=None, calendar=None, hold=timedelta(
         "amount_exceeds_authority": ConflictCode.INVOICE_AMOUNT,
     }
     invoices = []
-    for row in db.execute("""
+    rows = db.execute("""
         SELECT invoices.*, contacts.bank_hash AS account_on_file
         FROM invoices JOIN contacts ON contacts.id=invoices.vendor_id
         WHERE work_order=? ORDER BY input_id
-    """, (identifier,)):
+    """, (identifier,)).fetchall()
+    for number, row in enumerate(rows, 1):
         reason = row["hold_reason"]
-        if reason in holds and holds[reason] not in conflicts:
+        # A later invoice supersedes an earlier amount or format conflict. A bank-details
+        # hold is never superseded: the order stays with the owner.
+        current = number == len(rows) or reason == "bank_details_changed_or_unverified"
+        if current and reason in holds and holds[reason] not in conflicts:
             conflicts.append(holds[reason])
         account_matches = bool(row["bank_hash"] and row["bank_hash"] == row["account_on_file"]
                                and reason != "bank_details_changed_or_unverified")
@@ -273,4 +278,8 @@ def resolve_facts(db, order, now, *, limits=None, calendar=None, hold=timedelta(
         booking=booking, booking_revision=order["booking_revision"], needs_reschedule=reschedule,
         owns_booking=owns_booking,
         slot_request=slot_request, hold=hold,
+        invoice_since=(datetime.fromisoformat(first_invoice) if (first_invoice := db.execute("""
+            SELECT min(inputs.received_at) FROM invoices JOIN inputs ON inputs.id=invoices.input_id
+            WHERE invoices.work_order=?
+        """, (identifier,)).fetchone()[0]) else None),
     )

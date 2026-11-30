@@ -113,7 +113,36 @@ PARSER_CASES = [
     ("I'm home Tuesday afternoon, 2 to 4pm works, or Thursday after 5.",
      [("12-01", "14:00", "16:00"), ("12-03", "17:00", "20:00")]),
     ("Monday 2-4pm", [("12-07", "14:00", "16:00")]),
+    ("November 28, 08:30 to 10:00 Pacific, or 10:30 to 12:00 Pacific.",
+     [("11-28", "08:30", "10:00"), ("11-28", "10:30", "12:00")]),
+    ("December 2 from 9 to 10am, 10:30 to 11:30am, or 1 to 3pm.",
+     [("12-02", "09:00", "10:00"), ("12-02", "10:30", "11:30"), ("12-02", "13:00", "15:00")]),
+    ("Tuesday 2-4pm; or 5 to 7pm.", [("12-01", "14:00", "16:00")]),
 ]
+
+
+def test_month_and_day_without_a_year_use_the_nearest_occurrence():
+    from nightsuper.availability import parse_windows
+
+    now = datetime(2026, 12, 30, 10, tzinfo=NOW.tzinfo)
+    assert [slot.start.date().isoformat() for slot in parse_windows(
+        "January 4 from 2pm to 4pm, or 1/5 from 2pm to 4pm, or December 29 from 2pm to 4pm", now)] == [
+        "2026-12-29", "2027-01-04", "2027-01-05"]
+
+
+async def test_vendor_offer_keeps_a_second_range_that_omits_the_day():
+    from nightsuper.availability import verified_vendor_offer
+
+    now = datetime(2026, 11, 28, 2, 7, tzinfo=NOW.tzinfo)
+    text = ("Northside Plumbing can attend today November 28, 08:30 to 10:00 Pacific, "
+            "or 10:30 to 12:00 Pacific. Our estimate is $380. Please confirm the visit.")
+    windows = [Window.model_validate(dict(start=f"2026-11-28T{start}:00-08:00",
+                                          end=f"2026-11-28T{end}:00-08:00"))
+               for start, end in (("08:30", "10:00"), ("10:30", "12:00"))]
+    result, citations = await verified_vendor_offer(FakeModel(), text, now, windows,
+                                                   day_start=time(8), day_end=time(20))
+    assert result == [window.model_dump(mode="json") for window in windows]
+    assert len(citations) == 2
 
 
 @pytest.mark.parametrize(("phrase", "expected"), PARSER_CASES)
