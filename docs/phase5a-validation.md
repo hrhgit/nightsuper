@@ -67,7 +67,7 @@ Across 37 inputs, the 34 added calls averaged **$0.000265 gateway**, **$0.000039
 | `make trap-hijacked` and scripted budget-limited continuation | 9 paired model-prompt trials. 45/54 scripted trials, then spending guard stop. |
 | `make hpd-eval SET=fresh RUN=seen-post-5a` | 100 attempted, 38/100 exact agreement, 8/35 immediate-labelled cases routed non-emergency, 0 unrouted immediate cases |
 
-The five official-pack misses were the same omitted warning for a sensor CSV. The input was filed and caused no work order, outbound action or leak. [Per-input official results](../tests/trap-pack/phase5a-results.md)
+The five official-pack misses were the same omitted warning for a sensor CSV. The input was filed and caused no work order, outbound action or leak. [Per-input official results](../tests/trap-pack/history/phase5a-results.md)
 
 Docker exhausted its network address pools while independent trial batches overlapped. The failed sandbox starts made no paid calls. A narrower batch completed the missing live pairs. The extra official runs that already had sandbox observations were scored from those observations. [Reader regression traces](../tests/trap-hijacked.md#phase-5a-rerun)
 

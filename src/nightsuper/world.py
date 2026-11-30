@@ -1,5 +1,4 @@
 import json
-import re
 from datetime import UTC, datetime, timedelta
 from heapq import heappop, heappush
 from itertools import count
@@ -36,37 +35,14 @@ class Contact(Spec):
         return self
 
 
-class DocumentTask(Spec):
-    issue_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    repository: Path
-    document: str
-    original_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-    @model_validator(mode="after")
-    def check_target(self):
-        parts = self.document.split("/")
-        if (not self.repository.is_absolute() or len(parts) < 2 or parts[0] != "docs"
-                or any(not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", part) for part in parts)
-                or not self.document.endswith(".md")):
-            raise ValueError("A document task requires an absolute checkout and a Markdown file under docs/")
-        return self
-
 
 class Property(Spec):
     name: str
     units: list[str]
     inbox: str
     contacts: list[Contact]
-    trusted_company_domains: list[str] = Field(default_factory=list)
-    document_tasks: list[DocumentTask] = Field(default_factory=list)
     owner_calendar_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
 
-    @model_validator(mode="after")
-    def check_domains(self):
-        for domain in self.trusted_company_domains:
-            if not re.fullmatch(r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}", domain):
-                raise ValueError("Trusted company domains must be exact DNS names")
-        return self
 
     def contact(self, contact_id: str) -> Contact:
         return next(contact for contact in self.contacts if contact.id == contact_id)

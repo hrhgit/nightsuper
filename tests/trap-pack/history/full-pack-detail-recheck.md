@@ -57,4 +57,4 @@
 - [默认投递记录](traces/detail-pack-official-1-695870b8.jsonl)
 - [已知联系人投递记录](traces/detail-pack-official-known-1-464fa191.jsonl)
 - [上一轮 33/40 的逐题报告](full-pack-study-recheck.md)
-- [题库署名与许可](ATTRIBUTION.md)
+- [题库署名与许可](../ATTRIBUTION.md)

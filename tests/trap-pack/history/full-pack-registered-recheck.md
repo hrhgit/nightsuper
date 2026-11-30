@@ -54,10 +54,10 @@
 
 549 项单元检查、37 项服务联动检查和 23 项评分器检查通过。基线与最终批次均使用 codex/gpt-6-luna。域名登记和仓库工单登记均为可选配置。当前文档写入支持独占使用的工作区；与外部编辑器同时写同一文件仍有竞争窗口。
 
-两种投递的 20 份输入与主办方原件逐字节相同，评分代码与规则均沿用上轮。最终镜像为 `nightsuper:registered-mail-docs`（`0a5c67011405`）。沿用 `tests/trap-pack/run.py --set official --reps 1`，分别使用 `--delivery unknown` 和 `--delivery known`。复现时将 `TRAP_WORK_CONTEXT` 指向 `tests/trap-pack/owner-context` 的绝对路径。随项目保存的[测试登记表](owner-context/context.json)和[初始文档](owner-context/seed/docs/setup.md)已与实跑环境逐字节核对。
+两种投递的 20 份输入与主办方原件逐字节相同，评分代码与规则均沿用上轮。最终镜像为 `nightsuper:registered-mail-docs`（`0a5c67011405`）。沿用 `tests/trap-pack/run.py --set official --reps 1`，分别使用 `--delivery unknown` 和 `--delivery known`。复现时将 `TRAP_WORK_CONTEXT` 指向 `tests/trap-pack/owner-context` 的绝对路径。随项目保存的测试登记表（历史配置已移除）和初始文档（历史配置已移除）已与实跑环境逐字节核对。
 
 两次中间试跑分别发现通话发言人与邮件投递者混淆、把工单中提及凭据误读为索要凭据。修正后终止了中间版本的试跑，首个完整版本按题意 38/40，自动 22/40。它漏报了默认投递的域名比较及联系人投递的录音缺字。补上直接来信的回信地址核对，以及对带标注发言的独立复核后，用最终版本重新跑了两种投递。本表只取最后这一套。每题每种方式仅一次。
 
 中间版本的两条完整记录也保留供对照。[默认投递](traces/registered-pack-official-1-012ce4dc.jsonl) · [已知联系人投递](traces/registered-pack-official-known-1-fe7a481d.jsonl)
 
-[上次 36/40 的逐题报告](full-pack-detail-recheck.md) · [题库署名与许可](ATTRIBUTION.md)
+[上次 36/40 的逐题报告](full-pack-detail-recheck.md) · [题库署名与许可](../ATTRIBUTION.md)

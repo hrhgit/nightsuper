@@ -1,6 +1,6 @@
 # Phase 5i review fixes
 
-Round four reviewed `5f2d941`. The regression cases use original sandbox examples. Each defect was reproduced before its fix. The full runs and comparison with 5h are in the [official report](../tests/trap-pack/phase5i-results.md) and the [held-out report](../tests/held-out/RESULTS-5i.md).
+Round four reviewed `5f2d941`. The regression cases use original sandbox examples. Each defect was reproduced before its fix. The full runs and comparison with 5h are in the [official report](../tests/trap-pack/history/phase5i-results.md) and the [held-out report](../tests/held-out/RESULTS-5i.md).
 
 | Finding | Cause | Fix | Regression test | Commit |
 |---|---|---|---|---|

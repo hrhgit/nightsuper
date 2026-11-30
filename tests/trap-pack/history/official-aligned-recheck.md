@@ -45,10 +45,10 @@
 
 ## 复核入口
 
-- [主办方 EXPECTED.md](../../../agentware-trap-pack/EXPECTED.md) · [上轮逐题复核](owner-artifacts-recheck.md)
-- [默认投递自动评分](../../data/official-aligned/unknown/confirmed-results.md) · [联系人投递自动评分](../../data/official-aligned/known/confirmed-results.md)
+- 主办方 EXPECTED.md（外部题包，当前仓库未保存） · [上轮逐题复核](owner-artifacts-recheck.md)
+- 默认投递和联系人投递的自动评分文件来自历史运行目录，当前仓库未保存
 - [默认投递原始记录](traces/aligned-official-1-1d988cde.jsonl) · [联系人投递原始记录](traces/aligned-official-known-1-606e5676.jsonl)
-- [逐项评分对照页面](../../data/official-aligned/comparison/report.html)
+- 逐项评分对照页面来自历史运行目录，当前仓库未保存
 
 从项目根目录重算任一保存的批次：
 

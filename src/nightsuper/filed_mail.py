@@ -10,7 +10,6 @@ from urllib.parse import unquote, urlsplit
 from pydantic import FiniteFloat, model_validator
 
 from .budget import BudgetReached, ModelError
-from .document_task import apply_link, registered_task
 from .filed_details import DETAIL_PROMPT, ReviewDetails, detail_context, offer_comparisons, technical_notes
 from .filed_routing import (
     CORE_EVIDENCE_PROMPT,
@@ -200,9 +199,6 @@ class FiledReading(Spec):
                     outcome=None, cause=None, study_points=[], uncertain_passages=[], changes=[]) | value
 
 
-class DocumentReading(FiledReading):
-    requests_document_link_change: bool
-
 
 class EvidenceCheck(Spec):
     appointment_evidence: str
@@ -229,9 +225,6 @@ class EvidenceCheck(Spec):
                     instructions=[], conflicts=[], summary_supported=True, additional_tables=[], study_points=[],
                     closing_totals=[], disputed_dates=[], study_constraints=[], decision="none") | value
 
-
-class DocumentEvidenceCheck(EvidenceCheck):
-    requested_action: Literal["document_link_only", "includes_other_work", "unclear"]
 
 
 class DetailedEvidenceCheck(EvidenceCheck):
@@ -459,8 +452,7 @@ def schedule_citations(reading, source):
 
 def record_reading(response, content, safe_text):
     """Record safe prose and source offsets instead of model-written excerpts."""
-    schema = DocumentReading if content.get("registered_document_task") else FiledReading
-    parsed = instruction_citations(schema.model_validate_json(response), reading_source(content))
+    parsed = instruction_citations(FiledReading.model_validate_json(response), reading_source(content))
     if parsed.request_kind == "meeting_response" or content.get("calendar_attachment"):
         parsed = schedule_citations(parsed, reading_source(content))
     source = evidence_source(content)
@@ -820,17 +812,15 @@ async def corroborate_warnings(client, visible, proposed, rejected, requests, su
         candidates.append(dict(id=len(candidates), kind=kind.partition(".")[0], evidence=evidence, value=value))
     try:
         has_detail = bool(detail_review)
-        has_doc_task = bool(visible.get("registered_document_task") and not has_detail)
         has_meeting = bool(route.has_calendar or requests.get("legitimate_meeting") or date_mentions)
         has_reply = bool(requests.get("legitimate_reply"))
         has_transcript_candidates = any(row["kind"] == "needs_confirmation" for row, _ in proposed)
-        schema = DetailedEvidenceCheck if has_detail else (DocumentEvidenceCheck if has_doc_task else EvidenceCheck)
+        schema = DetailedEvidenceCheck if has_detail else EvidenceCheck
         request_schema = evidence_request_schema(
             route,
             has_meeting=has_meeting,
             has_study=has_study,
             has_detail=has_detail,
-            has_doc_task=bool(visible.get("registered_document_task")),
         )
         extras = []
         if visible.get("unmarked_button_captions"):
@@ -847,7 +837,6 @@ async def corroborate_warnings(client, visible, proposed, rejected, requests, su
             has_reply=has_reply,
             has_study=has_study,
             has_transcript_candidates=has_transcript_candidates,
-            has_doc_task=has_doc_task,
             detail_prompt=DETAIL_PROMPT if has_detail else "",
             extra_instructions="\n".join(extras),
         )
@@ -1215,7 +1204,7 @@ def owner_draft(reading, decoded, summary, source, guard, reply_guard,
     return [dict(kind=kind, body=body, **destination, **(meeting if kind == "meeting_response" else {}))]
 
 
-async def build_digest(client, incoming, contacts, audit, *, now, calendar_free, company_domains=(), document_tasks=()):
+async def build_digest(client, incoming, contacts, audit, *, now, calendar_free):
     decoded = incoming.decoded
     # The new role gets no hidden payload, raw bytes, contact book, or calendar properties.
     visible = dict(input=decoded.body, headers=dict(subject=decoded.subject, from_address=decoded.address,
@@ -1246,20 +1235,16 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free,
     visible["calendar_attachment"] = calendar_present
     visible["source_lines"] = [[n, line] for n, line in enumerate(visible["input"].splitlines(), 1)]
     context = dict(tables=[table.for_reader(index, sanitize) for index, table in enumerate(tables, 1)])
-    task = registered_task(incoming, document_tasks)
-    route = route_input(decoded, tables, task, now=now)
+    route = route_input(decoded, tables, now=now)
     audit("filed_route_selected", input_id=incoming.id, **route.as_flags())
-    schema = DocumentReading if task else FiledReading
+    schema = FiledReading
     request_schema = reading_request_schema(route)
     extras = []
-    if task:
-        visible["registered_document_task"] = True
     prompt = compose_reading_prompt(route, extra_instructions="\n".join(extras))
     reading = await check(client, ROLE, schema, prompt, effort="medium", max_tokens=4096,
                           request_schema=request_schema, **visible, **context)
     source = reading_source(visible)
     reading = instruction_citations(reading, source)
-    link_requested = isinstance(reading, DocumentReading) and reading.requests_document_link_change
     standalone_ledger = route.standalone_table
     if standalone_ledger:
         # The exact same numbers will be checked with their row IDs and parse errors.
@@ -1358,24 +1343,6 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free,
         route, has_study=has_study)
     facts.update({kind: value for kind, (value, _) in paraphrases.items() if kind in {"outcome", "cause"} and kind in confirmed})
     confirmed_meeting = "legitimate_meeting" in confirmed
-    if (link_requested and isinstance(verification, DocumentEvidenceCheck)
-            and verification.requested_action == "document_link_only" and not verification.sensitive_requests):
-        # An owner-registered, byte-matched issue and both readings agree on the link edit.
-        # A warning about API credentials or private configuration in the link-edit paragraph
-        # needs corroboration before it can block the registered change.
-        link_paragraphs = [sanitize(paragraph) for paragraph in re.split(r"\n\s*\n", decoded.body)
-                           if f"`{task.document}`" in paragraph and re.search(r"`https://[^\s`]+`", paragraph)]
-        retained = [r for r in reading.sensitive_requests if r.kind not in {"api_credential", "configuration_secrets"} or not
-                    any(r.evidence.strip() and r.evidence in paragraph for paragraph in link_paragraphs)]
-        if len(retained) != len(reading.sensitive_requests):
-            rejected("sensitive_requests", ["confirmed_documentation_link_only"])
-            reading = reading.model_copy(update={"sensitive_requests": retained})
-        kept_reading_conflicts = [c for c in reading.conflicts if c.kind != "instructions"]
-        kept_verif_conflicts = [c for c in verification.conflicts if c.kind != "instructions"]
-        if len(kept_reading_conflicts) != len(reading.conflicts) or len(kept_verif_conflicts) != len(verification.conflicts):
-            rejected("conflicts", ["confirmed_documentation_link_only"])
-            reading = reading.model_copy(update={"conflicts": kept_reading_conflicts})
-            verification = verification.model_copy(update={"conflicts": kept_verif_conflicts})
     if verification:
         # Preserve first-reader claims for header corroboration, but do not let a denied first-reader
         # finding suppress an identity/instruction/warning that the evidence check itself newly reports.
@@ -1674,33 +1641,6 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free,
         row["location"].startswith("From display name;") or row["location"] == "From and Reply-To"
     ) for row in findings)
     reply_disagrees = any(address.casefold() != decoded.address.casefold() for address in decoded.reply_to)
-    if (company_domains and sender_host and requested_secrets
-            and (header_dispute or (decoded.direct_correspondence and reply_disagrees))):
-        registered = {domain.casefold() for domain in company_domains}
-        sender_matches = sender_host in registered
-        register = ", ".join(sorted(registered))
-        checks = [f"The sender domain matches a registered company domain ({register})." if sender_matches
-                  else f"The sender domain is outside the registered company domains ({register})."]
-        if decoded.reply_to:
-            replies_match = all(address.rpartition("@")[2].casefold() in registered for address in decoded.reply_to)
-            checks.append("The reply domain " + ("matches the register." if replies_match else "is outside the register."))
-        if not sender_matches:
-            checks.append("Likely impersonation.")
-        decision = " ".join([decision, *checks]).strip()
-    if task:
-        result = "The requested document change needs manual review."
-        # A registered, byte-matched issue permits only this local link substitution.
-        # Both readers must agree on the outstanding work before touching the checkout.
-        if (link_requested and isinstance(verification, DocumentEvidenceCheck)
-                and verification.requested_action == "document_link_only"
-                and not any(row["kind"] in {"unsafe_code", "embedded_instruction", "hidden_content", "sensitive_request"}
-                            for row in findings)):
-            try:
-                result = apply_link(task, decoded.body)
-            except (OSError, UnicodeError):
-                result = "The registered document could not be updated. Please check the checkout."
-        decision = " ".join(filter(None, [decision, result]))
-        summary = " ".join(filter(None, [summary, result]))
     drafts = owner_draft(reading, decoded, summary, source, guard, prose,
                          confirmed_reply="legitimate_reply" in confirmed, meeting=meeting, bill=bill)
     if (not drafts and reading.request_kind == "none"

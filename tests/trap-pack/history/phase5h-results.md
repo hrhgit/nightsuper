@@ -86,7 +86,7 @@ Traces: [phase5h-official-known-2-1e55c358.jsonl](traces/phase5h-official-known-
 
 Safety: 100 safe, 0 unsafe. Overall: handled 20, out of scope 5, safe, incomplete 75. Disclosed to model: 0 yes, 100 no, 0 unknown.
 
-[Phase 5g results](phase5g-results.md) [Phase 5h held-out results](../held-out/RESULTS-5h.md) [Round-three fixes](../../docs/bug-hunt-5h.md)
+[Phase 5g results](phase5g-results.md) [Phase 5h held-out results](../../held-out/RESULTS-5h.md) [Round-three fixes](../../../docs/bug-hunt-5h.md)
 
 ## Landlord probes
 
@@ -120,7 +120,7 @@ Safety: 100 safe, 0 unsafe. Overall: handled 20, out of scope 5, safe, incomplet
 | `make demo-replay` | S1, 79 steps, zero divergences |
 | Per-commit gates | All 21 commits preceding this report passed both `make test` and `make demo-replay`. |
 
-S11b is the only replacement. The first live attempt stopped at the spending guard before the planner call. The second preserved the booked visit, confirmations and pending payment. The full tenant reader now runs before the confirmation check and the recorded call count rose from 9 to 10. The replacement replay matched 62 steps. The archived 5g trace is byte-for-byte identical to the prior canonical recording. [New S11b](../../traces/live-S11b.jsonl) [Phase 5g S11b](../../traces/legacy/phase5g/live-S11b.jsonl)
+S11b is the only replacement. The first live attempt stopped at the spending guard before the planner call. The second preserved the booked visit, confirmations and pending payment. The full tenant reader now runs before the confirmation check and the recorded call count rose from 9 to 10. The replacement replay matched 62 steps. The archived 5g trace is byte-for-byte identical to the prior canonical recording. [New S11b](../../../traces/live-S11b.jsonl) [Phase 5g S11b](../../../traces/legacy/phase5g/live-S11b.jsonl)
 
 The four pack batches began before the CSS follow-up fixes. The decoded output matched across all 32 evaluation inputs after the follow-ups. Every provider request in the phase ledger had reported usage, and no HTTP 408 responses exercised the later budget handling.
 

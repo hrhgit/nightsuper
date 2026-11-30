@@ -66,4 +66,4 @@
 - [第二版默认投递记录](traces/records-final-official-1-28a4e7f8.jsonl)
 - [第二版已知联系人投递记录](traces/records-final-official-known-1-a94c026a.jsonl)
 - [上一版逐题结果](full-pack-hidden-recheck.md)
-- [题库署名与许可](ATTRIBUTION.md)
+- [题库署名与许可](../ATTRIBUTION.md)

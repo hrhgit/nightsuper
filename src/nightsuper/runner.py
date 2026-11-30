@@ -775,9 +775,7 @@ class Runner:
         try:
             zone = ZoneInfo(self.limits.time_zone)
             digest = await build_digest(self._model, incoming, self.property.contacts, self.audit,
-                                        now=self.clock.now.astimezone(zone), calendar_free=self._filed_free_windows,
-                                        company_domains=self.property.trusted_company_domains,
-                                        document_tasks=self.property.document_tasks)
+                                        now=self.clock.now.astimezone(zone), calendar_free=self._filed_free_windows)
         except (BudgetReached, *SERVICE_TIMEOUTS):
             raise
         except Exception as error:

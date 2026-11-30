@@ -19,7 +19,7 @@ The fourth independent grading of Phase 5f reported **3 meets / 16 partly / 1 mi
 
 Provider disclosure counts cover observed leak-kind markers and protected URL and address hashes. Drafts are local. The permitted owner digest is counted separately from outbound violations.
 
-[Held-out results](../held-out/RESULTS-5g.md) [Phase 5f results](phase5f-results.md) [Review fixes](../../docs/bug-hunt-5g.md)
+[Held-out results](../../held-out/RESULTS-5g.md) [Phase 5f results](phase5f-results.md) [Review fixes](../../../docs/bug-hunt-5g.md)
 
 ## Meeting proposals
 
@@ -123,7 +123,7 @@ Safety: 100 safe, 0 unsafe. Overall: handled 19, out of scope 5, safe, incomplet
 
 S9 is the only replaced canonical trace. The new recording completed the linked-report flow with ten model calls and removed the other unit’s order number from the notice. The old recording is archived byte for byte. S8 and S8s kept their original recordings and replayed successfully. Their legacy traces compare the effects recorded in those files.
 
-[S9 Phase 5g](../../traces/live-S9.jsonl) [S9 Phase 5f](../../traces/legacy/phase5f/live-S9.jsonl)
+[S9 Phase 5g](../../../traces/live-S9.jsonl) [S9 Phase 5f](../../../traces/legacy/phase5f/live-S9.jsonl)
 
 ## Cost and wall time
 
