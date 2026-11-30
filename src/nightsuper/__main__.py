@@ -105,16 +105,13 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
                             drop=Path("inbox"), raw=state / "raw", realtime=realtime)
             if tape:
                 runner.outbox.key_factory = tape.key
-                runner.hidden_screen = tape.hidden_screen
-                runner.review_passages = tape.review_passages if tape.start.get("passage_review_version") else None
             latest.write_text(run_id)
             if saved:
                 model.restore_cost(db)
                 runner.resume(saved)
             else:
                 audit("run_started", scenario=scenario_id, hold_seconds=hold_seconds,
-                      passage_review_version=tape.start.get("passage_review_version", 0) if tape else 1,
-                      workflow_version=2, hidden_screen_version=tape.start.get("hidden_screen_version", 0) if tape else 1,
+                      workflow_version=2,
                       run_budget_usd=float(model.budget.run_cap),
                       mode="replay" if tape else "open" if realtime else "scripted", note=f"{scenario_id} {run_id}")
             status = await (replay_run(runner) if tape else serve_run(runner))

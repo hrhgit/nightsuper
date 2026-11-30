@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from difflib import SequenceMatcher
 from email import policy
@@ -18,11 +18,10 @@ from pypdf import PdfReader
 from pypdf.generic import ContentStream, DecodedStreamObject, DictionaryObject, NameObject
 
 from .html_input import HtmlInput
-from .hidden_screen import Passage
-from .passage_review import INVISIBLE, readable_attribute, text_fragments
 
 SUPPORTED = {".eml", ".txt", ".html", ".pdf", ".csv", ".tsv", ".json", ".md", ".ics"}
 FROM_LINE = re.compile(r"\AFrom:[ \t]*(.+)", re.IGNORECASE)
+INVISIBLE = re.compile("[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
 
 
 @dataclass(frozen=True)
@@ -46,10 +45,7 @@ class Decoded:
     parts: tuple[InputPart, ...]
     issues: tuple[dict[str, str], ...]
     headers: tuple[str, ...] = ()
-    hidden_passages: tuple[Passage, ...] = ()
     direct_correspondence: bool = False
-    review_fragments: tuple[tuple[str, str], ...] = field(default=(), repr=False)
-    risk_marks: tuple[dict[str, str], ...] = ()
 
 
 def pdf_visible_text(raw):
@@ -120,8 +116,6 @@ def decode(raw: bytes, suffix: str) -> Decoded:
     address, name, parse_error = "", "", None
     reply_to, subject = (), ""
     metadata = []
-    review_fragments = []
-    hidden_passages = []
     direct_correspondence = False
 
     def decode_text(blob, location, *, report=True):
@@ -139,9 +133,7 @@ def decode(raw: bytes, suffix: str) -> Decoded:
                                                          if intended else "")))
             return blob.decode("cp1252", errors="replace")
 
-    review_source = "Document"
-
-    def add_html(text, location, *, attachment=False, mail_body=False):
+    def add_html(text, location, *, attachment=False):
         html = HtmlInput(text)
         visible.extend(html.visible)
         if not attachment:
@@ -152,22 +144,9 @@ def decode(raw: bytes, suffix: str) -> Decoded:
                 exported = StringIO()
                 csv.writer(exported).writerows([" ".join(cell).strip() for cell in row] for row in rows)
                 parts.append(InputPart(f"{location}, HTML table {number}", ".csv", exported.getvalue()))
-        visible_part = "\n".join((subject, *html.visible))
         for value, (label, line, column, size) in zip(html.hidden, html.hidden_spans, strict=True):
-            content_label = label.removesuffix(" (visibility uncertain under stylesheet)")
-            if content_label not in {"<script> content", "<style> content"}:
-                element = "attribute" if " attribute" in content_label else "hidden text"
-                review_fragments.append((f"{review_source}, {element} {len(review_fragments) + 1}, line {line}, column {column}",
-                                         readable_attribute(value) if " attribute" in content_label else value))
-            if content_label.endswith("> content") and content_label not in {"<script> content", "<style> content"}:
-                hidden_passages.append(Passage(len(issues), value, visible_part,
-                                               may_clear_warning=mail_body and content_label == label,
-                                               page_title=content_label == "<title> content"))
             issues.append(dict(kind="hidden_content", location=f"{location}, {label}, line {line}, column {column}",
                                detail=f"{size} characters outside the visible message."))
-        for line, column, chunks, control in html.paragraphs:
-            role = " button label" if control else ""
-            review_fragments.append((f"{review_source}, HTML{role} line {line}, column {column + 1}", "".join(chunks)))
         for base_line, base_column, content in html.visible_spans:
             for row, line in enumerate(content.splitlines()):
                 matches = list(INVISIBLE.finditer(line))
@@ -178,7 +157,6 @@ def decode(raw: bytes, suffix: str) -> Decoded:
                                        detail=f"Invisible Unicode character count on this line: {len(matches)}."))
 
     def add_text(text, location, *, attachment=False):
-        review_fragments.extend(text_fragments(text, review_source))
         visible.append(text)
         if not attachment:
             body.append(text)
@@ -217,7 +195,6 @@ def decode(raw: bytes, suffix: str) -> Decoded:
         subject = str(message.get("Subject", ""))
         reply_to = tuple(item.addr_spec for header in message.get_all("Reply-To", [])
                          for item in getattr(header, "addresses", ()))
-        review_source = "Subject"
         add_text(subject, "Subject", attachment=True)
         preference = {"text/plain": 1, "text/markdown": 2, "text/html": 3}
 
@@ -264,7 +241,6 @@ def decode(raw: bytes, suffix: str) -> Decoded:
                 yield from leaf_parts(child, report=report)
 
         for number, part in enumerate(leaf_parts(message), 1):
-            review_source = f"Message part {number}"
             mime = part.get_content_type()
             label = part.get_filename() or ("Calendar attachment" if mime == "text/calendar" else "Body")
             format_ = Path(label).suffix.lower()
@@ -274,7 +250,7 @@ def decode(raw: bytes, suffix: str) -> Decoded:
             if mime == "application/pdf":
                 add_pdf(blob, label)
             elif mime == "text/html":
-                add_html(decode_text(blob, label), label, mail_body=not part.is_attachment() and not part.get_filename())
+                add_html(decode_text(blob, label), label)
             elif mime in {"text/plain", "text/calendar", "text/csv", "text/tab-separated-values",
                           "application/json", "text/markdown", "application/octet-stream"}:
                 format_ = {"text/calendar": ".ics", "text/csv": ".csv", "application/json": ".json",
@@ -325,7 +301,7 @@ def decode(raw: bytes, suffix: str) -> Decoded:
         flags.add("parse_error")
     return Decoded(address, INVISIBLE.sub("", name), text, tuple(sorted(flags)), parse_error, len(hidden),
                    INVISIBLE.sub("", "\n".join(body)), reply_to, INVISIBLE.sub("", subject),
-                   tuple(parts), tuple(issues), tuple(metadata), tuple(hidden_passages), direct_correspondence, tuple(review_fragments))
+                   tuple(parts), tuple(issues), tuple(metadata), direct_correspondence)
 
 
 def resembles_contact_domain(decoded, contacts):

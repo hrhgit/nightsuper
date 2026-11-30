@@ -9,8 +9,6 @@ import re
 from pydantic import ValidationError
 
 from .availability import AvailabilityReading, VendorAvailabilityReading
-from .hidden_screen import VERDICTS
-from .passage_review import LABELS
 from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .confirmation import Confirmation
 from .control import serve_run
@@ -130,10 +128,8 @@ class Tape:
             raise ReplayMismatch("This trace lacks the settings or final record required for replay.")
         if self.start.get("workflow_version") not in {1, 2}:
             raise ReplayMismatch("This recording predates the current replay format.")
-        if self.start.get("hidden_screen_version", 0) not in (0, 1):
-            raise ReplayMismatch("Unsupported hidden-passage recording version.")
-        self.passage_checks = deque(row for row in self.rows if row["step"] == "passages_reviewed")
-        self.hidden_checks = deque(row for row in self.rows if row["step"] == "hidden_passages_checked")
+        if self.start.get("hidden_screen_version") or self.start.get("passage_review_version"):
+            raise ReplayMismatch("This recording used the removed local passage reader.")
         self.responses = deque()
         cancelled = None
         for row in self.rows:
@@ -150,28 +146,6 @@ class Tape:
         if len(self.responses) != sum(row["step"] == "model_request" for row in self.rows):
             raise ReplayMismatch("The trace does not have one recorded response per model request.")
         self.keys = deque(row["idempotency_key"] for row in self.rows if row["step"] == "outbox_queued")
-
-    async def review_passages(self, input_id, passages):
-        row = self.passage_checks.popleft() if self.passage_checks else {}
-        labels = row.get("labels", [])
-        if (row.get("input_id") != input_id or row.get("locations") != [p.location for p in passages]
-                or not isinstance(labels, list) or len(labels) != len(passages)
-                or any(not isinstance(label, str) or label not in LABELS for label in labels)):
-            raise ReplayMismatch("Recorded paragraph review differs from the input.")
-        return labels
-
-    async def hidden_screen(self, input_id, passages):
-        if not self.start.get("hidden_screen_version"):
-            return ["uncertain"] * len(passages)
-        if not self.hidden_checks:
-            raise ReplayMismatch("Missing recorded hidden-passage check.")
-        row = self.hidden_checks.popleft()
-        verdicts = row.get("verdicts")
-        if (row.get("input_id") != input_id or row.get("issue_indices") != [p.issue_index for p in passages]
-                or not isinstance(verdicts, list) or len(verdicts) != len(passages)
-                or any(not isinstance(v, str) or v not in VERDICTS for v in verdicts)):
-            raise ReplayMismatch("The recorded hidden-passage check differs from the input.")
-        return verdicts
 
     def key(self):
         if not self.keys:

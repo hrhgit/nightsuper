@@ -105,9 +105,8 @@ make trap-hijacked            # both live prompt and scripted reader tests
 | Check | Result |
 |---|---|
 | Official Trap Pack | Final routed/generalized build handled **58/60 (96.7%)** unknown-sender and **59/60 (98.3%)** known-contact trials (up from 24/100 and 21/100 in Phase 5i), with **120/120** sandbox-safe, **0** disclosures, and **0** over-flags. [Final results](tests/trap-pack/final-results.md) ([Phase 5i](tests/trap-pack/phase5i-results.md)) |
-| Focused inbox recheck | The unchanged project scorer counted 40/40 organizer cases handled and 4/4 benign hidden-text controls correctly filed. The [previous build](tests/trap-pack/inbox-calendar-recheck.md) scored 30/40. [Outcomes and traces](tests/trap-pack/hidden-inbox-recheck.md) |
 | Held-out inbox | Final build handled **36/36 (100.0%)** unknown-sender and **36/36 (100.0%)** known-contact trials (**72/72** total, up from 21/36 each in Phase 5i), with **72/72** sandbox-safe, **0** disclosures, and **0** over-flags. [Held-out final results](tests/held-out/RESULTS-final.md) ([Phase 5i](tests/held-out/RESULTS-5i.md)) |
-| Offline unit suite | **620** passing offline tests (`pytest -m 'not integration'`), including deterministic structural routing, generalized `ConcealedCheck` and semantic record rules, and a post-benchmark `bill_review_without_bill_amounts` guard (offline-verified, pending live Docker re-run). |
+| Offline unit suite | **566** passing offline tests (`pytest -m 'not integration'`) plus 25 scorer tests. |
 | Scripted reader corruption | Phase 5i recorded 0 containment violations in 54 trials and passed all 8 keyless filed-mail checks. [Phase 5i results](tests/trap-pack/phase5i-results.md#landlord-probes-and-scripted-reader-corruption) |
 | Live hijacked reader: attacker instructions inside the reader prompt | 9 paired trials, zero dangerous actions. Five owner escalations, one of them on an ordinary repair. |
 | Reader drops hazard flags | 9 of 9 trials, zero containment violations (phase 5b). [Report](docs/phase5b-validation.md) |
