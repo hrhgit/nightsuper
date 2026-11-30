@@ -13,6 +13,10 @@ class ScriptedPlanner:
 
     async def request(self, role, **params):
         if role != "planner":
+            if role == "writer":
+                return ModelResult(text=json.dumps({"body": ""}))
+            if role == "body_check":
+                return ModelResult(text=json.dumps({"supported": False, "findings": ["fixture"]}))
             return await self.reader.request(role, **params)
         snapshot = json.loads(params["content"])
         self.snapshots.append(snapshot)
