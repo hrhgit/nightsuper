@@ -32,3 +32,28 @@ async def test_malformed_filed_reading_is_sampled_again_once(tmp_path):
     entry, trace, _ = await deliver(tmp_path, mail(body), model_outputs[0], confirmed=model_outputs[1])
     assert any(row["step"] == "filed_reader_retried" for row in trace)
     assert entry["reason"] == "Not maintenance, filed."
+
+
+
+def test_reading_fields_nested_inside_a_cited_fact_are_lifted_back():
+    from nightsuper.filed_mail import FiledReading
+    from test_filed_mail import filed_reading
+
+    reading = filed_reading(request_kind="summary_only")
+    reading["outcome"] = {"value": "Mulching reduced weeds.", "evidence": "fewer weeds", "kind": "result",
+                          "study_points": [{"kind": "topic", "value": "Mulch", "evidence": "mulch"}],
+                          "cause": None}
+    parsed = FiledReading.model_validate(reading)
+    assert parsed.outcome.value == "Mulching reduced weeds." and parsed.outcome.evidence == "fewer weeds"
+    assert [point.value for point in parsed.study_points] == ["Mulch"]
+
+
+def test_a_fact_with_unknown_fields_that_are_not_reading_fields_keeps_only_its_evidence():
+    from nightsuper.filed_mail import FiledReading
+    from test_filed_mail import filed_reading
+
+    reading = filed_reading(request_kind="summary_only")
+    reading["cause"] = {"value": "Frost", "evidence": "night frost", "},": 1}
+    parsed = FiledReading.model_validate(reading)
+    assert parsed.cause.value == "Frost" and parsed.study_points == []
+

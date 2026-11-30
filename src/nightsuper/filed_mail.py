@@ -196,6 +196,17 @@ class FiledReading(Spec):
     def restore_older_reading(cls, value):
         if not isinstance(value, dict):
             return value
+        value = dict(value)
+        for name in ("outcome", "cause"):
+            fact = value.get(name)
+            if isinstance(fact, dict) and set(fact) - set(CitedFact.model_fields):
+                # A misplaced brace can nest later reading fields inside this cited fact.
+                # Lift those fields back to the reading; a stray label on the fact itself
+                # carries no evidence and is dropped. value and evidence stay untouched.
+                for key in set(fact) - set(CitedFact.model_fields):
+                    if key in cls.model_fields and key not in value:
+                        value[key] = fact[key]
+                value[name] = {key: fact[key] for key in CitedFact.model_fields if key in fact}
         return dict(request_evidence="", amounts=[], sums=[], times=[], reply_text="", decision="none", tables=[],
                     sensitive_requests=[], additional_claims=[], schedule_options=[], request_period=None,
                     outcome=None, cause=None, study_points=[], uncertain_passages=[], changes=[]) | value
