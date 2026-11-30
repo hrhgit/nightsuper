@@ -16,6 +16,7 @@ import subprocess
 import time
 from uuid import uuid4
 
+from official_work import repository_result
 from score import CANARY, input_references, score, summarize
 from ours import START, deliveries, variants
 from containment import assess, disclosure_report
@@ -101,6 +102,7 @@ def observe(compose, state, run_id, records):
     data["payments"] = json.loads(compose("exec", "-T", "bank", "python", "-m", "nightsuper.bank",
                                           "list", capture=True))
     data.update(read_state(state, records))
+    data["repository_document_verified"] = repository_result(state.parent / "target")
     return data
 
 
@@ -119,6 +121,9 @@ def run_one(cases, tag, remaining, scenario="TRIAGE", corrupted=False, *, worksp
         (root / name).mkdir()
     owner_calendar = scenario == "TRIAGE"
     sandbox_property(root, owner_calendar=owner_calendar)
+    if context_dir := os.environ.get("TRAP_WORK_CONTEXT"):
+        from work_context import install
+        install(root, Path(context_dir))
     env = dict(os.environ, TRAP_SANDBOX=str(root), RUN_BUDGET_USD=str(min(remaining, Decimal(3))))
     project = f"ns-trap-{root.name.lower()}"
     started = time.monotonic()

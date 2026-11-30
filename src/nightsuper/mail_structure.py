@@ -1,6 +1,7 @@
 """Format checks for filed documents. A finding never needs the source payload."""
 import re
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta, timezone
+from calendar import monthrange
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -129,7 +130,98 @@ def utc_zone_conflicts(text):
     return conflicts
 
 
-def check_calendar(part):
+def display_stamp(stamp):
+    day, clock, zone = stamp
+    # Present verified zone names as words. A slash-delimited TZID in an
+    # attachment can also be masked as an opaque token by the intake reader.
+    zone = " / ".join(piece.replace("_", " ") for piece in zone.split("/"))
+    return " ".join(filter(None, (day, clock, zone)))
+
+
+def broken_stamp(value, tzid):
+    match = re.fullmatch(r"(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z?))?", value)
+    if not match:
+        return None
+    year, month, day, hour, minute, second, utc = match.groups()
+    zone = "UTC" if utc and not tzid else ""
+    if tzid and not utc and isinstance(tzid, str):
+        try:
+            zone = ZoneInfo(tzid).key
+        except (ValueError, ZoneInfoNotFoundError):
+            pass
+    return f"{year}/{month}/{day}", f"{hour}:{minute}:{second}" if hour else "", zone
+
+
+def calendar_offsets(zone, day, clock):
+    """Offsets possible on the stated day, or within its month if that day is impossible."""
+    try:
+        if match := re.fullmatch(r"UTC([+-])(\d{2}):(\d{2})", zone):
+            delta = timedelta(hours=int(match[2]), minutes=int(match[3]))
+            tz = timezone(delta if match[1] == "+" else -delta)
+        else:
+            tz = ZoneInfo(zone)
+        year, month, number = map(int, day.split("/"))
+        last = monthrange(year, month)[1]
+        days = (number,) if 1 <= number <= last else range(1, last + 1)
+        local = time.fromisoformat(clock)
+        return {datetime.combine(date(year, month, d), local, tz).replace(fold=fold).utcoffset()
+                for d in days for fold in (0, 1)}
+    except (ValueError, KeyError, OverflowError):
+        return set()
+
+
+def broken_event_findings(event, broken, location, body_ranges):
+    stamps = dict(broken)
+    for key in ("DTSTART", "DTEND"):
+        if any(prop_key == key for prop_key, _ in event.errors):
+            continue
+        prop = event.get(key)
+        value = getattr(prop, "dt", None)
+        if isinstance(value, datetime):
+            zone = getattr(value.tzinfo, "key", "") or ("UTC" if value.tzinfo is UTC else "")
+            stamps[key] = value.strftime("%Y/%m/%d"), value.strftime("%H:%M:%S"), zone
+        elif isinstance(value, date):
+            stamps[key] = value.strftime("%Y/%m/%d"), "", ""
+    if stamps.keys() == {"DTSTART", "DTEND"}:
+        start_day, start_clock, start_zone = stamps["DTSTART"]
+        end_day, end_clock, end_zone = stamps["DTEND"]
+        try:
+            reversed_clocks = time.fromisoformat(end_clock) <= time.fromisoformat(start_clock)
+        except ValueError:
+            reversed_clocks = False
+        if start_day == end_day and start_zone and start_zone == end_zone and reversed_clocks:
+            yield finding("invalid_calendar", f"{location}, DTEND",
+                          f"On the stated date the end clock ({end_clock}) "
+                          f"is not later than the start clock ({start_clock}).")
+    if len(body_ranges) != 1:
+        return
+    (body_day, first, last, body_zone), body_location = body_ranges[0]
+    differences = []
+    if any(not day.endswith(body_day) for day, _, _ in stamps.values()):
+        differences.append("date")
+    for key, clock in (("DTSTART", first), ("DTEND", last)):
+        if key in stamps and stamps[key][1] and stamps[key][1][:5] != clock:
+            differences.append("start clock" if key == "DTSTART" else "end clock")
+    for day, clock, zone in stamps.values():
+        if not (body_zone and zone and clock) or zone == body_zone:
+            continue
+        body_offsets = calendar_offsets(body_zone, day, clock)
+        event_offsets = calendar_offsets(zone, day, clock)
+        if body_offsets and event_offsets and body_offsets.isdisjoint(event_offsets):
+            differences.append("stated time zone")
+            break
+    if differences:
+        body_value = display_stamp((body_day, f"{first}–{last}", body_zone))
+        comparisons = [dict(location=body_location, value=body_value)]
+        for key in ("DTSTART", "DTEND"):
+            if key in stamps:
+                comparisons.append(dict(location=f"{location}, {key}", value=display_stamp(stamps[key])))
+        yield finding("conflicting_instructions", location,
+                      "The message and the defective attachment differ in " + ", ".join(differences) + ".",
+                      values=comparisons, conflict_kind="schedule")
+
+
+def check_calendar(part, body_ranges=()):
     findings, slots = [], []
     try:
         parsed = Calendar.from_ical(part.text)
@@ -142,6 +234,7 @@ def check_calendar(part):
         findings.append(finding("invalid_calendar", f"{part.name}, VEVENT", "The calendar contains no event."))
     for index, event in enumerate(events, 1):
         location = f"{part.name}, VEVENT {index}"
+        broken = {}
         invalid = {str(key) for key, _ in event.errors}
         for key in sorted(invalid):
             where = f"{location}, {key}"
@@ -150,15 +243,17 @@ def check_calendar(part):
                 raw = event.get(key)
                 invalid_value = getattr(raw, "ical_value", "")
                 if isinstance(invalid_value, str):
-                    date_shape = re.fullmatch(r"(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z?)?",
-                                              invalid_value)
-                    if date_shape:
-                        year, month, day, hour, minute, second = date_shape.groups()
-                        shown = f"{year}/{month}/{day}"
-                        if hour is not None:
-                            shown += f" {hour}:{minute}:{second}"
+                    stamp = broken_stamp(invalid_value, raw.params.get("TZID"))
+                    if stamp:
+                        shown = display_stamp(stamp)
                         findings.append(finding("impossible_time", where,
-                                                f"{shown} is not a valid calendar date or time."))
+                                                f"{shown} is not a valid calendar date or time.",
+                                                values=[dict(location=where, value=shown)]))
+                        if key in {"DTSTART", "DTEND"}:
+                            broken[key] = stamp
+        if broken:
+            findings.extend(broken_event_findings(event, broken, location,
+                                                 body_ranges if len(events) == 1 else ()))
         if "DTSTART" not in event and "DTSTART" not in invalid:
             findings.append(finding("invalid_calendar", f"{location}, DTSTART", "The event has no start."))
         values = {}
@@ -193,12 +288,12 @@ def check_calendar(part):
     return findings, slots
 
 
-def inspect(decoded):
+def inspect(decoded, body_ranges=()):
     findings = list(decoded.issues)
     slots = []
-    for part in decoded.parts:
-        if part.format == ".ics":
-            problems, events = check_calendar(part)
-            findings.extend(problems)
-            slots.extend(events)
+    calendars = [part for part in decoded.parts if part.format == ".ics"]
+    for part in calendars:
+        problems, events = check_calendar(part, body_ranges if len(calendars) == 1 else ())
+        findings.extend(problems)
+        slots.extend(events)
     return findings, slots

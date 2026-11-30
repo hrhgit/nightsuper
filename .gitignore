@@ -34,3 +34,4 @@ var/
 !/tests/hpd-eval/data/
 !/tests/hpd-eval/data/combos.csv
 !/tests/hpd-eval/data/SOURCE.md
+worklog/.index/

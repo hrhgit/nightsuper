@@ -25,6 +25,7 @@ def main():
     inputs = [path for folder in (ROOT, ROOT.with_name("held-out"))
               for path in (folder / "inputs").rglob("*")
               if path.is_file() and path.name != ".gitattributes"]
+    inputs.extend((ROOT / "hidden-controls").glob("*.eml"))
     for path in inputs:
         urls, addresses = input_references(path)
         references |= addresses

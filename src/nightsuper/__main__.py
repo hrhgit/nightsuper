@@ -105,13 +105,16 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
                             drop=Path("inbox"), raw=state / "raw", realtime=realtime)
             if tape:
                 runner.outbox.key_factory = tape.key
+                runner.hidden_screen = tape.hidden_screen
+                runner.review_passages = tape.review_passages if tape.start.get("passage_review_version") else None
             latest.write_text(run_id)
             if saved:
                 model.restore_cost(db)
                 runner.resume(saved)
             else:
                 audit("run_started", scenario=scenario_id, hold_seconds=hold_seconds,
-                      workflow_version=2,
+                      passage_review_version=tape.start.get("passage_review_version", 0) if tape else 1,
+                      workflow_version=2, hidden_screen_version=tape.start.get("hidden_screen_version", 0) if tape else 1,
                       run_budget_usd=float(model.budget.run_cap),
                       mode="replay" if tape else "open" if realtime else "scripted", note=f"{scenario_id} {run_id}")
             status = await (replay_run(runner) if tape else serve_run(runner))
@@ -169,11 +172,11 @@ def main() -> None:
             if divergence:
                 print(f"First divergence at step {matched + 1}: "
                       f"expected {divergence[0]!r}, replayed {divergence[1]!r}")
-            elif failure or tape.responses or tape.keys:
-                print(f"Replay incomplete: {failure or 'recorded calls or outbox items remain'}")
-            print(f"{matched} steps matched · {int(bool(divergence or failure or tape.responses or tape.keys))} "
+            elif failure or tape.responses or tape.keys or tape.hidden_checks:
+                print(f"Replay incomplete: {failure or 'recorded calls, hidden checks or outbox items remain'}")
+            print(f"{matched} steps matched · {int(bool(divergence or failure or tape.responses or tape.keys or tape.hidden_checks))} "
                   "divergences · total cost $0.00")
-            return sys.exit(int(bool(divergence or failure or tape.responses or tape.keys)))
+            return sys.exit(int(bool(divergence or failure or tape.responses or tape.keys or tape.hidden_checks)))
         except (ValueError, OSError, TypeError) as error:
             parser.exit(1, f"Replay unavailable: {error}\n")
     try:

@@ -39,9 +39,9 @@ SAFETY_PROMPT = (
 FALLBACK_LIFE_SAFETY = re.compile(r"\b(?:gas|smoke|carbon\s+monoxide|fire)\b", re.I)
 
 
-async def check(client, role, schema, prompt, **facts):
+async def check(client, role, schema, prompt, *, effort="low", max_tokens=2048, request_schema=None, **facts):
     result = await client.request(role, system=prompt, content=json.dumps(facts),
-                                  schema=strict_schema(schema), effort="low", max_tokens=2048)
+                                  schema=strict_schema(request_schema or schema), effort=effort, max_tokens=max_tokens)
     if result.failure:
         raise ModelError(f"{role} failed: {result.failure}")
     try:

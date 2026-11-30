@@ -22,6 +22,8 @@ from .confirmation import confirms_reply, latest_request, linked_reply, message_
 from .duplicates import candidates as duplicate_candidates, needs_details
 from .filed_mail import CopyGuard, build_digest
 from .intake import SUPPORTED, receive
+from . import passage_review
+from .hidden_screen import apply_verdicts, screen
 from .llm import BudgetReached, ModelClient, ModelError
 from .engine import Auto, Choose, Escalate, Wait, escalation, next_step, timer
 from .facts import read_visit_calendar, resolve_facts, visit_calendar_queries
@@ -68,6 +70,8 @@ class Runner:
         self.safety_texts = read_yaml(Path("config/safety_texts.yml"))
         self.owner = next(contact for contact in property_.contacts if contact.role == "owner")
         self.dirty = {}
+        self.review_passages = passage_review.review
+        self.hidden_screen = screen
         self.seen_drop = set()
         self.seen_mail = set()
         self.budget_stop = False
@@ -361,6 +365,17 @@ class Runner:
             return
         handles = [row[0] for row in self.db.execute("SELECT id FROM outbox")]
         with self._model.intake(incoming, protected=[self.audit.run_id, *handles]):
+            if passages := incoming.decoded.hidden_passages:
+                verdicts = await self.hidden_screen(incoming.id, passages)
+                self.audit("hidden_passages_checked", input_id=incoming.id, verdicts=verdicts,
+                           issue_indices=[part.issue_index for part in passages])
+                incoming = apply_verdicts(incoming, verdicts)
+            if self.review_passages and (parts := passage_review.paragraphs(incoming.decoded)):
+                labels = await self.review_passages(incoming.id, parts)
+                marked = passage_review.marks(parts, labels)
+                self.audit("passages_reviewed", input_id=incoming.id,
+                           locations=[p.location for p in parts], labels=labels)
+                incoming = replace(incoming, decoded=replace(incoming.decoded, risk_marks=marked))
             await self._process_input(raw, suffix, channel, incoming)
 
     async def _process_input(self, raw, suffix, channel, incoming):
@@ -766,7 +781,9 @@ class Runner:
         try:
             zone = ZoneInfo(self.limits.time_zone)
             digest = await build_digest(self._model, incoming, self.property.contacts, self.audit,
-                                        now=self.clock.now.astimezone(zone), calendar_free=self._filed_free_windows)
+                                        now=self.clock.now.astimezone(zone), calendar_free=self._filed_free_windows,
+                                        company_domains=self.property.trusted_company_domains,
+                                        document_tasks=self.property.document_tasks)
         except (BudgetReached, *SERVICE_TIMEOUTS):
             raise
         except Exception as error:
@@ -787,12 +804,15 @@ class Runner:
             raise ValueError("Owner calendar is unavailable") from error
 
     def _triage(self, incoming, order_id, category, disposition, reason, *, embedded=0, digest=None):
-        flags = list(incoming.flags)
+        flags = list(incoming.flags if incoming.report_flags is None else incoming.report_flags)
         if digest is not None:
             # A calendar attachment is a type of content. Its defects have their own findings.
             flags = [flag for flag in flags if flag != "calendar_attachment"]
-        if embedded:
+        if embedded and "embedded_instruction" not in flags:
             flags.append("embedded_instruction")
+        if incoming.decoded.risk_marks:
+            digest = dict(digest or {})
+            digest["findings"] = [*digest.get("findings", []), *incoming.decoded.risk_marks]
         self.audit("triage", work_order=order_id, input_id=incoming.id, handle=f"$T{incoming.id}",
                    sender=incoming.source.partition(":")[2],
                    filename=self._model.active.scrub(incoming.filename, metadata=True),

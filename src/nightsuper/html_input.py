@@ -187,12 +187,19 @@ def transparent(value):
     return False
 
 
+PARAGRAPH_BOUNDARIES = set("address article aside blockquote body br button caption dd div dl dt fieldset figcaption "
+                           "figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol p pre section "
+                           "table td th tr ul".split())
+
+
 class HtmlInput(HTMLParser):
     def __init__(self, source):
         super().__init__()
         self.visible, self.hidden, self.stack = [], [], []
         self.hidden_spans, self.visible_spans = [], []
         self.tables, self.table_stack = [], []
+        self.paragraphs = []
+        self.new_paragraph = True
         self.styles = []
         self.unknown_stylesheet = False
         for style in STYLE.findall(source):
@@ -219,6 +226,8 @@ class HtmlInput(HTMLParser):
         self.hidden_spans.append((label, line, column + 1, len(value)))
 
     def handle_starttag(self, tag, attributes):
+        if tag in PARAGRAPH_BOUNDARIES:
+            self.new_paragraph = True
         attrs = {key: value or "" for key, value in attributes}
         for key, value in attrs.items():
             if value and (key in {"alt", "title"} or key.startswith("data-")
@@ -234,6 +243,11 @@ class HtmlInput(HTMLParser):
         _, hidden, ignored, *_ = state
         if tag not in VOID:
             self.stack.append(state)
+        if (tag == "input" and not hidden and not ignored
+                and attrs.get("type", "text").casefold() in {"text", "number"}
+                and re.fullmatch(NUMBER, attrs.get("value", ""), flags=re.I)):
+            # Read the displayed numeric field through the same path as other visible text.
+            self.handle_data(attrs["value"])
         if tag == "table":
             rows = []
             self.table_stack.append(rows)
@@ -302,6 +316,8 @@ class HtmlInput(HTMLParser):
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
+        if tag in PARAGRAPH_BOUNDARIES:
+            self.new_paragraph = True
         if tag == "table" and self.table_stack:
             self.table_stack.pop()
         for index in range(len(self.stack) - 1, -1, -1):
@@ -316,11 +332,18 @@ class HtmlInput(HTMLParser):
     def handle_data(self, data):
         tag, hidden, ignored, _, _, _, uncertain, _ = self.stack[-1] if self.stack else self.root
         uncertain |= self.unknown_stylesheet
+        if not (hidden or ignored or uncertain or self.new_paragraph or data.strip()):
+            self.paragraphs[-1][2].append(data)
         if ignored != "style" and data.strip():
             if hidden or ignored or uncertain:
                 note = " (visibility uncertain under stylesheet)" if uncertain else ""
                 self.hide(f"<{tag}> content{note}", data)
             else:
+                if self.new_paragraph:
+                    control = any(item[0] == "button" for item in self.stack)
+                    self.paragraphs.append((*self.getpos(), [], control))
+                    self.new_paragraph = False
+                self.paragraphs[-1][2].append(data)
                 self.visible.append(data)
                 self.visible_spans.append((*self.getpos(), data))
                 if self.table_stack and any(element[0] in {"td", "th"} for element in self.stack):

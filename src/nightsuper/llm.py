@@ -78,6 +78,8 @@ class MeteredClient:
         if self.provider == "openai" and "/" in self.models["reader"]:
             channel = self.models["reader"].rsplit("/", 1)[0]
             self.models["checks"] = f"{channel}/{self.models['checks']}"
+        if filed_model := os.getenv("FILED_READER_MODEL"):
+            self.models["filed_reader"] = filed_model
         if {model_name(model) for model in self.models.values()} - self.prices.keys():
             raise ValueError("Configured model is missing a price in config/prices.yml")
         self.calls = 0

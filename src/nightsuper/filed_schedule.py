@@ -1,9 +1,10 @@
 """Verify dates and times cited by a filed-mail reading, and compare appointments."""
 import re
 from datetime import UTC, date, datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo
+from functools import cache
+from zoneinfo import ZoneInfo, available_timezones
 
-from .availability import DAY, WEEKDAYS, local_day
+from .availability import DAY, MONTHS, NAMED_ZONES, OFFSETS, WEEKDAYS, clock_parts, clock_time, local_day
 from .mail_structure import DATE, ISO_DATE_TIME, date_value, time_value
 
 DAYS = re.compile(rf"(?<![\w/])(?:\d{{4}}/\d{{1,2}}/\d{{1,2}}|{DAY})(?![\d/])", re.I)
@@ -11,15 +12,64 @@ CLOCKS = re.compile(
     r"(?<!\d)(?:\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?|\d{1,2}\s*[ap]\.?m\.?|\b(?:noon|midnight)\b)"
     r"(?:Z|[+-]\d{2}:\d{2})?(?![\d:])", re.I,
 )
-ZONES = re.compile(
-    r"\b(?:UTC|GMT|UK|British|Pacific|Eastern|Central|Mountain|PST|PDT|EST|EDT|CST|CDT|MST|MDT)\b",
-    re.I,
-)
-NAMED_ZONES = {
-    "pacific": "America/Los_Angeles", "eastern": "America/New_York",
-    "central": "America/Chicago", "mountain": "America/Denver", "utc": "UTC", "gmt": "UTC", "uk": "Europe/London", "british": "Europe/London",
-}
-OFFSETS = {"pst": -8, "pdt": -7, "mst": -7, "mdt": -6, "cst": -6, "cdt": -5, "est": -5, "edt": -4}
+ZONES = re.compile(rf"\b(?:{'|'.join(NAMED_ZONES)}|{'|'.join(OFFSETS)})\b", re.I)
+
+
+# Extract only the date and two clocks from a cited appointment range. Keep a
+# yearless date yearless when comparing it with an invalid calendar property.
+_MONTH = "|".join(sorted(MONTHS, key=len, reverse=True))
+_WRITTEN_DATE = (rf"(?P<iso>\d{{4}}[-/]\d{{1,2}}[-/]\d{{1,2}})|"
+                 rf"(?P<day>\d{{1,2}}) (?P<month>{_MONTH})|(?P<month_first>{_MONTH}) (?P<day_last>\d{{1,2}})")
+DATED_RANGE = re.compile(
+    rf"(?<![\w/])(?:{_WRITTEN_DATE})(?:,? (?P<year>\d{{4}}))?[, ]+(?:at |from )?"
+    r"(?P<start>\d{1,2}:\d{2}(?: ?[ap]m)?)\s*(?:to|until|[-–—])\s*"
+    r"(?P<end>\d{1,2}:\d{2}(?: ?[ap]m)?)(?![\d:])", re.I)
+
+
+@cache
+def city_zones():
+    names = {}
+    for key in available_timezones():
+        if "/" in key and not key.startswith(("posix/", "right/", "SystemV/")):
+            city = key.rsplit("/", 1)[1].replace("_", " ").casefold()
+            names[city] = key if city not in names else None
+    return names
+
+
+def dated_range(excerpt):
+    matches = list(DATED_RANGE.finditer(excerpt))
+    if len(matches) != 1:
+        return None
+    item, = matches
+    try:
+        if item["iso"]:
+            parsed = date_value(item["iso"])
+            day = parsed.strftime("%Y/%m/%d")
+        else:
+            month = MONTHS[(item["month"] or item["month_first"]).lower()]
+            parsed = date(int(item["year"] or 2000), month, int(item["day"] or item["day_last"]))
+            day = parsed.strftime("%Y/%m/%d" if item["year"] else "%m/%d")
+        left, right = (clock_parts(item[key]) for key in ("start", "end"))
+        start = clock_time(left, right[2]).isoformat(timespec="minutes")
+        end = clock_time(right, left[2]).isoformat(timespec="minutes")
+    except ValueError:
+        return None
+    # Associate a named zone only with this range's trailing zone declaration.
+    tail = excerpt[item.end():].lstrip()
+    token = re.match(r"([A-Za-z]+/[A-Za-z_/]+|[A-Za-z]+)\b", tail)
+    zone = ""
+    if token:
+        name = token[1]
+        if "/" in name:
+            try:
+                zone = ZoneInfo(name).key
+            except (KeyError, ValueError):
+                pass
+        elif assigned := named_zone(name):
+            zone = str(assigned)
+        elif label := re.match(r"([a-z]+(?: [a-z]+)*?) time\b", tail, re.I):
+            zone = city_zones().get(label[1].casefold()) or ""
+    return day, start, end, zone
 
 
 def read_clock(text):
@@ -182,3 +232,43 @@ def relative_windows(excerpt, context, now):
         if first < last:
             result.append((first.astimezone(UTC), last.astimezone(UTC)))
     return result
+
+
+# English calendar dates in prose. The reader decides which dates refer to competing deadlines.
+_ORDINALS = ("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth "
+             "thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth "
+             "twenty-first twenty-second twenty-third twenty-fourth twenty-fifth twenty-sixth "
+             "twenty-seventh twenty-eighth twenty-ninth thirtieth thirty-first").split()
+_DAY_NUMBER = r"(?:[0-9]{1,2}(?:st|nd|rd|th)?|" + "|".join(re.escape(x).replace(r"\-", "[- ]") for x in reversed(_ORDINALS)) + ")"
+_PROSE_DATE = re.compile(
+    rf"\b(?:(?P<day>{_DAY_NUMBER})(?:\s+of)?\s+(?P<month>{_MONTH})|"
+    rf"(?P<month_first>{_MONTH})\s+(?P<day_last>{_DAY_NUMBER}))\b"
+    rf"(?:,?\s+(?P<year>[0-9]{{4}})\b)?(?:[, ]+\s*(?:(?:at|by)\s+)?(?P<clock>{CLOCKS.pattern}))?", re.I)
+
+
+_NUMERIC_DATE = re.compile(
+    rf"(?<![\w/])(?P<date>(?:[0-9]{{4}}[-/][0-9]{{1,2}}[-/][0-9]{{1,2}}|"
+    rf"[0-9]{{1,2}}/[0-9]{{1,2}}(?:/[0-9]{{4}})?))(?![\w/])"
+    rf"(?:[, ]+\s*(?:(?:at|by)\s+)?(?P<clock>{CLOCKS.pattern}))?", re.I)
+
+
+def prose_dates(line):
+    for match in _NUMERIC_DATE.finditer(line):
+        label = match["date"]
+        # Keep regional day/month order as printed when the locale is unknown.
+        if match["clock"]:
+            label += " at " + match["clock"]
+        yield match[0], label
+    for match in _PROSE_DATE.finditer(line):
+        day = (match["day"] or match["day_last"]).lower().replace(" ", "-")
+        number = _ORDINALS.index(day) + 1 if day in _ORDINALS else int(re.match(r"[0-9]+", day)[0])
+        month = (match["month"] or match["month_first"]).lower()
+        year = match["year"]
+        try:
+            date(int(year or 2000), MONTHS[month], number)
+        except ValueError:
+            continue
+        label = f"{number} {month.title()}" + (" " + year if year else "")
+        if match["clock"]:
+            label += " at " + match["clock"]
+        yield match[0], label
