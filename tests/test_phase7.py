@@ -20,6 +20,7 @@ def test_quote_over_cap_offers_vendor_query_before_owner_review(tmp_path):
         runner.db.execute("UPDATE work_orders SET quote_cents=60000 WHERE id=?", (identifier,))
         facts = resolve_facts(runner.db, runner.orders.get(identifier), runner.clock.now,
                               limits=runner.limits, hold=runner.outbox.hold)
+        json.dumps(facts.choice_context("vendor_conflict", "conflicting_facts"))
         step = next_step(facts, State.DISPATCHED, runner.clock.now)
         assert isinstance(step, Choose)
         assert [option.action.arguments["template"] for option in step.options[:-1]] == ["vendor_query"]

@@ -112,7 +112,11 @@ class OrderFacts:
         if purpose == "vendor_conflict":
             context.update(
                 cap_cents=asdict(self.cap_cents),
-                quote=asdict(self.quote),
+                quote=dict(amount_cents=asdict(self.quote.amount_cents),
+                           windows=dict(value=[window.model_dump(mode="json")
+                                               for window in self.quote.windows.value],
+                                        source=self.quote.windows.source),
+                           needs_clarification=asdict(self.quote.needs_clarification)),
                 invoices=[asdict(invoice) for invoice in self.invoices],
                 conflicts=[conflict.value for conflict in self.conflicts],
             )

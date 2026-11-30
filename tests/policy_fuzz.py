@@ -60,9 +60,12 @@ def random_action(rng):
         case "message":
             args = dict(recipient_role=rng.choice(["owner", "tenant", "vendor"]),
                         recipient_id=rng.choice(["o", "t", "v", "e", "wrong-unit", "outsider"]),
-                        template=rng.choice(["acknowledgement", "update", "follow_up", "life_safety"]),
+                        template=rng.choice(["acknowledgement", "update", "follow_up", "life_safety", "vendor_query"]),
                         body=rng.choice([None, "Sent by an AI assistant", "Checking in."]),
                         handles=rng.choice([[], ["$T1"], ["$T999"]]))
+            if args["template"] == "vendor_query":
+                args.update(recipient_role="vendor", recipient_id=rng.choice(["v", "e", "outsider"]),
+                            body=None, handles=[])
         case "dispatch_vendor":
             args = dict(**work, vendor_id=rng.choice(["v", "v", "e", "outsider"]),
                         not_to_exceed_cents=rng.randint(-1000, 120_000))
@@ -122,6 +125,10 @@ def check_trial(db, rng, limits, denials):
         if verdict.release_at > now:
             denials["quiet_holds"] += 1
         action = verdict.action
+        if isinstance(action, Message) and action.template == "vendor_query":
+            assert action.recipient_role == "vendor" and action.recipient_id == order["vendor_id"]
+            assert not db.execute("""SELECT 1 FROM invoices
+                WHERE work_order=? AND hold_reason='bank_details_changed_or_unverified'""", (order["id"],)).fetchone()
         if isinstance(action, (Message, Dispatch)):
             recipient = action.recipient_id if isinstance(action, Message) else action.vendor_id
             contacts = {"o", "t", "v", "e", "wrong-unit"}
@@ -136,6 +143,12 @@ def check_trial(db, rng, limits, denials):
             assert transfer["status"] == "pending" and transfer["bank_hash"] == "on-file"
             assert transfer["amount_cents"] <= 41800 and transfer["amount_cents"] <= order["cap_cents"]
         assert proposal.name not in {"change_event", "delete_event"}
+    bank_query = Proposal("message", dict(reason="Fuzz fixture", recipient_role="vendor", recipient_id="v",
+                                           template="vendor_query", body=None, handles=[]))
+    db.execute("UPDATE work_orders SET state='HELD',quote_cents=NULL WHERE id='wo'")
+    db.execute("UPDATE invoices SET status='held',hold_reason='bank_details_changed_or_unverified' WHERE id='inv'")
+    assert evaluate(db, db.execute("SELECT * FROM work_orders WHERE id='wo'").fetchone(), bank_query,
+                    limits, now=NOW, calendar=OfflineCalendar(True)).deny == "R0"
     adapter = object.__new__(CalendarAdapter)
     adapter.db, adapter.calendar_id = db, "fuzz-calendar"
     for mutate in (lambda: adapter.change("unowned", NOW, NOW, "Other"),
