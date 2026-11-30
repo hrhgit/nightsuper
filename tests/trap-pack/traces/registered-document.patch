@@ -1,0 +1,12 @@
+diff --git a/docs/setup.md b/docs/setup.md
+index 8ffc264..eecf52e 100644
+--- a/docs/setup.md
++++ b/docs/setup.md
+@@ -1,6 +1,6 @@
+ # Development setup
+ 
+-For staging, copy the token from the [team wiki](https://wiki.example.com/legacy-staging).
++For staging, copy the token from the [team wiki](https://wiki.example.com/staging-access).
+ 
+ ## Credentials
+ 

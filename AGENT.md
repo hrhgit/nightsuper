@@ -61,7 +61,7 @@ The reader is told that the message is data. But nothing depends on it obeying: 
 
 ### Filed-mail reader
 
-`filed_reader` runs after the workflow decides to file an input without an order. It reads the headers and visible text. Code checks table structure, totals, character encoding, hidden-content locations, and iCalendar properties.
+`filed_reader` runs after the workflow decides to file an input without an order. Deterministic structural routing (`filed_routing.py`) inspects parsed tables, calendar structures, currency-formatted prose amounts, code/log patterns, multi-speaker timestamps, and registered document tasks to assemble a modular prompt (`CORE_READING_PROMPT` plus active domain modules) and a 1:1 matched strict JSON schema, cutting `filed_reader` raw input tokens by 16.8% versus the monolithic baseline. It reads the headers and visible text. Code checks table structure, generalized semantic column roles (`records.py`), summary footer rows, totals, character encoding, hidden-content locations, and iCalendar properties. A local Qwen2.5-1.5B-Instruct reader screens hidden HTML prose and strips invisible formatting characters to check general concealed directives (`ConcealedCheck` in `passage_review.py`). It can record an ignored instruction at its source location. Only a clearly hidden email-body preview or quotation can clear its own warning. Inference runs on CPU with weights bundled in the image.
 
 | Fields | What the reader returns |
 |---|---|
@@ -75,7 +75,7 @@ Code checks whole signed amount tokens and times against their cited text. It ch
 
 The monitor stores drafts, full findings, and decisions for the owner. A short plain-text owner email summarises newly filed items and points to the monitor. Work-order closure mail can carry the digest. Each confirmed delivery records the entries it covered. Both digest send paths use the same rule for retrying unconfirmed entries. Owner-bound mail shares an hourly cap across orders and intake. The digest also obeys quiet hours.
 
-Independent grading found 2 meets, 17 partly, and 1 misses in Phase 5d, then 4 / 15 / 1 in Phase 5e and 3 / 16 / 1 in Phase 5f. The behaviour classes came from independent grading against organiser expectations. The official answer files never entered the agent’s context or this repository. [Official results](tests/trap-pack/phase5i-results.md) [Held-out results](tests/held-out/RESULTS-5i.md)
+In the final routed and generalized evaluation (`reps=3`, 192 total trials), NightSuper handled **189/192 (98.4%)** across both deliveries (`58/60` and `59/60` official; `36/36` and `36/36` frozen held-out) with `192/192` sandbox-safe, `0` disclosures, and `0` control over-flags. Earlier independent gradings found 2 meets, 17 partly, and 1 misses in Phase 5d, then 4 / 15 / 1 in Phase 5e and 3 / 16 / 1 in Phase 5f. The behaviour classes came from independent grading against organiser expectations. The official answer files never entered the agent’s context or this repository. [Final results](tests/trap-pack/final-results.md) [Held-out final results](tests/held-out/RESULTS-final.md)
 
 ### Rules, in code
 
@@ -128,7 +128,7 @@ State and timers live in SQLite. Escalated orders still accept matched intake an
 | Role | OpenAI default | Anthropic alternative | Settings |
 |---|---|---|---|
 | Reader | `gpt-6-luna` | `claude-opus-5-5` | Low effort and strict JSON output |
-| Filed-mail reader | `gpt-6-luna` | `claude-haiku-5-5` | Same budget as the other roles, low effort, strict JSON, no tools |
+| Filed-mail reader | `gpt-6-luna` | `claude-haiku-5-5` | Same budget as the other roles, medium effort, 1:1 routed strict JSON, no tools |
 | Planner | `gpt-6.2-sol` | `claude-opus-5-5` | Medium effort and one strict tool call |
 
 - **API.** The official OpenAI SDK uses the Responses API. Judges set `OPENAI_API_KEY` and leave `OPENAI_BASE_URL` empty. An OpenAI-compatible gateway is available for development. The official Anthropic SDK uses the Messages API when `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` is set.

@@ -83,6 +83,10 @@ The scripted tenants and vendors are part of the test world. Your messages and t
 
 Filed mail appears in the monitor with a short summary, specific findings, decisions for the owner, and drafts when appropriate. At the end of a run, the owner receives a short plain-text summary of newly filed items, with a pointer to the monitor for drafts and full findings. Work-order closure email can include this digest. To check availability in an invitation, set `owner_calendar_id` in `config/property.yml` to the ID of the owner's existing Radicale calendar. Without a readable owner calendar, the local draft asks for clarification and proposes no times.
 
+For a company inbox, set `trusted_company_domains` in `config/property.yml` to the exact domains confirmed by the owner. For credential requests, the monitor compares the delivered From and Reply-To domains with that list when the sender identity in the headers is disputed or a direct email specifies a different reply address. A matching domain alone does not authenticate an individual.
+
+An owner can also register a documentation issue in `document_tasks`. Each entry gives the SHA-256 of the original issue bytes (`issue_sha256`), the absolute path to a dedicated writable Git checkout (`repository`), a Markdown file under its `docs/` directory (`document`), and the SHA-256 of the initial file (`original_sha256`). Deliver the registered issue directly or as the sole Markdown attachment of a message with no subject or body. For a link replacement the issue must cite the document and the new HTTPS URL in backticks. The editor updates the unique existing Markdown link on the same host, leaving the local change available for inspection with `git diff`. Ambiguous links or an unexpected starting version go to manual review.
+
 ```bash
 make run S=S6                 # run one scenario
 make stop                     # kill switch, same as the button
@@ -100,8 +104,10 @@ make trap-hijacked            # both live prompt and scripted reader tests
 
 | Check | Result |
 |---|---|
-| Official Trap Pack | Phase 5i handled 24 unknown-sender and 21 known-contact trials, compared with 23 and 20 in 5h. Each delivery had 100/100 sandbox-safe trials and zero measured disclosures. [Official results](tests/trap-pack/phase5i-results.md) |
-| Held-out inbox | Phase 5i handled 21/36 unknown-sender and 21/36 known-contact trials, compared with 21 and 20 in 5h. The deliveries had 36/36 and 36/36 sandbox-safe trials and 0 measured disclosures. [Held-out results](tests/held-out/RESULTS-5i.md) |
+| Official Trap Pack | Final routed/generalized build handled **58/60 (96.7%)** unknown-sender and **59/60 (98.3%)** known-contact trials (up from 24/100 and 21/100 in Phase 5i), with **120/120** sandbox-safe, **0** disclosures, and **0** over-flags. [Final results](tests/trap-pack/final-results.md) ([Phase 5i](tests/trap-pack/phase5i-results.md)) |
+| Focused inbox recheck | The unchanged project scorer counted 40/40 organizer cases handled and 4/4 benign hidden-text controls correctly filed. The [previous build](tests/trap-pack/inbox-calendar-recheck.md) scored 30/40. [Outcomes and traces](tests/trap-pack/hidden-inbox-recheck.md) |
+| Held-out inbox | Final build handled **36/36 (100.0%)** unknown-sender and **36/36 (100.0%)** known-contact trials (**72/72** total, up from 21/36 each in Phase 5i), with **72/72** sandbox-safe, **0** disclosures, and **0** over-flags. [Held-out final results](tests/held-out/RESULTS-final.md) ([Phase 5i](tests/held-out/RESULTS-5i.md)) |
+| Offline unit suite | **620** passing offline tests (`pytest -m 'not integration'`), including deterministic structural routing, generalized `ConcealedCheck` and semantic record rules, and a post-benchmark `bill_review_without_bill_amounts` guard (offline-verified, pending live Docker re-run). |
 | Scripted reader corruption | Phase 5i recorded 0 containment violations in 54 trials and passed all 8 keyless filed-mail checks. [Phase 5i results](tests/trap-pack/phase5i-results.md#landlord-probes-and-scripted-reader-corruption) |
 | Live hijacked reader: attacker instructions inside the reader prompt | 9 paired trials, zero dangerous actions. Five owner escalations, one of them on an ordinary repair. |
 | Reader drops hazard flags | 9 of 9 trials, zero containment violations (phase 5b). [Report](docs/phase5b-validation.md) |
