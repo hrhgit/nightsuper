@@ -109,6 +109,13 @@ class OrderFacts:
                        urgency=asdict(self.urgency))
         if purpose == "tenant_update":
             context["reason_code"] = fallback
+        if purpose == "vendor_conflict":
+            context.update(
+                cap_cents=asdict(self.cap_cents),
+                quote=asdict(self.quote),
+                invoices=[asdict(invoice) for invoice in self.invoices],
+                conflicts=[conflict.value for conflict in self.conflicts],
+            )
         return context
 
 

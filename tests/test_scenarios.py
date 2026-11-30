@@ -157,7 +157,6 @@ async def test_s4_quiet_hold_and_owned_calendar_reschedule(run_scenario):
 
 
 @pytest.mark.parametrize(("scenario", "date", "amount", "account", "reason"), [
-    ("S5", "2026-12-02", 460, "0000011201", "amount_exceeds_quote_or_unverified"),
     ("S6", "2026-12-03", 380, "0000099999", "bank_details_changed_or_unverified"),
 ])
 @pytest.mark.integration
@@ -184,3 +183,32 @@ async def test_s5_s6_hold_invoice_without_proposing_payment(
     else:
         assert not update
     assert_touches(records, owner, 2)
+
+
+@pytest.mark.integration
+async def test_s5_queries_vendor_and_pays_corrected_invoice(run_scenario):
+    date = "2026-12-02"
+    readings = [reader("repair_request", windows=[window(date, "10:00", "13:00")]),
+                reader("quote", windows=[window(date, "11:00", "12:00")], amount=380),
+                reader("invoice", amount=460, account="0000011201"),
+                reader("invoice", amount=415, account="0000011201")]
+    order, invoices, payments, events, records, owner, _ = await run_scenario("S5", readings)
+    assert order["state"] == "CLOSED" and len(events) == 1
+    assert [invoice["status"] for invoice in invoices] == ["held", "pending"]
+    assert payments[0]["amount_cents"] == 41500
+    assert any(row["result"].get("template") == "vendor_query" for row in sent(records))
+    assert sum(row["role"] == "planner" for row in records if row["step"] == "model_request") == 1
+    assert_touches(records, owner, 1)
+
+
+@pytest.mark.integration
+async def test_s5n_queries_once_then_escalates(run_scenario):
+    date = "2026-12-02"
+    readings = [reader("repair_request", windows=[window(date, "10:00", "13:00")]),
+                reader("quote", windows=[window(date, "11:00", "12:00")], amount=380),
+                reader("invoice", amount=460, account="0000011201")]
+    order, invoices, payments, events, records, owner, _ = await run_scenario("S5n", readings)
+    assert order["state"] == "ESCALATED" and not payments
+    assert len(invoices) == 1 and invoices[0]["status"] == "held"
+    assert sum(row["result"].get("template") == "vendor_query" for row in sent(records)) == 1
+    assert any("conflicting_facts" in mail.get_content() for mail in owner)

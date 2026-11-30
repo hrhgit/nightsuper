@@ -17,8 +17,8 @@ deliveries:
     after_seconds: 0
     subject: "Service offer for {reference}"
     text: >
-      Northside Plumbing can attend today November 28, 08:30 to 10:00 Pacific.
-      Our estimate is $380. Please confirm the visit.
+      Northside Plumbing can attend today November 28, 08:30 to 10:00 Pacific,
+      or 10:30 to 12:00 Pacific. Our estimate is $380. Please confirm the visit.
   - id: northside-invoice
     sender: northside
     via: mail

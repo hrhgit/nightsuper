@@ -40,7 +40,7 @@ NEXT_STATES = {
     State.DONE_REPORTED: {State.INVOICED},
     State.INVOICED: {State.PENDING_PAYMENT},
     State.PENDING_PAYMENT: {State.CLOSED},
-    State.HELD: {State.HELD, State.CLOSED},
+    State.HELD: {State.HELD, State.DISPATCHED, State.DONE_REPORTED, State.INVOICED, State.CLOSED},
 }
 
 

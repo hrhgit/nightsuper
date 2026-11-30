@@ -125,6 +125,27 @@ def test_replay_detects_changed_body_or_filed_entry_hash():
         assert compare(expected, changed)[1] is not None
 
 
+async def test_writer_and_body_check_outputs_round_trip(tmp_path):
+    rows = [{"step": "run_started", "run_id": "abcdef123456", "hold_seconds": 20,
+             "workflow_version": 2}, {"step": "model_request", "role": "writer"},
+            {"step": "model_request", "role": "body_check"}]
+
+    def record(step, **row):
+        rows.append(dict(step=step, **row))
+
+    record_response(record, "writer", ModelResult(text=json.dumps({"body": "A typed body."})), "{}")
+    record_response(record, "body_check", ModelResult(text=json.dumps({"supported": True, "findings": []})), "{}")
+    rows.append({"step": "run_finished"})
+    path = tmp_path / "writer.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)))
+    tape = Tape(path)
+    client = RecordedClient(tape, lambda *args, **kwargs: None, Limits.load())
+    assert json.loads((await client.request("writer", content="{}")).text) == {"body": "A typed body."}
+    assert json.loads((await client.request("body_check", content="{}")).text) == {
+        "supported": True, "findings": []
+    }
+
+
 async def test_model_cancellation_then_resume_replays_without_a_key(tmp_path, monkeypatch):
     import asyncio
     from types import SimpleNamespace

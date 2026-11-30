@@ -193,10 +193,13 @@ def test_r6_booking_and_proposals_use_real_windows(order_context):
     assert check(db, "book_visit", args, calendar=calendar).deny == "R6"
 
 
-def test_r8_footer_and_fixed_text(order_context):
+def test_r8_footer_and_written_text(order_context):
     db = order_context
     assert check(db, "message", MESSAGE).deny is None
-    assert check(db, "message", {**MESSAGE, "body":"Replace fixed text."}).deny == "R8"
+    assert check(db, "message", {**MESSAGE, "body":"Replace acknowledgement text."}).deny is None
+    sent_dispatch(db)
+    fixed = {**MESSAGE, "template": "vendor_confirmation", "recipient_role": "vendor", "recipient_id": "v"}
+    assert check(db, "message", {**fixed, "body":"Replace fixed text."}).deny == "R8"
     assert disclose("Update.", "12 Maple St").endswith(
         "Sent by an AI assistant on behalf of the owner of 12 Maple St."
     )

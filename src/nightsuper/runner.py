@@ -35,6 +35,7 @@ from .policy import (disclose, evaluate, invoice_hold_reason, invoice_visit_hold
 from .redaction import RedactedModel
 from .reader import ReaderBudgetReached, ReaderFailure, Window, cents, read
 from .reader_checks import PAYMENT_CHANGE_PROMPT, PaymentChangeScreen, check, screen_safety
+from .writer import BODY_CHECK_PROMPT, BODY_PROMPT, BodyCheck, BodyDraft, validate_body
 from .rules import (
     REFERENCE, duplicate_order, hazard_urgency, inconsistent_invoice_total, invoice_unit_mismatch,
     invoice_facts,
@@ -587,7 +588,7 @@ class Runner:
                         self._escalate(order_id, EscalationReason.CONFLICTING_FACTS,
                                        "The vendor withdrew or increased the booked quote.")
                         return
-                elif order["state"] != State.DISPATCHED and not rescheduling:
+                elif order["state"] not in {State.DISPATCHED, State.HELD} and not rescheduling:
                     return
                 if price is None and reading.message_kind == "vendor_reply":
                     price = order["quote_cents"]
@@ -596,6 +597,14 @@ class Runner:
                     self.db.execute("UPDATE timers SET fired=1 WHERE work_order=? "
                                     "AND reason='vendor_response'", (order_id,))
                 self._recheck_held_vendor_work(order_id)
+                if order["state"] == State.HELD:
+                    cap = min(order["cap_cents"] or 0, self.limits.cap(order["urgency"]))
+                    if price and price <= cap:
+                        self.orders.transition(order_id, State.DISPATCHED)
+                    else:
+                        self._escalate(order_id, EscalationReason.CONFLICTING_FACTS,
+                                       "The vendor reply did not resolve the quote conflict.")
+                        return
                 if order["state"] == State.INVOICED:
                     self._recheck_unpaid_invoice(order_id)
         elif (sender["role"] == "tenant" and (reading.message_kind == "availability" or
@@ -973,7 +982,13 @@ class Runner:
             self._vendor_review(order_id, reading.requests_payment_detail_change)
         elif reason:
             self._void_queued(order_id, {"create_pending_payment": lambda _: True})
-            self.orders.transition(order_id, State.HELD)
+            if order["state"] == State.HELD and self.db.execute(
+                    "SELECT 1 FROM outbox WHERE work_order=? AND status='sent' AND json_extract(payload, '$.template')='vendor_query'",
+                    (order_id,)).fetchone():
+                self._escalate(order_id, EscalationReason.CONFLICTING_FACTS,
+                               "The vendor reply did not resolve the invoice conflict.")
+            else:
+                self.orders.transition(order_id, State.HELD)
         else:
             self.orders.transition(order_id, State.DONE_REPORTED)
             self.orders.transition(order_id, State.INVOICED)
@@ -1071,6 +1086,71 @@ class Runner:
         self.audit("engine_policy_mismatch", work_order=order_id, action=action, denial=denial)
         self._escalate(order_id, EscalationReason.POLICY_BLOCKED, f"{action}: {denial}")
 
+    def _writer_facts(self, order, template):
+        history = outbounds(self.db, order["id"], ("sent", "queued", "sending"))
+        _, tenant_windows, _ = tenant_availability(self.db, order)
+        times = []
+        for window in tenant_windows:
+            times.extend((window.start.isoformat(), window.end.isoformat()))
+        for item in history:
+            times.append(item["at"])
+        hazards = sorted({flag for field in self.orders.inputs(order["id"])
+                          for flag in field.get("hazard_flags", [])})
+        return dict(
+            template=template,
+            property_name=self.property.name,
+            unit=order["unit"],
+            category=order["category"],
+            urgency=order["urgency"],
+            hazard_enums=hazards,
+            not_to_exceed_cents=order["cap_cents"] or self.limits.cap(order["urgency"]),
+            amounts_cents=[order["cap_cents"] or self.limits.cap(order["urgency"])]
+            + ([order["quote_cents"]] if order["quote_cents"] else []),
+            earlier_contact_count=len(history),
+            earlier_contact_times=times,
+            verified_tenant_windows=[window.model_dump(mode="json") for window in tenant_windows],
+            dates=[value for value in times if "T" in value],
+            times=times,
+        )
+
+    def _fixed_body(self, order, template, *, dispatch_cap=None):
+        if template == "acknowledgement":
+            return f"We received the repair report for unit {order['unit']} and are coordinating a visit."
+        if template == "follow_up":
+            return "Can you take this job? Please reply with an estimate and your earliest visit window."
+        return (f"Please attend {self.property.name}, unit {order['unit']}, "
+                f"for {order['urgency'].replace('_', ' ')} {order['category']} maintenance. "
+                f"Do not exceed ${(dispatch_cap or order['cap_cents'] or self.limits.cap(order['urgency'])) / 100:,.2f}. "
+                "Reply with an estimate and the earliest visit window.")
+
+    async def _write_body(self, order, template):
+        facts = self._writer_facts(order, template)
+        fallback = self._fixed_body(order, template, dispatch_cap=facts["not_to_exceed_cents"])
+        failures = []
+        try:
+            draft = await check(self._model, "writer", BodyDraft, BODY_PROMPT,
+                                effort="low", max_tokens=512, **facts)
+        except (BudgetReached, ModelError) as error:
+            failures.append("writer_failure")
+            failures.append("budget_refusal" if isinstance(error, BudgetReached) else "writer_invalid")
+        else:
+            failures.extend(validate_body(draft.body, facts))
+            if not failures:
+                try:
+                    review = await check(self._model, "body_check", BodyCheck, BODY_CHECK_PROMPT,
+                                         effort="low", max_tokens=256, body=draft.body, facts=facts)
+                except (BudgetReached, ModelError) as error:
+                    failures.append("body_check_budget" if isinstance(error, BudgetReached)
+                                    else "body_check_invalid")
+                else:
+                    if not review.supported or review.findings:
+                        failures.extend(["unsupported_claim"] + review.findings)
+            if not failures:
+                return draft.body
+        self.audit("body_fallback", work_order=order["id"], template=template,
+                   checks=list(dict.fromkeys(failures)), source="fixed_template")
+        return fallback
+
     async def _apply_step(self, order, proposal):
         order_id = order["id"]
         verdict = await self._checked_verdict(order, proposal)
@@ -1089,6 +1169,10 @@ class Runner:
             self._escalate(order_id, action.reason_code)
         else:
             arguments = action.model_dump(mode="json", exclude={"reason", "work_order"})
+            if (proposal.name == "dispatch_vendor"
+                    or arguments.get("template") in {"acknowledgement", "dispatch", "follow_up"}):
+                template = "dispatch" if proposal.name == "dispatch_vendor" else arguments["template"]
+                arguments["body"] = await self._write_body(order, template)
             self.outbox.queue(self.clock.now, order_id, proposal.name, arguments,
                               release_at=verdict.release_at)
             if arguments.get("template") == "acknowledgement":
@@ -1373,6 +1457,7 @@ class Runner:
                 raise ValueError("The work order no longer needs a dispatch")
             vendor = self.property.contact(data["vendor_id"])
             result = await self._send(item, vendor, f"Dispatch {order_id}",
+                                data.get("body") or
                                 f"Please attend {self.property.name}, unit {order['unit']}, "
                                 f"for {order['urgency'].replace('_', ' ')} {order['category']} "
                                 f"maintenance. Do not exceed ${data['not_to_exceed_cents'] / 100:,.2f}. "
@@ -1502,12 +1587,25 @@ class Runner:
         template = data["template"]
         subject = f"Maintenance {item.work_order}"
         if template == "acknowledgement":
-            body = f"We received the repair report for unit {order['unit']} and are coordinating a visit."
+            body = data.get("body") or self._fixed_body(order, template)
         elif template in {"request_details", "remind_details"}:
             subject = f"More details for {order['id']}"
             body = "What is broken, and where is it? Please tell us what you notice so we can send the right help."
         elif template == "follow_up":
-            body = "Can you take this job? Please reply with an estimate and your earliest visit window."
+            body = data.get("body") or self._fixed_body(order, template)
+        elif template == "vendor_query":
+            conflict = next((row["hold_reason"] for row in self.db.execute(
+                "SELECT hold_reason FROM invoices WHERE work_order=? AND status='held' ORDER BY input_id DESC",
+                (item.work_order,)) if row["hold_reason"] in {
+                    "amount_exceeds_quote_or_unverified", "amount_exceeds_authority",
+                    "invoice_total_mismatch", "invoice_unit_mismatch",
+                }), None)
+            if conflict:
+                subject = f"Question about invoice {item.work_order}"
+                body = "Please explain the invoice amount or send a corrected invoice for this work order."
+            else:
+                subject = f"Question about quote {item.work_order}"
+                body = "Can this work be completed within the approved cap? If not, please send a revised quote."
         elif template == "confirm_slot":
             slot = data["slot"]
             subject = f"Please confirm visit {item.work_order} [slot:{item.id}]"

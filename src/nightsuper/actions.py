@@ -21,6 +21,7 @@ class Message(Action):
     recipient_role: Literal["owner", "tenant", "vendor"]
     recipient_id: str
     template: Literal["acknowledgement", "follow_up", "vendor_confirmation",
+                      "vendor_query",
                       "tenant_confirmation", "vendor_reschedule_confirmation",
                       "tenant_reschedule_confirmation", "life_safety", "update", "confirm_slot",
                       "request_details", "remind_details"]
@@ -34,6 +35,7 @@ class Message(Action):
 class Dispatch(WorkAction):
     vendor_id: str
     not_to_exceed_cents: int
+    body: str | None = None
 
 
 class ProposeTimes(WorkAction):

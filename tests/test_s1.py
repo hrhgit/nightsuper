@@ -22,6 +22,7 @@ from test_reader import READING
 
 TENANT_WINDOW = dict(start="2026-11-28T08:00:00-08:00", end="2026-11-28T12:00:00-08:00")
 VISIT = dict(start="2026-11-28T08:30:00-08:00", end="2026-11-28T10:00:00-08:00")
+VISIT_LATE = dict(start="2026-11-28T10:30:00-08:00", end="2026-11-28T12:00:00-08:00")
 BASE_INVOICE = {**READING, "hazard_flags": [], "message_kind": "invoice", "amount": 380,
                 "unit": None, "description": "Work completed."}
 READINGS = [
@@ -51,15 +52,16 @@ async def test_s1_with_canned_model_responses_and_real_sandbox(tmp_path):
     audit = Audit(db, clock, trace, run_id)
     mail = Mailpit()
     calendar = CalendarAdapter(db, f"test-{run_id}")
-    model = ScriptedPlanner(READINGS)
+    s1_readings = [*READINGS[:1], {**READINGS[1], "time_windows": [VISIT, VISIT_LATE]}, *READINGS[2:]]
+    model = ScriptedPlanner(s1_readings)
     runner = Runner(db=db, clock=clock, script=Script(scenario, clock), property_=property_,
                     mail=mail, calendar=calendar, bank=BankAdapter(), model=model, audit=audit,
                     limits=Limits.load(), hold_seconds=20, drop=tmp_path / "inbox",
                     raw=tmp_path / "raw")
     try:
         await runner.run()
-        assert model.plans == 0
-        assert sum(role == "reader" for role, _ in model.reader.requests) == len(READINGS)
+        assert model.plans == 1
+        assert sum(role == "reader" for role, _ in model.reader.requests) == len(s1_readings)
         order = db.execute("SELECT * FROM work_orders").fetchone()
         assert order["state"] == "CLOSED"
         assert order["vendor_id"] == "northside"

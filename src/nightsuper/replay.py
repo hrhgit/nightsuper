@@ -20,6 +20,7 @@ from .llm import ModelResult, ToolCall
 from .redaction import BANK_LINE
 from .reader import account_fingerprint, hazard_hints, reading_issues, reading_schema
 from .reader_checks import PaymentChangeScreen, SafetyScreen
+from .writer import BodyCheck
 from .storage import restore_runtime
 
 
@@ -37,6 +38,7 @@ STRUCTURED_CHECKS = {
     "slot_confirmation": Confirmation,
     "tenant_windows": AvailabilityReading,
     "vendor_windows": VendorAvailabilityReading,
+    "body_check": BodyCheck,
 }
 
 
@@ -90,6 +92,13 @@ def record_response(record, role, result, content):
     if role == "planner":
         row["calls"] = [{"name": record.safe_text(call.name),
                          "arguments": record.safe_data(call.arguments)} for call in result.calls]
+    if role == "writer" and not result.failure:
+        try:
+            draft = json.loads(result.text)
+            safe_text = getattr(record, "safe_text", lambda value: value)
+            row["writer"] = {"body": safe_text(draft["body"])}
+        except (ValueError, KeyError, TypeError):
+            row["invalid_reading"] = True
     record("model_response", **row)
 
 
@@ -183,6 +192,8 @@ class RecordedClient:
             return ModelResult(failure=row["failure"])
         if role == "planner":
             return ModelResult(calls=tuple(ToolCall(**call) for call in row["calls"]))
+        if role == "writer":
+            return ModelResult(text=json.dumps(row["writer"]))
         if row.get("invalid_reading"):
             fields = {"hazard_flags": row["hazard_flags"]} if "hazard_flags" in row else {}
             return ModelResult(text=json.dumps(fields))

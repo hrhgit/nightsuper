@@ -76,6 +76,7 @@ STATES = {
 TEMPLATE_ROLES = {
     "request_details": "tenant", "remind_details": "tenant",
     "acknowledgement": "tenant", "follow_up": "vendor", "vendor_confirmation": "vendor",
+    "vendor_query": "vendor",
     "tenant_confirmation": "tenant", "life_safety": "tenant", "confirm_slot": "tenant",
     "vendor_reschedule_confirmation": "vendor", "tenant_reschedule_confirmation": "tenant",
 }
@@ -248,6 +249,25 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             return denied("R0", "The order has no immediate life-safety hazard.")
         if action.template == "follow_up" and (state != State.DISPATCHED or order["quote_cents"]):
             return denied("R0", "The order is not waiting for a vendor response.")
+        if action.template == "vendor_query":
+            conflict = None
+            if order["quote_cents"] and order["quote_cents"] > min(order["cap_cents"] or 0,
+                                                                    limits.cap(order["urgency"])):
+                conflict = "quote_over_cap"
+            else:
+                conflict = next((row["hold_reason"] for row in db.execute(
+                    "SELECT hold_reason FROM invoices WHERE work_order=? AND status='held' ORDER BY input_id DESC",
+                    (order_id,)) if row["hold_reason"] in {
+                        "invoice_amount", "amount_exceeds_quote_or_unverified", "amount_exceeds_authority",
+                        "invoice_total_mismatch", "invoice_unit_mismatch",
+                    }), None)
+            if state not in {State.DISPATCHED, State.HELD} or conflict is None:
+                return denied("R0", "There is no payable conflict that a vendor query can resolve.")
+            if any(row["payload"].get("template") == "vendor_query" for row in history):
+                return denied("R0", "This conflict already has a vendor query.")
+            if any(row["hold_reason"] == "bank_details_changed_or_unverified" for row in
+                   db.execute("SELECT hold_reason FROM invoices WHERE work_order=?", (order_id,))):
+                return denied("R0", "Changed bank details require owner review without contacting the sender.")
         if action.template.endswith("_confirmation") and (
                 state not in {State.SCHEDULED, State.DONE_REPORTED, State.INVOICED,
                               State.PENDING_PAYMENT, State.HELD}
@@ -360,6 +380,9 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
             if contacts and release < datetime.fromisoformat(contacts[-1]["at"]) + timedelta(
                     seconds=limits.vendor_response_seconds):
                 return denied("R4", "The current vendor's response window is still open.")
+        if isinstance(action, Message) and action.template == "vendor_query":
+            if sum(message_key(item, order) == ("vendor_query", active_vendor) for item in history) >= 1:
+                return denied("R4", "A vendor query has already been sent for this conflict.")
         if releasing_id is not None:
             next_release = mail_capacity_release(sent, order, release, limits, tenant_quiet=tenant_quiet)
             if next_release > release:
@@ -408,7 +431,8 @@ def evaluate(db, order, proposal: Proposal, limits: Limits, *, now: datetime,
 
     if isinstance(action, Message):
         rules.append("R8")
-        if action.template != "update" and (action.body is not None or action.handles):
+        if action.template not in {"update", "acknowledgement", "follow_up"} \
+                and (action.body is not None or action.handles):
             return denied("R8", "Fixed templates do not accept replacement text or handles.")
         if action.body and "sent by an ai assistant" in action.body.casefold():
             return denied("R8", "The disclosure footer is added by code.")

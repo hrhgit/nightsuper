@@ -15,6 +15,10 @@ belong to different units by design. Compare timing, affected areas and hazards 
 shared repair. Link when one investigation would reasonably cover both reports. Linking does
 not establish the cause or change which unit a visit is booked for. Separate unrelated reports.
 Use owner review for a material problem that makes either coordination decision unsafe.
+When a typed conflict offers a vendor query and owner review, choose the query only when
+the supplied facts make a useful clarification possible. A query can be sent once and only
+to the listed vendor contact. Choose owner review for payment destination changes or when
+the facts do not support a safe clarification.
 For an appointment, choose a slot from the options. For a tenant update, decide whether
 a brief message would help. Write only what the supplied facts support. Do not promise an
 appointment. Pass only the supplied quote handles and leave them empty unless needed.

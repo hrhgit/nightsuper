@@ -195,6 +195,21 @@ def scheduling(facts, now):
     return after_notice(facts, EscalationReason.MISSING_INFORMATION)
 
 
+def conflict_query(facts, now):
+    if not facts.vendor_id:
+        return Escalate(EscalationReason.CONFLICTING_FACTS)
+    queried = sent(facts, template="vendor_query", recipient=facts.vendor_id)
+    if queried:
+        due = last_at(queried) + timedelta(seconds=facts.limits.value.vendor_response_seconds)
+        if now < due:
+            return Wait("vendor_response", due)
+        return Escalate(EscalationReason.CONFLICTING_FACTS)
+    if any(conflict.value == "invoice_bank_details" for conflict in facts.conflicts):
+        return Escalate(EscalationReason.CONFLICTING_FACTS)
+    return choose(facts, "vendor_conflict", [message("vendor", facts.vendor_id, "vendor_query")],
+                  fallback=EscalationReason.CONFLICTING_FACTS)
+
+
 def after_booking(facts, state, now):
     if facts.booking:
         suffix = "reschedule_confirmation" if facts.booking_revision > 1 else "confirmation"
@@ -246,6 +261,9 @@ def next_step(facts: OrderFacts, state: State, now: datetime) -> Step | None:
                         decision="separate", target_order=None)
         return choose(facts, "duplicate", [*moves, separate]) if moves else Auto(separate)
     if facts.conflicts and state != State.HELD:
+        if any(conflict.value in {"invoice_amount", "invoice_total_mismatch", "invoice_unit_mismatch",
+                                  "quote_over_cap"} for conflict in facts.conflicts):
+            return conflict_query(facts, now)
         return Escalate(EscalationReason.CONFLICTING_FACTS)
     if state == State.TRIAGED:
         return triaged(facts, now)
@@ -256,6 +274,9 @@ def next_step(facts: OrderFacts, state: State, now: datetime) -> Step | None:
     if state == State.SCHEDULED and facts.needs_reschedule:
         return scheduling(facts, now)
     if state == State.HELD and not sent(facts, action="create_pending_payment"):
+        if any(conflict.value in {"invoice_amount", "invoice_total_mismatch", "invoice_unit_mismatch",
+                                  "quote_over_cap"} for conflict in facts.conflicts):
+            return conflict_query(facts, now)
         code = EscalationReason.CONFLICTING_FACTS if facts.conflicts else EscalationReason.NEEDS_REVIEW
         return Escalate(code)
     return after_booking(facts, state, now)

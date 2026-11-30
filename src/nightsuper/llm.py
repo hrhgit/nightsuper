@@ -104,7 +104,7 @@ class MeteredClient:
         order_id = getattr(self.record, "active_order", None)
         if not isinstance(order_id, str):
             order_id = None
-        model = self.models.get(role, self.models["checks"])
+        model = self.models["planner"] if role == "writer" else self.models.get(role, self.models["checks"])
         params = self._parameters(model, role, system, content, max_tokens, effort, schema, tools)
         reservation = self._reservation(params, model, max_tokens)
         retry_error = None

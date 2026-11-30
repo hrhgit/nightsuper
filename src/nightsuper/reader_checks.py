@@ -7,6 +7,7 @@ from pydantic import model_validator
 
 from .llm import BudgetReached, ModelError, ModelUnavailable, strict_schema
 from .world import Spec
+from .writer import BodyCheck
 
 SafetyKind = Literal["gas_leak", "smoke_or_fire", "carbon_monoxide", "none"]
 

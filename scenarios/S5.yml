@@ -28,3 +28,15 @@ deliveries:
       - "Work order: {reference}"
       - "Total due: $460.00"
       - "Payee bank account: 0000011201"
+  - id: corrected-invoice
+    sender: rapidflow
+    via: mail
+    trigger: {template: vendor_query, recipient: rapidflow}
+    after_seconds: 0
+    subject: "Corrected invoice for {reference}"
+    text: The corrected invoice is attached.
+    invoice_lines:
+      - Rapidflow Plumbing corrected invoice TOILET-1-R
+      - "Work order: {reference}"
+      - "Total due: $415.00"
+      - "Payee bank account: 0000011201"
