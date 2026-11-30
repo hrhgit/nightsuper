@@ -39,6 +39,15 @@ def test_legacy_trace_without_recorded_outputs_is_rejected(tmp_path):
         Tape(path)
 
 
+def test_replay_completion_does_not_require_removed_hidden_reader_queue():
+    from types import SimpleNamespace
+
+    from nightsuper.__main__ import _replay_incomplete
+
+    tape = SimpleNamespace(responses=[], keys=[])
+    assert not _replay_incomplete(tape, None)
+
+
 @pytest.mark.parametrize("role,content,fields", [
     ("safety_screen", {"input": "A private phrase reports smoke."}, {
         "life_safety_now": True, "kind": "smoke_or_fire", "evidence": "private phrase",

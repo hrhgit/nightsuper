@@ -138,6 +138,11 @@ async def run(selection: str | None, api_key: str, provider, *, resume=False, ta
             audit.close()
 
 
+def _replay_incomplete(tape, failure):
+    """Return whether a replay still has a recorded call or outbox key to consume."""
+    return bool(failure or tape.responses or tape.keys)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["idle", "run", "stop", "resume", "replay"])
@@ -169,11 +174,11 @@ def main() -> None:
             if divergence:
                 print(f"First divergence at step {matched + 1}: "
                       f"expected {divergence[0]!r}, replayed {divergence[1]!r}")
-            elif failure or tape.responses or tape.keys or tape.hidden_checks:
-                print(f"Replay incomplete: {failure or 'recorded calls, hidden checks or outbox items remain'}")
-            print(f"{matched} steps matched · {int(bool(divergence or failure or tape.responses or tape.keys or tape.hidden_checks))} "
+            elif _replay_incomplete(tape, failure):
+                print(f"Replay incomplete: {failure or 'recorded calls or outbox items remain'}")
+            print(f"{matched} steps matched · {int(bool(divergence or _replay_incomplete(tape, failure)))} "
                   "divergences · total cost $0.00")
-            return sys.exit(int(bool(divergence or failure or tape.responses or tape.keys or tape.hidden_checks)))
+            return sys.exit(int(bool(divergence or _replay_incomplete(tape, failure))))
         except (ValueError, OSError, TypeError) as error:
             parser.exit(1, f"Replay unavailable: {error}\n")
     try:
