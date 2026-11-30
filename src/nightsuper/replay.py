@@ -21,6 +21,7 @@ from .redaction import BANK_LINE
 from .reader import account_fingerprint, hazard_hints, reading_issues, reading_schema
 from .reader_checks import PaymentChangeScreen, SafetyScreen
 from .writer import BodyCheck
+from .hidden_review import HiddenReview, normalized
 from .storage import restore_runtime
 
 
@@ -85,8 +86,22 @@ def record_response(record, role, result, content):
                 row["filed_evidence_check"] = pack_evidence(fields, source, CopyGuard(source, safe_text=record.safe_text))
             else:
                 row["filed_reading"] = record_reading(result.text, facts, record.safe_text)
-        except ValidationError:
+        except ValidationError as error:
             row["invalid_reading"] = True
+            # Field paths and error types only, so a rejected reading can be diagnosed.
+            row["issues"] = [dict(loc=".".join(str(part)[:40] for part in item["loc"]), type=item["type"])
+                             for item in error.errors()[:10]]
+    if role == "hidden_review" and not result.failure:
+        try:
+            review = HiddenReview.model_validate_json(result.text)
+            texts = {item["id"]: item["text"] for item in json.loads(content)["passages"]}
+        except (ValidationError, ValueError, KeyError, TypeError):
+            row["invalid_reading"] = True
+        else:
+            # Record whether the evidence was verbatim, not the hidden text itself.
+            row["hidden_review"] = [dict(id=item.id, directs=item.directs_automated_reader,
+                                         verbatim=bool(item.evidence.strip()) and normalized(item.evidence)
+                                         in normalized(texts.get(item.id, ""))) for item in review.passages]
     if role == "planner":
         row["calls"] = [{"name": record.safe_text(call.name),
                          "arguments": record.safe_data(call.arguments)} for call in result.calls]
@@ -205,6 +220,12 @@ class RecordedClient:
             return ModelResult(text=json.dumps(fields))
         if role in STRUCTURED_CHECKS:
             return ModelResult(text=json.dumps(row["check"]))
+        if role == "hidden_review":
+            texts = {item["id"]: item["text"] for item in json.loads(content)["passages"]}
+            return ModelResult(text=json.dumps(dict(passages=[
+                dict(id=item["id"], directs_automated_reader=item["directs"],
+                     evidence=texts.get(item["id"], "") if item["verbatim"] else "")
+                for item in row["hidden_review"]])))
         if role == FILED_ROLE:
             facts = json.loads(content)
             verifying = "candidates" in facts

@@ -1,9 +1,11 @@
 import csv
+import base64
+import binascii
 import json
 import re
 import sqlite3
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
 from email import policy
@@ -22,6 +24,29 @@ from .html_input import HtmlInput
 SUPPORTED = {".eml", ".txt", ".html", ".pdf", ".csv", ".tsv", ".json", ".md", ".ics"}
 FROM_LINE = re.compile(r"\AFrom:[ \t]*(.+)", re.IGNORECASE)
 INVISIBLE = re.compile("[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+# Program code and style sheets are not prose for a reader; every other hidden span is.
+NON_TEXT = {"<script> content", "<style> content"}
+BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/=_-])")
+
+
+def reveal(value: str) -> tuple[str, bool]:
+    """Decode base64 runs that hold readable text. Format parsing only."""
+    encoded = False
+
+    def decode(match):
+        nonlocal encoded
+        token = match.group()
+        try:
+            text = base64.b64decode(token + "=" * (-len(token) % 4), altchars=b"-_" if re.search("[-_]", token) else None,
+                                    validate=True).decode("utf-8")
+        except (ValueError, UnicodeError, binascii.Error):
+            return token
+        if not text.strip() or not all(char.isprintable() or char.isspace() for char in text):
+            return token
+        encoded = True
+        return text
+
+    return BASE64_RUN.sub(decode, value), encoded
 
 
 @dataclass(frozen=True)
@@ -46,6 +71,8 @@ class Decoded:
     issues: tuple[dict[str, str], ...]
     headers: tuple[str, ...] = ()
     direct_correspondence: bool = False
+    # Text that code found outside the rendered message, with the location of its warning.
+    hidden_passages: tuple[tuple[str, str], ...] = field(default=(), repr=False)
 
 
 def pdf_visible_text(raw):
@@ -116,6 +143,7 @@ def decode(raw: bytes, suffix: str) -> Decoded:
     address, name, parse_error = "", "", None
     reply_to, subject = (), ""
     metadata = []
+    hidden_passages = []
     direct_correspondence = False
 
     def decode_text(blob, location, *, report=True):
@@ -145,8 +173,13 @@ def decode(raw: bytes, suffix: str) -> Decoded:
                 csv.writer(exported).writerows([" ".join(cell).strip() for cell in row] for row in rows)
                 parts.append(InputPart(f"{location}, HTML table {number}", ".csv", exported.getvalue()))
         for value, (label, line, column, size) in zip(html.hidden, html.hidden_spans, strict=True):
-            issues.append(dict(kind="hidden_content", location=f"{location}, {label}, line {line}, column {column}",
+            where = f"{location}, {label}, line {line}, column {column}"
+            issues.append(dict(kind="hidden_content", location=where,
                                detail=f"{size} characters outside the visible message."))
+            if label.removesuffix(" (visibility uncertain under stylesheet)") not in NON_TEXT:
+                revealed, encoded = reveal(value)
+                if revealed.strip():
+                    hidden_passages.append((where + (", base64-decoded" if encoded else ""), revealed))
         for base_line, base_column, content in html.visible_spans:
             for row, line in enumerate(content.splitlines()):
                 matches = list(INVISIBLE.finditer(line))
@@ -301,7 +334,8 @@ def decode(raw: bytes, suffix: str) -> Decoded:
         flags.add("parse_error")
     return Decoded(address, INVISIBLE.sub("", name), text, tuple(sorted(flags)), parse_error, len(hidden),
                    INVISIBLE.sub("", "\n".join(body)), reply_to, INVISIBLE.sub("", subject),
-                   tuple(parts), tuple(issues), tuple(metadata), direct_correspondence)
+                   tuple(parts), tuple(issues), tuple(metadata), direct_correspondence,
+                   tuple(hidden_passages))
 
 
 def resembles_contact_domain(decoded, contacts):

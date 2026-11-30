@@ -473,7 +473,9 @@ async def test_html_table_uses_visible_cells_and_drives_owner_decision(tmp_path)
     entry, _, requests = await deliver(tmp_path, html, reading, kind="html")
     assert entry["records"][0]["usable"] == [2, 3]
     assert "Difference $4" in entry["decision"]
-    assert "$900" not in json.dumps(requests, default=str)
+    # Hidden text reaches only the narrow hidden-text check, never a reader that writes facts.
+    assert "$900" not in json.dumps([request for request in requests if request[0] != "hidden_review"],
+                                    default=str)
 
 
 def test_recovers_complete_rows_after_a_truncated_delimited_record():

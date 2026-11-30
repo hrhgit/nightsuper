@@ -20,7 +20,9 @@ from .adapters.mail import MailAdapter
 from .availability import corroborate_windows, verified_vendor_offer
 from .confirmation import confirms_reply, latest_request, linked_reply, message_id, request_slot
 from .duplicates import candidates as duplicate_candidates, needs_details
+from . import hidden_review
 from .filed_mail import CopyGuard, build_digest
+from .mail_structure import inspect as inspect_structure
 from .intake import SUPPORTED, receive
 from .llm import BudgetReached, ModelClient, ModelError
 from .engine import Auto, Choose, Escalate, Wait, escalation, next_step, timer
@@ -362,6 +364,12 @@ class Runner:
             return
         handles = [row[0] for row in self.db.execute("SELECT id FROM outbox")]
         with self._model.intake(incoming, protected=[self.audit.run_id, *handles]):
+            if incoming.decoded.hidden_passages:
+                located = await hidden_review.review(self._model, incoming.decoded, self._model.active)
+                if located is not None:
+                    self.audit("hidden_passages_checked", input_id=incoming.id,
+                               checked=len(hidden_review.reviewable(incoming.decoded)), instructions=located)
+                    incoming = hidden_review.apply(incoming, located)
             await self._process_input(raw, suffix, channel, incoming)
 
     async def _process_input(self, raw, suffix, channel, incoming):
@@ -787,9 +795,11 @@ class Runner:
             raise
         except Exception as error:
             self.audit("filed_reader_unavailable", input_id=incoming.id, error=type(error).__name__)
+            # Code-found defects (hidden text, encoding, calendar format) still reach the owner.
+            findings, _ = inspect_structure(incoming.decoded)
             self._triage(incoming, None, category, "filed",
                          "Automatic filing details are unavailable. Please review the original in the monitor.",
-                         embedded=embedded)
+                         embedded=embedded, digest=dict(findings=findings) if findings else None)
         else:
             self._triage(incoming, None, category, "filed", "Not maintenance, filed.", digest=digest)
 

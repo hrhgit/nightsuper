@@ -9,7 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import FiniteFloat, model_validator
 
-from .budget import BudgetReached, ModelError
+from .budget import BudgetReached, ModelError, ModelUnavailable
 from .filed_details import DETAIL_PROMPT, ReviewDetails, detail_context, offer_comparisons, technical_notes
 from .filed_routing import (
     CORE_EVIDENCE_PROMPT,
@@ -93,8 +93,10 @@ class Amount(Spec):
 
 
 class TextSum(Spec):
-    total: int
-    addends: list[int]
+    # 1-based positions. A reader sometimes gives the stated figure instead; that is a
+    # well-formed reading, and check_amounts maps a unique figure back to its position.
+    total: int | FiniteFloat
+    addends: list[int | FiniteFloat]
 
 
 class ProposedTime(Spec):
@@ -1241,8 +1243,17 @@ async def build_digest(client, incoming, contacts, audit, *, now, calendar_free)
     request_schema = reading_request_schema(route)
     extras = []
     prompt = compose_reading_prompt(route, extra_instructions="\n".join(extras))
-    reading = await check(client, ROLE, schema, prompt, effort="medium", max_tokens=4096,
-                          request_schema=request_schema, **visible, **context)
+    try:
+        reading = await check(client, ROLE, schema, prompt, effort="medium", max_tokens=4096,
+                              request_schema=request_schema, **visible, **context)
+    except (BudgetReached, ModelUnavailable):
+        raise
+    except ModelError:
+        # Malformed output is rejected, not repaired. Sampling again once is cheaper than
+        # losing every finding for the message.
+        audit("filed_reader_retried", input_id=incoming.id, reason="invalid_output")
+        reading = await check(client, ROLE, schema, prompt, effort="medium", max_tokens=4096,
+                              request_schema=request_schema, **visible, **context)
     source = reading_source(visible)
     reading = instruction_citations(reading, source)
     standalone_ledger = route.standalone_table

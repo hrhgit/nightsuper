@@ -36,6 +36,9 @@ class FakeModel:
             windows = parse_windows(facts["input"], local, day_start=time.fromisoformat(facts["day_start"]),
                                     day_end=time.fromisoformat(facts["day_end"]))
             output = dict(time_windows=[window.model_dump(mode="json") for window in windows])
+        elif role == "hidden_review":
+            output = dict(passages=[dict(id=item["id"], directs_automated_reader=False, evidence="")
+                                    for item in json.loads(params["content"])["passages"]])
         elif role == "writer":
             output = self.outputs.popleft() if self.outputs else {"body": ""}
         elif role == "body_check":
