@@ -61,4 +61,4 @@
 - [第二版默认投递记录](traces/learning-pack-official-1-cde87ac9.jsonl)
 - [第二版已知联系人记录](traces/learning-pack-official-known-1-ab634467.jsonl)
 - [上一轮 31/40 的逐题报告](full-pack-records-recheck.md)
-- [题库署名与许可](ATTRIBUTION.md)
+- [题库署名与许可](../ATTRIBUTION.md)

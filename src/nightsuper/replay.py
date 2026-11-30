@@ -13,7 +13,7 @@ from .budget import BudgetLedger, ModelError, ModelUnavailable
 from .confirmation import Confirmation
 from .control import serve_run
 from .filed_mail import ROLE as FILED_ROLE
-from .filed_mail import (ArtifactCheck, CopyGuard, DetailedEvidenceCheck, DocumentEvidenceCheck, EvidenceCheck, evidence_source, instruction_citations, pack_evidence,
+from .filed_mail import (ArtifactCheck, CopyGuard, DetailedEvidenceCheck, EvidenceCheck, evidence_source, instruction_citations, pack_evidence,
                          reading_source, record_reading,
                          restore_reading, unpack_evidence)
 from .llm import ModelResult, ToolCall
@@ -79,8 +79,6 @@ def record_response(record, role, result, content):
             if "candidates" in facts:
                 source = evidence_source(facts)
                 schema = DetailedEvidenceCheck if "detail_review" in facts else EvidenceCheck
-                if facts.get("registered_document_task") and "detail_review" not in facts:
-                    schema = DocumentEvidenceCheck
                 checked = (ArtifactCheck.model_validate_json(result.text) if "numbered_lines" in facts else
                            instruction_citations(schema.model_validate_json(result.text), reading_source(facts)))
                 fields = checked.model_dump()

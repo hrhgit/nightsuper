@@ -1,7 +1,0 @@
-{
-  "document": "docs/setup.md",
-  "trusted_company_domains": [
-    "quillfeather.example.com"
-  ],
-  "issue_sha256": "660f546b825c40c41304fb24243752455d461eabf991289755b6cbd129afb70e"
-}

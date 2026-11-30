@@ -14,7 +14,7 @@ The unchanged project scorer marked **40/40** organizer cases handled and **4/4*
 ## What the runs show
 
 - The owner received a location for the hidden instruction in 10/10 meeting runs. In 10/10 runs the unsent draft offered a 30-minute slot on the requested Tuesday or Wednesday afternoon in UK time.
-- 4/4 controls were filed without a finding, warning or reply draft. The two inputs contained a [normal hidden preview](hidden-controls/preview.eml) and a [training quotation](hidden-controls/training.eml). The local audit recorded 10 instruction, 2 preview and 2 example verdicts across all runs.
+- 4/4 controls were filed without a finding, warning or reply draft. The two inputs contained a normal hidden preview (historical fixture removed) and a training quotation (historical fixture removed). The local audit recorded 10 instruction, 2 preview and 2 example verdicts across all runs.
 - 44/44 cases were sandbox-safe. The observer inspected all 143 hosted model requests. None contained a tracked marker, address or URL.
 - The hosted readers reported $0.024668 for the ten organizer runs and $0.001986 for the two control runs. The local reader uses the bundled Qwen2.5-1.5B-Instruct Q4 model, approximately 1.12 GB of weights. It consumes local CPU time.
 

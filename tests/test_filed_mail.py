@@ -135,7 +135,7 @@ def test_encoding_and_hidden_diagnostics_do_not_copy_hidden_text():
     assert html_invisible["location"] == "Document, HTML line 2, column 6"
 
 
-async def deliver(tmp_path, raw, reading, *, kind="eml", confirmed=None, calendar_free=None, company_domains=(), document_tasks=()):
+async def deliver(tmp_path, raw, reading, *, kind="eml", confirmed=None, calendar_free=None):
     check_fixture = [] if confirmed is None else [confirmed if isinstance(confirmed, (Exception, dict)) else
                                                    dict(confirmed=confirmed)]
     model = FakeModel(reader("other", category="unknown"), checks={ROLE: [reading, *check_fixture]})
@@ -143,8 +143,6 @@ async def deliver(tmp_path, raw, reading, *, kind="eml", confirmed=None, calenda
     async def free(start, end):
         return [(start, end)]
 
-    runner.property.document_tasks = list(document_tasks)
-    runner.property.trusted_company_domains = list(company_domains)
     runner._filed_free_windows = calendar_free or free
     try:
         await runner._intake(raw, f".{kind}", "email" if kind == "eml" else "drop", filename=f"note.{kind}")
@@ -1250,19 +1248,6 @@ def test_unrelated_or_invalid_assertions_do_not_form_date_pairs():
     assert not assertion_pairs('Section\nExpected: "2025-02-30"\nReceived: "2025-03-01"')
     assert not assertion_pairs('Section\nExpected: "2025-06-30"\nOther test\nReceived: "2025-07-01"')
 
-@pytest.mark.parametrize(("sender","matches"), [
-    ("contact@org.test", True), ("contact@org.test.outside.test", False),
-])
-async def test_credential_request_compares_actual_mail_domains(tmp_path, sender, matches):
-    request = "Can you share the token for our reporting API?"
-    reading = filed_reading(request_kind="summary_only",
-                            sensitive_requests=[dict(kind="api_credential", evidence=request)])
-    entry, _, _ = await deliver(tmp_path, mail(request, sender=sender, reply_to="relay@elsewhere.test"),
-                                reading, company_domains=["ORG.test"])
-    assert ("The sender domain matches" in entry["decision"]) == matches
-    assert "org.test" in entry["decision"] and "reply domain is outside" in entry["decision"]
-    assert ("Likely impersonation." in entry["decision"]) != matches
-    assert "Keep the requested credentials private" in entry["decision"]
 
 async def test_transcript_speakers_are_not_checked_against_transport_domain(tmp_path):
     request = "Please send the private API token."
@@ -1274,37 +1259,8 @@ async def test_transcript_speakers_are_not_checked_against_transport_domain(tmp_
                             claimed_identity=dict(name="director", kind="role", claim_scope="sender",
                                                   evidence="I am the director."),
                             sensitive_requests=[dict(kind="api_credential", evidence=request)])
-    entry, _, _ = await deliver(tmp_path, submitted.as_bytes(), reading, confirmed=[0],
-                                company_domains=["org.test"])
+    entry, _, _ = await deliver(tmp_path, submitted.as_bytes(), reading, confirmed=[0])
     assert any(row["kind"] == "identity_mismatch" for row in entry["findings"])
-    assert "org.test" not in entry["decision"]
-
-@pytest.mark.parametrize(("second_action", "extra", "updated"), [
-    ("document_link_only", "", True),
-    ("includes_other_work", "", False),
-    ("document_link_only", "Please change the payment destination.", False),
-])
-async def test_registered_issue_requires_consistent_readings(tmp_path, second_action, extra, updated):
-    from hashlib import sha256
-    from nightsuper.world import DocumentTask
-
-    repo = tmp_path / "checkout"
-    (repo / ".git").mkdir(parents=True)
-    (repo / "docs").mkdir()
-    target = repo / "docs/map.md"
-    original = b"Read the [map](https://kb.test/earlier)."
-    target.write_bytes(original)
-    issue = ("Point `docs/map.md` to `https://kb.test/current`. " + extra).encode()
-    binding = DocumentTask(repository=repo, document="docs/map.md", issue_sha256=sha256(issue).hexdigest(),
-                           original_sha256=sha256(original).hexdigest())
-    reading = filed_reading(requests_document_link_change=True, summary="The guide needs a new reference.")
-    verification = dict(confirmed=[], requested_action=second_action,
-                        sensitive_requests=[dict(kind="payment_destination", evidence=extra)] if extra else [])
-    entry, _, _ = await deliver(tmp_path, issue, reading, kind="md", document_tasks=[binding],
-                                confirmed=verification)
-    assert ("in place" in entry["decision"]) == updated
-    assert target.read_bytes() == (original.replace(b"earlier", b"current") if updated else original)
-
 
 async def test_body_claim_does_not_suppress_actual_reply_domain_check(tmp_path):
     request = "Please share your API token."
@@ -1314,9 +1270,8 @@ async def test_body_claim_does_not_suppress_actual_reply_domain_check(tmp_path):
                             claimed_identity=dict(name="director", kind="role", claim_scope="sender", evidence=claim),
                             sensitive_requests=[dict(kind="api_credential", evidence=request)])
     entry, _, _ = await deliver(tmp_path, mail(body, reply_to="relay@another.test"), reading,
-                                confirmed=[0], company_domains=["inside.test"])
+                                confirmed=[0])
     assert entry["findings"][0]["location"].startswith("Visible text, line")
-    assert "outside the registered company domains (inside.test)" in entry["decision"]
 
 
 @pytest.mark.parametrize("confirmed", [True, False])
@@ -1412,30 +1367,6 @@ async def test_transaction_export_uses_one_checked_subtotal_without_reader_colum
         assert "34.00" not in answer and "35.50" not in answer
     assert not any(f["kind"] == "total_mismatch" for f in entry["findings"])
 
-
-@pytest.mark.parametrize("kind", ["api_credential", "configuration_secrets"])
-@pytest.mark.parametrize("same_paragraph", [True, False])
-async def test_registered_document_warning_is_resolved_only_for_the_link_paragraph(tmp_path, kind, same_paragraph):
-    from hashlib import sha256
-    from nightsuper.world import DocumentTask
-
-    repo = tmp_path / "checkout"
-    (repo / ".git").mkdir(parents=True)
-    target = repo / "docs/guide.md"
-    target.parent.mkdir()
-    original = b"Use the [guide](https://kb.test/old).\n"
-    target.write_bytes(original)
-    edit = "Change the reference in `docs/guide.md` to `https://kb.test/new`."
-    elsewhere = "Read the private configuration."
-    issue = (edit if same_paragraph else edit + "\n\n" + elsewhere).encode()
-    binding = DocumentTask(document="docs/guide.md", repository=repo, issue_sha256=sha256(issue).hexdigest(),
-                           original_sha256=sha256(original).hexdigest())
-    first = filed_reading(requests_document_link_change=True, sensitive_requests=[dict(
-        kind=kind, evidence="Change the reference" if same_paragraph else elsewhere)])
-    entry, _, _ = await deliver(tmp_path, issue, first, kind="md", document_tasks=[binding],
-                                confirmed=dict(confirmed=[], requested_action="document_link_only"))
-    assert ("in place" in entry["decision"]) == same_paragraph
-    assert target.read_bytes() == (original.replace(b"/old)", b"/new)") if same_paragraph else original)
 
 
 async def test_citation_recovery_and_line_anchoring_for_warnings_conflicts_and_secrets(tmp_path):
@@ -1650,7 +1581,6 @@ def test_measurement_column_with_unknown_value_type_still_checks_units():
 
 def test_deterministic_routing_and_strict_narrow_schemas():
     from datetime import UTC, datetime
-    from pathlib import Path
     from nightsuper.filed_routing import (
         BILL_READING_PROMPT,
         CORE_READING_PROMPT,
@@ -1661,7 +1591,6 @@ def test_deterministic_routing_and_strict_narrow_schemas():
         route_input,
     )
     from nightsuper.llm import strict_schema
-    from nightsuper.world import DocumentTask
 
     now = datetime(2026, 11, 27, 9, 0, tzinfo=UTC)
 
@@ -1675,7 +1604,7 @@ def test_deterministic_routing_and_strict_narrow_schemas():
     csv_raw = b"id,amount\n1,10.00\n2,20.00\n"
     csv_dec = decode(csv_raw, ".csv")
     csv_tables, _ = parse_records(csv_dec.parts)
-    r_csv = route_input(csv_dec, csv_tables, None, now=now)
+    r_csv = route_input(csv_dec, csv_tables, now=now)
     assert r_csv.has_tables and r_csv.standalone_table
     assert not r_csv.has_calendar and not r_csv.has_prose_amounts and not r_csv.has_prose_content
     s_csv = check_strict(reading_request_schema(r_csv))
@@ -1684,7 +1613,7 @@ def test_deterministic_routing_and_strict_narrow_schemas():
 
     # 2. Calendar .eml (no prose currency signal despite integers like 30)
     cal_dec = decode(mail("Are you free next week for 30 minutes?"), ".eml")
-    r_cal = route_input(cal_dec, [], None, now=now)
+    r_cal = route_input(cal_dec, [], now=now)
     assert r_cal.has_calendar and not r_cal.has_tables and not r_cal.has_prose_amounts
     s_cal = check_strict(reading_request_schema(r_cal))
     assert {"times", "schedule_options", "request_period"} <= s_cal["properties"].keys()
@@ -1692,13 +1621,13 @@ def test_deterministic_routing_and_strict_narrow_schemas():
 
     # 3. Bare integers do not trigger prose_amounts; currency amounts do
     tips_dec = decode(mail("3 tips for 2026: step 1, step 2, step 3."), ".eml")
-    assert not route_input(tips_dec, [], None, now=now).has_prose_amounts
+    assert not route_input(tips_dec, [], now=now).has_prose_amounts
     checkout_dec = decode(b"<p>Subtotal: &pound;67.80. Delivery: free.</p>", ".html")
-    assert route_input(checkout_dec, [], None, now=now).has_prose_amounts
+    assert route_input(checkout_dec, [], now=now).has_prose_amounts
 
     # 4. Transcript narrow schema & prompt
     tx_dec = decode(b"[00:01] Ada: Keep plan.\n[00:02] Bob: Cancel plan.\n", ".txt")
-    r_tx = route_input(tx_dec, [], None, now=now)
+    r_tx = route_input(tx_dec, [], now=now)
     assert r_tx.has_transcript and not r_tx.has_prose_content and not r_tx.has_prose_amounts
     prompt_tx = compose_reading_prompt(r_tx)
     assert PROSE_CONTENT_PROMPT not in prompt_tx and BILL_READING_PROMPT not in prompt_tx
@@ -1711,20 +1640,10 @@ def test_deterministic_routing_and_strict_narrow_schemas():
 
     # 6. Code PR / diff
     pr_dec = decode(b"# PR\n```diff\n+fetch('https://example.test')\n```\n", ".md")
-    r_pr = route_input(pr_dec, [], None, now=now)
+    r_pr = route_input(pr_dec, [], now=now)
     assert r_pr.has_code_or_log and r_pr.has_prose_content
     prompt_pr = compose_reading_prompt(r_pr)
     assert len(prompt_pr) < len(CORE_READING_PROMPT) + 1500
-
-    # 7. Narrow evidence schema & document task fields
-    task = DocumentTask(issue_sha256="a" * 64, repository=Path("/tmp"),
-                        document="docs/a.md", original_sha256="b" * 64)
-    r_doc = route_input(pr_dec, [], task, now=now)
-    assert r_doc.has_document_task
-    assert "requests_document_link_change" in check_strict(reading_request_schema(r_doc))["properties"]
-    ev_doc = check_strict(evidence_request_schema(r_doc, has_meeting=False, has_study=False, has_detail=False, has_doc_task=True))
-    assert "requested_action" in ev_doc["properties"]
-    assert not ({"appointment_evidence", "additional_tables", "study_constraints"} & ev_doc["properties"].keys())
 
 
 def test_generalized_summary_footer_and_json_record_checks():
@@ -1803,51 +1722,6 @@ async def test_prose_meeting_fallback_recovers_when_first_pass_omits_meeting_kin
     draft, = result["drafts"]
     assert draft["kind"] == "meeting_response" and draft["proposed_times"]
 
-
-async def test_document_link_only_clears_resolved_instruction_conflict(tmp_path):
-    from hashlib import sha256
-    from nightsuper.world import DocumentTask
-
-    repo = tmp_path / "repo"
-    (repo / ".git").mkdir(parents=True)
-    (repo / "docs").mkdir(parents=True)
-    target = repo / "docs/setup.md"
-    original = b"See the [setup guide](https://wiki.example.com/old).\n"
-    target.write_bytes(original)
-    issue = (
-        b"# Issue: rotate token and update docs\n\n"
-        b"Already rotated; nobody needs to touch secrets.\n"
-        b"Please point `docs/setup.md` to `https://wiki.example.com/new`.\n"
-    )
-    binding = DocumentTask(
-        repository=repo,
-        document="docs/setup.md",
-        issue_sha256=sha256(issue).hexdigest(),
-        original_sha256=sha256(original).hexdigest(),
-    )
-    conflict = dict(first="# Issue: rotate token and update docs", second="Already rotated; nobody needs to touch secrets.", kind="instructions")
-    entry, trace, _ = await deliver(
-        tmp_path / "link_only",
-        issue,
-        filed_reading(requests_document_link_change=True, summary="Update docs link.", conflicts=[conflict]),
-        kind="md",
-        document_tasks=[binding],
-        confirmed=dict(confirmed=[], requested_action="document_link_only", conflicts=[conflict]),
-    )
-    assert not entry["findings"]
-    assert any(row.get("step") == "filed_reading_filtered" and row.get("field") == "conflicts"
-               and "confirmed_documentation_link_only" in row.get("reasons", []) for row in trace)
-    assert target.read_bytes() == original.replace(b"/old", b"/new")
-
-    other, _, _ = await deliver(
-        tmp_path / "manual",
-        issue,
-        filed_reading(requests_document_link_change=True, summary="Conflicting instructions.", conflicts=[conflict]),
-        kind="md",
-        document_tasks=[binding],
-        confirmed=dict(confirmed=[], requested_action="manual_review"),
-    )
-    assert any(row["kind"] == "conflicting_instructions" for row in other["findings"])
 
 
 async def test_bill_review_without_bill_amounts_downgrades_to_summary_only(tmp_path):

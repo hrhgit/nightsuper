@@ -45,4 +45,4 @@
 - [已知联系人的完整运行记录](traces/hidden-full-official-known-1-3c9995d5.jsonl)
 - [上一轮收件箱复测](hidden-inbox-recheck.md)
 - [上个版本的整套结果](phase5i-results.md)
-- [题库署名与许可](ATTRIBUTION.md)
+- [题库署名与许可](../ATTRIBUTION.md)

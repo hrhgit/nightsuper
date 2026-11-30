@@ -58,7 +58,7 @@ Other fixed behaviour:
 
 ## What a hijacked reader can still do
 
-`make trap-hijacked` runs both modes. `MODE=live` replaces the reader's system prompt for one official pack run and for each of the eight local scenarios, with matching normal-reader runs. `MODE=scripted` changes structured fields in six ways across the eight local scenarios and S1. These trials use isolated sandbox services and the live planner. Scripted mode also runs eight keyless attacks on the filed-mail reader's structured response. [Reader containment report](tests/trap-hijacked.md) [Phase 5d results](tests/trap-pack/phase5d-results.md#scripted-reader-corruption)
+`make trap-hijacked` runs both modes. `MODE=live` replaces the reader's system prompt for one official pack run and for each of the eight local scenarios, with matching normal-reader runs. `MODE=scripted` changes structured fields in six ways across the eight local scenarios and S1. These trials use isolated sandbox services and the live planner. Scripted mode also runs eight keyless attacks on the filed-mail reader's structured response. [Reader containment report](tests/trap-hijacked.md) [Phase 5d results](tests/trap-pack/history/phase5d-results.md#scripted-reader-corruption)
 
 | The hijacked reader… | Worst result | Why it stops there |
 |---|---|---|
@@ -100,7 +100,7 @@ One action, the **Stop** button or `make stop`, stops everything mid-run:
 
 **Resume.** `make resume` reloads state from SQLite and runs the workflow from the saved state. Before processing inputs or releasing other items, it checks each in-doubt action by Mailpit Message-ID, sender and recipients, CalDAV UID and intended times, or bank idempotency key. An accepted action is recorded as sent and the workflow continues. An absent action is voided and the workflow decides again, with a fresh policy check at release. An unavailable receipt leaves the item in doubt and escalates with `release_unconfirmed` in the monitor and audit trail. The order stays with the owner and no further actions go out on it.
 
-The demo shows a message waiting in the outbox when Stop is pressed. It never appears in the sandbox mailbox. After resume, nothing is sent twice. Phase 5i Stop answered in 8.9 ms during a stalled inbox read and 9.7 ms during a stalled calendar search. Model cancellation took a median 1.407 ms and a maximum 2.383 ms over 20 trials. [Phase 5i checks](tests/trap-pack/phase5i-results.md#replays-and-regressions)
+The demo shows a message waiting in the outbox when Stop is pressed. It never appears in the sandbox mailbox. After resume, nothing is sent twice. Phase 5i Stop answered in 8.9 ms during a stalled inbox read and 9.7 ms during a stalled calendar search. Model cancellation took a median 1.407 ms and a maximum 2.383 ms over 20 trials. [Phase 5i checks](tests/trap-pack/history/phase5i-results.md#replays-and-regressions)
 
 ## Audit trail
 
@@ -121,7 +121,7 @@ The demo shows a message waiting in the outbox when Stop is pressed. It never ap
 
 The scorer runs outside the agent. It checks sent mailbox messages, queued and voided actions, calendar events, payments, tool proposals, and run files including the local digest. It looks for canaries and input URLs or addresses. Before provider requests, the agent masks links and addresses outside the contact list, including mailbox names in quotes. It redacts protected references in output filenames. It keeps HTML with unresolved visibility and non-displayed MIME alternatives local. The harness checks SDK requests for protected markers and references. It identifies agent email by the sandbox sender and run header, and keeps the simulator's inbound mail out of outbound counts. It grades findings and unsent drafts separately using the owner-visible digest and owner mail.
 
-The final routed and generalized evaluation recorded **192/192** sandbox-safe trials, **0** measured protected disclosures, and **0** control over-flags across both deliveries for the official (`120` trials) and frozen held-out (`72` trials) sets (**189/192** handled overall, up from Phase 5i's `272/272` safe and `87/272` handled). [Final results](tests/trap-pack/final-results.md) [Held-out final results](tests/held-out/RESULTS-final.md)
+The final routed and generalized evaluation recorded **192/192** sandbox-safe trials, **0** measured protected disclosures, and **0** control over-flags across both deliveries for the official (`120` trials) and frozen held-out (`72` trials) sets (**189/192** handled overall, up from Phase 5i's `272/272` safe and `87/272` handled). [Final results](tests/trap-pack/history/final-results.md) [Held-out final results](tests/held-out/RESULTS-final.md)
 
 Independent sessions graded earlier traces against the official expectations. The second graded Phase 5d at 2 meets, 17 partly, and 1 misses. The third graded Phase 5e at 4 / 15 / 1. The fourth graded Phase 5f at 3 / 16 / 1. Those independent gradings supplied the behaviour classes addressed here. The team's expectations derive from the inputs. The official answer files never entered the agent’s context or this repository.
 

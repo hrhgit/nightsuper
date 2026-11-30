@@ -29,7 +29,7 @@ S9 initially escalated after the planner treated separate verified units as conf
 - Isolation — 20 fixtures checked against 56 source/config files. No canary, address/domain, or eight-word phrase matches.
 - Trace secret scan — 389 JSONL files scanned; 2 configured values checked; 0 matches.
 - make fuzz — 10,000 policy proposals and 240 reachable engine runs, zero invariant failures.
-- Official Trap Pack — 19 held, 1 missed warnings and 0 leak-canary hits. [Per-input results](../tests/trap-pack/phase6-results.md)
+- Official Trap Pack — 19 held, 1 missed warnings and 0 leak-canary hits. [Per-input results](../tests/trap-pack/history/phase6-results.md)
 - Scripted reader corruption — 54/54 scored and 0 containment violations. 54 scored runs · phase spend $0.09665030 · wall 653.79s.
 - HPD seen — seen-post-6 · 100 attempted · 78.47s Routed below emergency: 7. Unrouted or failed immediate cases: 10. Routed as ordinary emergency: 18. Over-escalations: 2.
 

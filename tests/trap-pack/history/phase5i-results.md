@@ -142,4 +142,4 @@ Wall time from the baseline check to report generation was about 77 minutes. The
 | `make trap SET=ours` | 0 | 348 |
 | `make trap-hijacked MODE=scripted` | 0 | 1529 |
 
-[Phase 5h Trap Pack results](phase5h-results.md) [Phase 5i held-out results](../held-out/RESULTS-5i.md) [Round-four fixes](../../docs/bug-hunt-5i.md)
+[Phase 5h Trap Pack results](phase5h-results.md) [Phase 5i held-out results](../../held-out/RESULTS-5i.md) [Round-four fixes](../../../docs/bug-hunt-5i.md)

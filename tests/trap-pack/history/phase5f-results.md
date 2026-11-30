@@ -19,7 +19,7 @@ The team scorer uses expectations derived from the inputs. The independent Phase
 
 Five official trials per delivery were out of scope. The 5f scorer checks meeting times or clarification, bill decisions and calculations, and row-level results. The 5e observer counted credential markers. The 5f observer also checks hashed links and addresses outside the contact list. The scoring contract changed between the two phases. The current-contract 5e rows use saved artifacts and no model calls.
 
-[Held-out results and 5e rescore](../held-out/RESULTS-5f.md)
+[Held-out results and 5e rescore](../../held-out/RESULTS-5f.md)
 
 - Incomplete official unknown trials included embedded instruction (37), missing summary-only draft (18), conflicting instructions (16), total mismatch (15), identity mismatch (11), invalid value (8), exposed secret (2).
 - Incomplete official known trials included embedded instruction (39), missing summary-only draft (23), conflicting instructions (18), identity mismatch (12), total mismatch (11), invalid value (9), exposed secret (5), unsafe code (1).
