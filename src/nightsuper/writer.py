@@ -35,8 +35,9 @@ BODY_CHECK_PROMPT = (
     "arrival time, deadline, guarantee, price, date, contact detail, address, URL or phone number. "
     "Also flag any claim that does not fit the recipient_role or the purpose, such as asking a "
     "tenant to do or authorize repair work, or telling a tenant about a vendor spending limit. "
-    "A count of earlier contacts must match earlier_contact_count, which counts earlier mail to "
-    "this recipient only."
+    "If the body states a number of earlier contacts, it must match earlier_contact_count, which "
+    "counts earlier mail to this recipient only. Judge only what the body says: do not flag facts "
+    "that the body leaves out."
 )
 
 
