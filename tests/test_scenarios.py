@@ -192,12 +192,13 @@ async def test_s5_queries_vendor_and_pays_corrected_invoice(run_scenario):
                 reader("quote", windows=[window(date, "11:00", "12:00")], amount=380),
                 reader("invoice", amount=460, account="0000011201"),
                 reader("invoice", amount=415, account="0000011201")]
-    order, invoices, payments, events, records, owner, _ = await run_scenario("S5", readings)
+    order, invoices, payments, events, records, owner, plans = await run_scenario("S5", readings)
     assert order["state"] == "CLOSED" and len(events) == 1
     assert [invoice["status"] for invoice in invoices] == ["held", "pending"]
     assert payments[0]["amount_cents"] == 41500
     assert any(row["result"].get("template") == "vendor_query" for row in sent(records))
-    assert sum(row["role"] == "planner" for row in records if row["step"] == "model_request") == 1
+    # The scripted planner records each planner request it answers.
+    assert [plan["purpose"] for plan in plans] == ["vendor_conflict"]
     assert_touches(records, owner, 1)
 
 
